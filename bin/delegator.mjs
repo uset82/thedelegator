@@ -17,6 +17,7 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findViolations, assertDisjoint } from "../lib/lanes.mjs";
 import { probeAgents } from "../lib/tools.mjs";
+import { buildBoardSnapshot, resolveArchitectName } from "../lib/board.mjs";
 import { createAutoOrchestrator } from "../lib/orchestrator.mjs";
 import { createBridgeServer } from "../lib/server.mjs";
 import { joinChatRoom } from "../lib/client.mjs";
@@ -98,9 +99,18 @@ function findRepoRoot(start = process.cwd()) {
 }
 
 function loadManifest(required = true) {
-  const root = findRepoRoot();
+  const cwd = process.cwd();
+  const gitRoot = findRepoRoot(cwd);
+  // Support multi-worktree workspace hubs where agents.manifest.json and
+  // .delegator/ live in the parent folder of each agent's worktree.
   const candidates = [
-    ...new Set([join(process.cwd(), MANIFEST), join(root, MANIFEST), join(root, "thedelegator", MANIFEST)]),
+    ...new Set([
+      join(cwd, MANIFEST),
+      join(gitRoot, MANIFEST),
+      join(gitRoot, "thedelegator", MANIFEST),
+      join(dirname(cwd), MANIFEST),
+      join(dirname(gitRoot), MANIFEST),
+    ]),
   ];
   const found = candidates.find(existsSync);
   if (!found) {
@@ -108,7 +118,7 @@ function loadManifest(required = true) {
       const templatePath = join(HERE, "..", "templates", "manifest.starter.json");
       if (existsSync(templatePath)) {
         const m = JSON.parse(readFileSync(templatePath, "utf8"));
-        return { manifest: m, manifestPath: templatePath, root };
+        return { manifest: m, manifestPath: templatePath, root: gitRoot };
       }
     }
     console.error(C.red(`No ${MANIFEST} found.`));
@@ -118,7 +128,14 @@ function loadManifest(required = true) {
   }
   const m = JSON.parse(readFileSync(found, "utf8"));
   validate(m, found);
+  const manifestDir = dirname(found);
+  const root = basenameOrThedelegator(manifestDir, gitRoot);
   return { manifest: m, manifestPath: found, root };
+}
+
+function basenameOrThedelegator(manifestDir, gitRoot) {
+  if (manifestDir === join(gitRoot, "thedelegator")) return gitRoot;
+  return manifestDir;
 }
 
 function validate(m, path) {
@@ -267,8 +284,64 @@ function cmdStatus() {
   console.log(`${C.bold("the delegator")} · status · ${new Date().toISOString().slice(0, 16).replace("T", " ")}\n`);
   p("MOVED", moved, C.green);
   p("STUCK", stuck, C.yellow);
-  console.log(C.bold("NEEDS YOU"));
-  console.log(C.dim("  (decisions live in your board file — the delegator does not track them)"));
+
+  const storageDir = join(root, ".delegator", "messages");
+  const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir, watch: false });
+  const snap = buildBoardSnapshot({ orchestrator });
+  const needsYou = [
+    ...snap.pendingReviews.map(
+      (r) => `review_request from ${r.sender}${r.taskId ? ` (${r.taskId})` : ""}${r.commit ? ` @ ${r.commit}` : ""} — ${r.preview}`,
+    ),
+    ...snap.openQuestions.map((q) => `question from ${q.sender} — ${q.preview}`),
+  ];
+  p("NEEDS YOU", needsYou, C.cyan);
+}
+
+function cmdBoard(argv) {
+  const { manifest: m, root } = loadManifest(false);
+  const storageDir = join(root, ".delegator", "messages");
+  const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir, watch: false });
+  const snap = buildBoardSnapshot({ orchestrator });
+
+  if (argv.includes("--json")) {
+    console.log(JSON.stringify(snap, null, 2));
+    return;
+  }
+
+  console.log(
+    `\n${C.bold("⚡ TheDelegator — Four-Agent Command Board")} · ${C.cyan(snap.project)} ${C.dim(`(integration: ${snap.integrationBranch})`)}\n`,
+  );
+  for (const [name, a] of Object.entries(snap.agents)) {
+    const roleBadge = a.isArchitect ? C.yellow("[BOSS]") : C.dim("[EXEC]");
+    const gitPart = a.git.isGit
+      ? `${C.cyan(a.git.branch)} @ ${C.bold(a.git.headSha)}${
+          a.git.aheadCount > 0 ? C.yellow(` (+${a.git.aheadCount} ahead)`) : C.green(" (synced)")
+        }${a.git.dirtyCount > 0 ? C.red(` [${a.git.dirtyCount} dirty]`) : ""}`
+      : C.red("worktree unavailable");
+    const inboxPart =
+      a.inbox.unreadCount > 0 ? C.yellow(`${a.inbox.unreadCount} unread`) : C.dim("0 unread");
+    const stateColor =
+      a.lifecycle.status === "needs_review"
+        ? C.yellow
+        : a.lifecycle.status === "blocked"
+          ? C.red
+          : a.lifecycle.status === "working"
+            ? C.cyan
+            : C.green;
+
+    console.log(`  ${roleBadge} ${C.bold(name.padEnd(12))} ${stateColor(a.lifecycle.statusLabel.padEnd(28))} │ ${gitPart} │ inbox: ${inboxPart}`);
+  }
+
+  console.log("");
+  if (snap.pendingReviews.length) {
+    console.log(C.bold(C.yellow(`PENDING REVIEWS (${snap.pendingReviews.length})`)));
+    for (const r of snap.pendingReviews) {
+      console.log(`  • ${C.bold(r.sender)}${r.taskId ? ` [${r.taskId}]` : ""}${r.commit ? ` @ ${C.cyan(r.commit)}` : ""}: ${r.preview}`);
+    }
+    console.log("");
+  } else {
+    console.log(C.green("✓ Zero pending review requests.\n"));
+  }
 }
 
 function cmdDoctor() {
@@ -440,7 +513,7 @@ async function cmdChat(argv) {
   console.log(
     `Agent Turns:           ${allowTurns ? C.yellow("ON (--allow-turns)") : `${C.green("OFF")} ${C.dim("(--allow-turns lets the console start them)")}`}`,
   );
-  console.log(`Architect:             ${C.yellow(m.shared?.owner || "claude")}`);
+  console.log(`Architect:             ${C.yellow(resolveArchitectName(m))}`);
   console.log(`Active Agents:         ${C.green(Object.keys(m.agents || {}).join(", "))}`);
   console.log(`Auto-Verification:     ${C.green("ENABLED")} (lanes enforced on every turn)`);
   console.log(`${"═".repeat(60)}`);
@@ -608,6 +681,7 @@ const [, , cmd, ...argv] = process.argv;
 const commands = {
   check: cmdCheck,
   status: cmdStatus,
+  board: cmdBoard,
   doctor: cmdDoctor,
   prompts: cmdPrompts,
   init: cmdInit,

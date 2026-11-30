@@ -3,24 +3,24 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>TheDelegator — Autonomous Multi-Agent Workspace</title>
+  <title>TheDelegator — Four-Agent Command Center</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
     :root {
-      --bg-root: #000000;
-      --bg-sidebar: #09090b;
-      --bg-panel: #0d0d11;
-      --bg-card: #17171d;
-      --bg-card-hover: #1f1f27;
-      --bg-bubble: #1c1c21;
-      --bg-input: #17171c;
-      
-      --border-color: rgba(255, 255, 255, 0.07);
-      --border-hover: rgba(255, 255, 255, 0.15);
+      --bg-root: #050507;
+      --bg-sidebar: #09090d;
+      --bg-panel: #0c0d12;
+      --bg-card: #14151c;
+      --bg-card-hover: #1b1d27;
+      --bg-bubble: #16171f;
+      --bg-input: #13141b;
+
+      --border-color: rgba(255, 255, 255, 0.08);
+      --border-hover: rgba(255, 255, 255, 0.16);
       --border-focus: #38bdf8;
-      
+
       --text-main: #f4f4f5;
       --text-sub: #a1a1aa;
       --text-muted: #71717a;
@@ -28,16 +28,13 @@
       --orange: #f97316;
       --green: #22c55e;
       --blue: #3b82f6;
+      --cyan: #06b6d4;
       --purple: #a855f7;
       --yellow: #eab308;
-      --white: #ffffff;
+      --red: #ef4444;
     }
 
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
 
     body {
       font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -51,76 +48,83 @@
 
     /* ── LEFT SIDEBAR ── */
     .sidebar {
-      width: 290px;
+      width: 292px;
       background-color: var(--bg-sidebar);
       border-right: 1px solid var(--border-color);
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
       position: relative;
-      transition: width 0.2s ease, opacity 0.2s ease;
     }
-
-    .sidebar.collapsed {
-      display: none;
-    }
+    .sidebar.collapsed { display: none; }
 
     .sidebar-header {
-      padding: 16px 16px 12px;
+      padding: 15px 16px 10px;
       display: flex;
       align-items: center;
       justify-content: space-between;
     }
 
+    .brand-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
     .brand-title {
-      font-size: 15px;
-      font-weight: 700;
+      font-size: 14.5px;
+      font-weight: 800;
       color: #fff;
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .btn-header-add {
-      background: transparent;
-      border: none;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-color);
       color: var(--text-sub);
-      font-size: 22px;
+      font-size: 18px;
       cursor: pointer;
-      line-height: 1;
       width: 28px;
       height: 28px;
       display: flex;
       align-items: center;
       justify-content: center;
-      border-radius: 6px;
+      border-radius: 7px;
       transition: all 0.15s;
     }
-    .btn-header-add:hover {
-      background: rgba(255, 255, 255, 0.08);
-      color: #fff;
-    }
+    .btn-header-add:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
 
-    /* Dropdown menu for + button */
-    .dropdown-menu {
+    .dropdown-menu, .context-menu, .actions-popup {
       position: absolute;
-      top: 50px;
-      right: 16px;
-      background: #18181e;
-      border: 1px solid var(--border-color);
+      background: #171821;
+      border: 1px solid var(--border-hover);
       border-radius: 10px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
-      width: 190px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
       display: none;
       flex-direction: column;
       padding: 6px;
-      z-index: 50;
+      z-index: 200;
     }
+    .dropdown-menu { top: 52px; right: 14px; width: 205px; }
+    .context-menu { position: fixed; width: 185px; z-index: 1000; }
+    .actions-popup { bottom: 110px; left: 22px; width: 235px; }
 
     .dropdown-item {
-      padding: 8px 12px;
+      padding: 8px 11px;
       border-radius: 6px;
-      font-size: 13px;
+      font-size: 12.5px;
       color: var(--text-main);
       display: flex;
       align-items: center;
@@ -128,53 +132,29 @@
       cursor: pointer;
       transition: background 0.12s;
     }
-    .dropdown-item:hover {
-      background: #272733;
-    }
-    .dropdown-item.danger {
-      color: #f87171;
-    }
-    .dropdown-item.danger:hover {
-      background: rgba(239, 68, 68, 0.15);
-    }
+    .dropdown-item:hover { background: #252736; }
+    .dropdown-item.danger { color: #f87171; }
+    .dropdown-item.danger:hover { background: rgba(239, 68, 68, 0.15); }
 
-    /* Context Menu for right-click on agent row */
-    .context-menu {
-      position: fixed;
-      background: #18181e;
-      border: 1px solid var(--border-color);
-      border-radius: 10px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.7);
-      width: 180px;
-      display: none;
-      flex-direction: column;
-      padding: 6px;
-      z-index: 1000;
-    }
-
-    .search-box-wrap {
-      padding: 0 12px 12px;
-    }
-
+    .search-box-wrap { padding: 4px 12px 10px; }
     .search-box {
-      background: #131318;
+      background: #12131a;
       border: 1px solid var(--border-color);
-      border-radius: 10px;
-      padding: 8px 12px;
+      border-radius: 9px;
+      padding: 7px 11px;
       display: flex;
       align-items: center;
       gap: 8px;
-      font-size: 13px;
+      font-size: 12.5px;
       color: var(--text-muted);
     }
-
     .search-box input {
       background: transparent;
       border: none;
       outline: none;
       color: var(--text-main);
       font-family: inherit;
-      font-size: 13px;
+      font-size: 12.5px;
       width: 100%;
     }
 
@@ -184,172 +164,140 @@
       padding: 0 8px;
       display: flex;
       flex-direction: column;
-      gap: 2px;
+      gap: 3px;
     }
 
     .agent-row {
       display: flex;
       align-items: center;
-      gap: 12px;
-      padding: 10px 12px;
-      border-radius: 12px;
+      gap: 11px;
+      padding: 9px 10px;
+      border-radius: 11px;
       cursor: pointer;
-      transition: background 0.15s;
-      position: relative;
+      transition: background 0.15s, border-color 0.15s;
+      border: 1px solid transparent;
     }
-
-    .agent-row:hover {
-      background: rgba(255, 255, 255, 0.03);
-    }
-
+    .agent-row:hover { background: rgba(255, 255, 255, 0.035); }
     .agent-row.active {
-      background: #18181f;
+      background: #171923;
+      border-color: rgba(56, 189, 248, 0.25);
     }
 
     .agent-squircle {
       width: 38px;
       height: 38px;
-      border-radius: 12px;
+      border-radius: 11px;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 18px;
+      font-size: 17px;
       flex-shrink: 0;
       overflow: hidden;
+      position: relative;
     }
 
     .squircle-orange { background: #ea580c; color: #fff; }
-    .squircle-green  { background: #16a34a; color: #fff; }
-    .squircle-blue   { background: #2563eb; color: #fff; }
-    .squircle-purple { background: #9333ea; color: #fff; }
-    .squircle-yellow { background: #ca8a04; color: #fff; }
+    .squircle-green  { background: #0f291e; border: 1px solid rgba(34, 197, 94, 0.4); color: #4ade80; }
+    .squircle-blue   { background: #1e3a8a; color: #93c5fd; }
+    .squircle-cyan   { background: #083344; border: 1px solid rgba(34, 211, 238, 0.4); color: #22d3ee; }
+    .squircle-purple { background: #581c87; color: #e9d5ff; }
+    .squircle-yellow { background: #713f12; color: #fde047; }
     .squircle-white  { background: #e4e4e7; color: #000; }
-    .squircle-warroom{ background: linear-gradient(135deg, #ea580c, #2563eb); color: #fff; }
-    .squircle-antigravity { background: #0f1015 !important; border: 1px solid rgba(255, 255, 255, 0.15); box-shadow: 0 0 10px rgba(56, 189, 248, 0.25); }
-    .squircle-claude { background: #1c1310 !important; border: 1px solid rgba(217, 119, 87, 0.35) !important; box-shadow: 0 0 10px rgba(217, 119, 87, 0.25); }
-    .squircle-cursor { background: #000000 !important; border: 1px solid rgba(255, 255, 255, 0.2) !important; box-shadow: 0 0 10px rgba(255, 255, 255, 0.15); }
-    .squircle-grok { background: #000000 !important; border: 1px solid rgba(255, 255, 255, 0.2) !important; box-shadow: 0 0 10px rgba(255, 255, 255, 0.15); }
-    .btn-connect-ide-quick {
-      background: linear-gradient(135deg, #3b82f6, #06b6d4);
-      color: #fff;
-      border: none;
-      padding: 7px 14px;
-      border-radius: 8px;
-      font-size: 12px;
-      font-weight: 700;
-      cursor: pointer;
-      font-family: inherit;
-      box-shadow: 0 0 12px rgba(56, 189, 248, 0.3);
-      transition: transform 0.15s, opacity 0.15s;
-    }
-    .btn-connect-ide-quick:hover {
-      transform: translateY(-1px);
-      opacity: 0.95;
-    }
+    .squircle-warroom { background: linear-gradient(135deg, #0ea5e9, #6366f1); color: #fff; }
+    .squircle-antigravity { background: #0d111a !important; border: 1px solid rgba(56, 189, 248, 0.45); box-shadow: 0 0 12px rgba(56, 189, 248, 0.22); }
+    .squircle-claude { background: #1c1310 !important; border: 1px solid rgba(217, 119, 87, 0.4) !important; }
+    .squircle-deepseek { background: linear-gradient(135deg, #0c1e3a, #0e3a5c) !important; border: 1px solid rgba(56, 189, 248, 0.38) !important; color: #38bdf8; }
+    .squircle-cursor { background: #000 !important; border: 1px solid rgba(255, 255, 255, 0.22) !important; }
+    .squircle-grok { background: #000 !important; border: 1px solid rgba(255, 255, 255, 0.22) !important; }
 
-    .agent-info {
-      flex: 1;
-      min-width: 0;
-    }
-
+    .agent-info { flex: 1; min-width: 0; }
     .agent-header-line {
       display: flex;
       justify-content: space-between;
-      align-items: baseline;
+      align-items: center;
+      gap: 6px;
       margin-bottom: 2px;
     }
-
     .agent-name {
-      font-size: 13.5px;
-      font-weight: 600;
+      font-size: 13px;
+      font-weight: 700;
       color: #fff;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      display: flex;
+      align-items: center;
+      gap: 5px;
     }
-
-    .agent-time {
-      font-size: 11px;
-      color: var(--text-muted);
+    .badge-boss {
+      font-size: 9.5px;
+      font-weight: 800;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(56, 189, 248, 0.2);
+      color: #38bdf8;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      letter-spacing: 0.04em;
     }
-
+    .badge-unread {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(234, 179, 8, 0.2);
+      color: #facc15;
+      border: 1px solid rgba(234, 179, 8, 0.35);
+      flex-shrink: 0;
+    }
+    .badge-review-dot {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(249, 115, 22, 0.22);
+      color: #fb923c;
+      border: 1px solid rgba(249, 115, 22, 0.4);
+      flex-shrink: 0;
+    }
     .agent-preview {
-      font-size: 12px;
+      font-size: 11.5px;
       color: var(--text-sub);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-
-    .empty-agents-box {
-      padding: 18px 14px;
-      text-align: center;
+    .agent-git-sub {
+      font-size: 10.5px;
+      font-family: 'JetBrains Mono', monospace;
       color: var(--text-muted);
-      font-size: 12px;
-      line-height: 1.6;
-      border: 1px dashed var(--border-color);
-      border-radius: 12px;
-      margin: 10px 4px;
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .sidebar-footer {
-      padding: 14px 16px;
+      padding: 11px 14px;
       border-top: 1px solid var(--border-color);
       display: flex;
-      flex-direction: column;
-      gap: 12px;
-      background: #09090b;
-    }
-
-    .plugin-btn {
-      display: flex;
       align-items: center;
-      gap: 10px;
-      font-size: 13px;
-      color: var(--text-sub);
-      cursor: pointer;
-      padding: 6px 8px;
-      border-radius: 8px;
-      transition: all 0.15s;
+      justify-content: space-between;
+      gap: 8px;
+      background: #08080c;
     }
-    .plugin-btn:hover {
-      color: #fff;
-      background: rgba(255, 255, 255, 0.05);
-    }
-
-    .profile-card {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      cursor: pointer;
-      padding: 6px 8px;
-      border-radius: 8px;
-      transition: all 0.15s;
-    }
-    .profile-card:hover {
-      background: rgba(255, 255, 255, 0.05);
-    }
-
-    .profile-pic {
-      width: 32px;
-      height: 32px;
-      border-radius: 50%;
-      background: #27272a;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+    .footer-btn {
       font-size: 12px;
-      font-weight: 700;
-      color: #fff;
+      color: var(--text-sub);
+      background: #13141c;
+      border: 1px solid var(--border-color);
+      padding: 6px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      font-family: inherit;
     }
+    .footer-btn:hover { color: #fff; border-color: var(--border-hover); }
 
-    .profile-name {
-      font-size: 13px;
-      font-weight: 600;
-      color: #fff;
-    }
-
-    /* ── CENTER PANEL (Main Chat Stream) ── */
+    /* ── CENTER PANEL ── */
     .main-chat {
       flex: 1;
       background-color: var(--bg-panel);
@@ -360,317 +308,479 @@
     }
 
     .chat-header {
-      padding: 14px 20px;
+      padding: 11px 18px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      background: #0d0d11;
+      background: #0a0b10;
       border-bottom: 1px solid var(--border-color);
+      gap: 12px;
     }
 
-    .active-agent-info {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-
+    .active-agent-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .active-icon {
-      width: 28px;
-      height: 28px;
+      width: 30px;
+      height: 30px;
       border-radius: 8px;
       display: flex;
       align-items: center;
       justify-content: center;
       font-size: 15px;
+      overflow: hidden;
+      flex-shrink: 0;
     }
-
-    .active-name {
-      font-size: 15px;
-      font-weight: 700;
-      color: #fff;
-    }
+    .active-name { font-size: 14.5px; font-weight: 700; color: #fff; }
+    .active-sub { font-size: 11.5px; color: var(--text-muted); margin-left: 4px; }
 
     .window-controls {
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 6px;
       color: var(--text-sub);
-      font-size: 15px;
+      font-size: 13px;
       user-select: none;
     }
-    .window-controls span {
+    .ctrl-btn {
       cursor: pointer;
-      padding: 4px 6px;
+      padding: 5px 9px;
       border-radius: 6px;
-      transition: background 0.12s, color 0.12s;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
+      border: 1px solid var(--border-color);
+      background: #13141c;
+      color: var(--text-sub);
+      font-size: 11.5px;
+      font-weight: 600;
+      font-family: inherit;
+      transition: all 0.12s;
     }
-    .window-controls span:hover {
-      background: rgba(255, 255, 255, 0.08);
-      color: #fff;
+    .ctrl-btn:hover { background: #1e202d; color: #fff; }
+    .ctrl-btn.active { border-color: rgba(56, 189, 248, 0.45); color: #38bdf8; }
+
+    /* ── 4-AGENT LIVE COMMAND STRIP ── */
+    .command-strip {
+      padding: 10px 18px;
+      background: #090a0f;
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .command-strip.collapsed { display: none; }
+
+    .strip-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 8px;
     }
 
+    .mini-agent-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .mini-agent-card:hover { border-color: var(--border-hover); background: var(--bg-card-hover); }
+    .mini-agent-card.needs-review { border-color: rgba(249, 115, 22, 0.45); }
+    .mini-agent-card.is-boss { border-color: rgba(56, 189, 248, 0.35); }
+
+    .mini-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .mini-card-name {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .status-pill {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 5px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .st-lead, .st-reviews_waiting { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
+    .st-needs_review { background: rgba(249, 115, 22, 0.2); color: #fb923c; }
+    .st-working, .st-assigned { background: rgba(168, 85, 247, 0.18); color: #c084fc; }
+    .st-blocked { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+    .st-idle { background: rgba(34, 197, 94, 0.15); color: #4ade80; }
+
+    .mini-card-mid {
+      font-size: 11px;
+      color: var(--text-sub);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mini-card-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 10.5px;
+      font-family: 'JetBrains Mono', monospace;
+      color: var(--text-muted);
+    }
+    .ahead-tag { color: #fbbf24; font-weight: 600; }
+    .synced-tag { color: #4ade80; }
+    .btn-mini-read {
+      background: rgba(234, 179, 8, 0.15);
+      border: 1px solid rgba(234, 179, 8, 0.35);
+      color: #fde047;
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .btn-mini-read:hover { background: rgba(234, 179, 8, 0.28); }
+
+    .pending-reviews-bar {
+      display: none;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      background: rgba(249, 115, 22, 0.08);
+      border: 1px solid rgba(249, 115, 22, 0.28);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 11.5px;
+    }
+    .pending-reviews-bar.visible { display: flex; }
+    .pr-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #161720;
+      border: 1px solid var(--border-color);
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+    .btn-xs {
+      background: #232533;
+      border: 1px solid var(--border-hover);
+      color: #e4e4e7;
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .btn-xs:hover { background: #313447; color: #fff; }
+    .btn-xs.approve { background: rgba(34, 197, 94, 0.16); border-color: rgba(34, 197, 94, 0.4); color: #4ade80; }
+
+    /* ── FILTER BAR ── */
+    .filter-bar {
+      padding: 8px 18px;
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      background: #0b0c11;
+    }
+    .filter-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #14151e;
+      border: 1px solid var(--border-color);
+      color: var(--text-sub);
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .filter-pill:hover { color: #fff; }
+    .filter-pill.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.45);
+      color: #38bdf8;
+    }
+    .msg-filter-input {
+      margin-left: auto;
+      background: #13141c;
+      border: 1px solid var(--border-color);
+      border-radius: 7px;
+      padding: 4px 10px;
+      color: #fff;
+      font-size: 11.5px;
+      font-family: inherit;
+      outline: none;
+      width: 190px;
+    }
+    .msg-filter-input:focus { border-color: var(--border-focus); }
+
+    /* ── MESSAGES STREAM ── */
     .chat-messages {
       flex: 1;
       overflow-y: auto;
-      padding: 24px 32px;
+      padding: 18px 24px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
-    }
-
-    .msg-from {
-      display: flex;
-      align-items: baseline;
-      gap: 8px;
-      font-size: 11px;
-      letter-spacing: 0.09em;
-      text-transform: uppercase;
-      margin-bottom: 8px;
-    }
-
-    .msg-icon {
-      color: var(--accent, #6b7280);
-      font-size: 13px;
-      letter-spacing: 0;
-    }
-
-    .msg-name {
-      color: var(--accent, #9ca3af);
-      font-weight: 600;
-    }
-
-    .msg-role,
-    .msg-time {
-      color: #6b7280;
-      text-transform: none;
-      letter-spacing: 0;
-    }
-
-    .msg-time {
-      margin-left: auto;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .chat-bubble ul {
-      margin: 6px 0 6px 0;
-      padding-left: 20px;
-    }
-
-    .chat-bubble li {
-      margin: 3px 0;
-    }
-
-    .msg-gap {
-      display: block;
-      height: 8px;
-    }
-
-    .chat-empty {
-      color: #6b7280;
-      font-size: 13px;
-      line-height: 1.7;
-      padding: 22px 4px;
-    }
-
-    .chat-empty strong {
-      color: #9ca3af;
-      font-weight: 600;
+      gap: 12px;
     }
 
     .chat-bubble {
       background: var(--bg-bubble);
-      border-radius: 18px;
-      padding: 16px 20px;
-      max-width: 85%;
-      font-size: 14px;
-      line-height: 1.6;
+      border: 1px solid var(--border-color);
+      border-radius: 14px;
+      padding: 13px 17px;
+      max-width: 90%;
+      font-size: 13.5px;
+      line-height: 1.58;
       color: #e4e4e7;
-      animation: fadeIn 0.15s ease-out;
       user-select: text;
     }
-
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(4px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
     .chat-bubble.agent-msg {
       align-self: flex-start;
-      /* One agent, one colour, all the way down the log. */
-      border-left: 2px solid var(--accent, transparent);
+      border-left: 3px solid var(--accent, #6b7280);
     }
-
     .chat-bubble.user-msg {
       align-self: flex-end;
-      background: #27272a;
+      background: #1d2230;
+      border-color: rgba(56, 189, 248, 0.25);
       color: #fff;
     }
-
     .chat-bubble.system-msg {
       align-self: center;
       background: #141418;
-      border: 1px solid var(--border-color);
-      font-size: 12.5px;
+      font-size: 12px;
       color: var(--text-sub);
     }
 
-    .pill-red {
-      display: inline-block;
-      padding: 1px 7px;
-      background: rgba(239, 68, 68, 0.18);
-      color: #f87171;
-      border-radius: 6px;
-      font-weight: 600;
-      font-size: 12.5px;
+    .msg-from {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      font-size: 11px;
+      margin-bottom: 8px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
     }
+    .msg-name { color: var(--accent, #e4e4e7); font-weight: 700; letter-spacing: 0.04em; }
+    .msg-arrow { color: var(--text-muted); }
+    .msg-target { color: #cbd5e1; font-weight: 600; }
+    .msg-type-badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 5px;
+      text-transform: uppercase;
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .tp-task_assign { background: rgba(56, 189, 248, 0.18); color: #38bdf8; }
+    .tp-task_claim { background: rgba(168, 85, 247, 0.18); color: #c084fc; }
+    .tp-review_request { background: rgba(249, 115, 22, 0.22); color: #fb923c; }
+    .tp-review_decision { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
+    .tp-spec { background: rgba(234, 179, 8, 0.2); color: #facc15; }
+    .tp-question { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+    .tp-progress_report, .tp-human_input, .tp-system_event { background: rgba(255, 255, 255, 0.08); color: #a1a1aa; }
 
-    .pill-cyan {
-      display: inline-block;
+    .commit-pill {
+      font-size: 10.5px;
+      font-family: 'JetBrains Mono', monospace;
       padding: 1px 7px;
-      background: rgba(56, 189, 248, 0.18);
-      color: #38bdf8;
-      border-radius: 6px;
-      font-weight: 600;
-      font-size: 12.5px;
+      border-radius: 5px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: #7dd3fc;
+      cursor: pointer;
     }
+    .commit-pill:hover { background: rgba(56, 189, 248, 0.25); color: #fff; }
+
+    .msg-time { margin-left: auto; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+    .chat-bubble h1, .chat-bubble h2, .chat-bubble h3 {
+      color: #fff;
+      margin: 8px 0 4px;
+      font-size: 13.5px;
+      font-weight: 700;
+    }
+    .chat-bubble ul { margin: 5px 0; padding-left: 20px; }
+    .chat-bubble li { margin: 2px 0; }
+    .chat-bubble pre {
+      background: #0b0c10;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 9px 12px;
+      margin: 7px 0;
+      overflow-x: auto;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11.5px;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+    .chat-bubble table {
+      border-collapse: collapse;
+      margin: 7px 0;
+      font-size: 12px;
+      width: 100%;
+    }
+    .chat-bubble th, .chat-bubble td {
+      border: 1px solid var(--border-color);
+      padding: 4px 8px;
+      text-align: left;
+    }
+    .chat-bubble th { background: rgba(255, 255, 255, 0.05); color: #fff; }
 
     .pill-gray {
       display: inline-block;
-      padding: 1px 7px;
+      padding: 0 6px;
       background: rgba(255, 255, 255, 0.08);
-      color: #d4d4d8;
-      border-radius: 6px;
-      font-size: 12px;
+      color: #e2e8f0;
+      border-radius: 5px;
+      font-size: 11.5px;
       font-family: 'JetBrains Mono', monospace;
     }
+    .msg-gap { display: block; height: 6px; }
 
-    /* Input container */
+    .bubble-actions {
+      display: flex;
+      gap: 6px;
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px dashed rgba(255, 255, 255, 0.08);
+    }
+
+    .chat-empty { color: #71717a; font-size: 13px; line-height: 1.7; padding: 20px 4px; }
+
+    /* ── STRUCTURED BOSS COMPOSER ── */
     .input-container {
-      padding: 16px 28px 24px;
-      background: transparent;
+      padding: 10px 20px 14px;
+      background: #0a0b10;
+      border-top: 1px solid var(--border-color);
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 7px;
       position: relative;
     }
 
+    .composer-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+    }
+    .composer-label { color: var(--text-muted); font-weight: 600; font-size: 11px; }
+    .composer-select, .composer-meta {
+      background: #14151f;
+      border: 1px solid var(--border-color);
+      color: #f4f4f5;
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      font-family: inherit;
+      outline: none;
+    }
+    .composer-meta { width: 115px; font-family: 'JetBrains Mono', monospace; font-size: 11px; }
+    .composer-select:focus, .composer-meta:focus { border-color: var(--border-focus); }
+
     .mention-chips {
       display: flex;
-      gap: 6px;
+      gap: 5px;
       overflow-x: auto;
     }
-
     .chip {
       font-size: 11px;
       padding: 2px 8px;
       border-radius: 6px;
-      background: #141418;
+      background: #14151e;
       border: 1px solid var(--border-color);
       color: var(--text-sub);
       cursor: pointer;
+      white-space: nowrap;
     }
-    .chip:hover { color: #fff; border-color: rgba(255, 255, 255, 0.2); }
+    .chip:hover { color: #fff; border-color: var(--border-hover); }
 
     .input-pill {
       background: var(--bg-input);
       border: 1px solid var(--border-color);
-      border-radius: 999px;
-      padding: 10px 18px;
+      border-radius: 12px;
+      padding: 8px 12px;
       display: flex;
-      align-items: center;
-      gap: 12px;
-      transition: border 0.2s, box-shadow 0.2s;
+      align-items: flex-end;
+      gap: 10px;
     }
-
     .input-pill:focus-within {
       border-color: var(--border-focus);
-      box-shadow: 0 0 12px rgba(56, 189, 248, 0.15);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.12);
     }
 
     .btn-plus {
       background: transparent;
       border: none;
       color: var(--text-muted);
-      font-size: 20px;
+      font-size: 19px;
       cursor: pointer;
-      line-height: 1;
-      display: flex;
-      align-items: center;
+      padding-bottom: 3px;
     }
     .btn-plus:hover { color: #fff; }
 
-    .input-pill input {
+    .input-pill textarea {
       flex: 1;
       background: transparent;
       border: none;
       outline: none;
       color: #fff;
       font-family: inherit;
-      font-size: 14px;
+      font-size: 13.5px;
+      line-height: 1.45;
+      resize: none;
+      max-height: 140px;
+      min-height: 22px;
     }
 
-    .btn-voice {
-      width: 32px;
-      height: 32px;
-      border-radius: 50%;
-      background: #27272a;
+    .btn-send {
+      background: #2563eb;
       border: none;
       color: #fff;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      font-weight: 700;
+      font-size: 12px;
+      padding: 6px 14px;
+      border-radius: 8px;
       cursor: pointer;
+      font-family: inherit;
       transition: background 0.15s;
     }
-    .btn-voice:hover { background: #3f3f46; }
+    .btn-send:hover { background: #1d4ed8; }
 
-    /* Input actions popup */
-    .actions-popup {
-      position: absolute;
-      bottom: 75px;
-      left: 28px;
-      background: #18181e;
-      border: 1px solid var(--border-color);
-      border-radius: 12px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
-      width: 230px;
-      display: none;
-      flex-direction: column;
-      padding: 6px;
-      z-index: 60;
-    }
-
-    /* ── RIGHT PANEL (Screen, Diff & Settings) ── */
+    /* ── RIGHT PANEL (Board, Git Diff, Plan, Settings) ── */
     .screen-panel {
-      width: 380px;
+      width: 410px;
       background-color: var(--bg-sidebar);
       border-left: 1px solid var(--border-color);
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
-      padding: 20px;
-      gap: 16px;
-      transition: width 0.2s ease, opacity 0.2s ease;
+      padding: 14px;
+      gap: 12px;
+      overflow: hidden;
     }
-
-    .screen-panel.hidden {
-      display: none;
-    }
+    .screen-panel.hidden { display: none; }
 
     .screen-nav {
       display: flex;
-      background: #141418;
+      background: #13141c;
       padding: 3px;
       border-radius: 8px;
-      gap: 4px;
+      gap: 3px;
     }
-
     .screen-tab {
       flex: 1;
-      padding: 5px;
+      padding: 6px 4px;
       font-size: 11.5px;
       font-weight: 600;
       text-align: center;
@@ -681,315 +791,159 @@
       background: transparent;
       font-family: inherit;
     }
-    .screen-tab.active {
-      background: #22222a;
-      color: #fff;
-    }
+    .screen-tab.active { background: #232534; color: #fff; }
 
     .panel-view {
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 10px;
       flex: 1;
+      min-height: 0;
+      overflow-y: auto;
     }
 
-    .screen-viewport {
-      background: #111116;
+    .board-detail-card {
+      background: var(--bg-card);
       border: 1px solid var(--border-color);
-      border-radius: 16px;
-      height: 200px;
-      position: relative;
-      overflow: hidden;
+      border-radius: 11px;
+      padding: 11px 12px;
       display: flex;
       flex-direction: column;
-      justify-content: flex-end;
-      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+      gap: 6px;
+      font-size: 12px;
+    }
+    .board-detail-card h4 {
+      font-size: 13px;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .mono-line {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: #94a3b8;
+      word-break: break-all;
     }
 
-    .screen-text-content {
-      position: absolute;
-      top: 12px; left: 12px; right: 12px; bottom: 36px;
+    .diff-controls {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .screen-viewport {
+      background: #0c0d13;
+      border: 1px solid var(--border-color);
+      border-radius: 11px;
+      flex: 1;
+      min-height: 260px;
+      padding: 12px;
+      overflow-y: auto;
       font-family: 'JetBrains Mono', monospace;
       font-size: 11.5px;
-      color: #94a3b8;
-      overflow-y: auto;
+      color: #cbd5e1;
       white-space: pre-wrap;
       line-height: 1.45;
     }
 
-    .screen-gloss {
-      position: absolute;
-      top: 0; left: 0; right: 0; bottom: 0;
-      background: radial-gradient(circle at 70% 30%, rgba(255, 255, 255, 0.05) 0%, transparent 60%);
-      pointer-events: none;
-    }
-
-    .screen-dock {
-      background: rgba(0, 0, 0, 0.5);
-      backdrop-filter: blur(10px);
-      padding: 6px 12px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      z-index: 2;
-    }
-
-    .screen-label {
-      text-align: center;
-      font-size: 12px;
-      color: var(--text-muted);
-      margin-top: 4px;
-    }
-
-    .routines-section {
-      margin-top: auto;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      text-align: center;
-      gap: 14px;
-      padding: 10px 0;
-    }
-
-    .routines-text {
-      font-size: 13px;
-      color: var(--text-sub);
-      line-height: 1.5;
-    }
-
-    .btn-create-routine {
-      background: #18181b;
-      border: 1px solid var(--border-color);
-      color: #fff;
-      font-family: inherit;
-      font-size: 13px;
-      font-weight: 600;
-      padding: 10px 20px;
-      border-radius: 10px;
-      cursor: pointer;
-      transition: all 0.15s;
-    }
-    .btn-create-routine:hover {
-      background: #27272a;
-      border-color: rgba(255, 255, 255, 0.15);
-    }
-
-    /* Settings View styling */
     .settings-view {
       display: none;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
       flex: 1;
       overflow-y: auto;
     }
-
-    .settings-avatar-wrap {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 10px 0;
-    }
-
+    .settings-avatar-wrap { display: flex; justify-content: center; padding: 6px 0; }
     .settings-avatar {
-      width: 70px;
-      height: 70px;
-      border-radius: 20px;
+      width: 60px;
+      height: 60px;
+      border-radius: 16px;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 32px;
+      font-size: 26px;
+      overflow: hidden;
     }
+
+    .form-group { display: flex; flex-direction: column; gap: 5px; }
+    .form-group label { font-size: 11.5px; color: var(--text-sub); font-weight: 600; }
+    .form-input {
+      background: #101118;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 8px 11px;
+      color: #fff;
+      font-family: inherit;
+      font-size: 12.5px;
+      outline: none;
+    }
+    .form-input:focus { border-color: var(--border-focus); }
 
     .btn-save-settings {
-      background: #3b82f6;
+      background: #2563eb;
       border: none;
       color: #fff;
-      padding: 10px 16px;
-      border-radius: 10px;
-      font-size: 13px;
-      font-weight: 600;
+      padding: 9px 14px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
       cursor: pointer;
       font-family: inherit;
-      margin-top: 6px;
     }
-    .btn-save-settings:hover {
-      background: #2563eb;
-    }
-
     .btn-delete-agent {
       margin-top: auto;
       background: rgba(239, 68, 68, 0.1);
       border: 1px solid rgba(239, 68, 68, 0.3);
       color: #f87171;
-      padding: 10px 16px;
-      border-radius: 10px;
-      font-size: 13px;
+      padding: 9px 14px;
+      border-radius: 8px;
+      font-size: 12.5px;
       font-weight: 600;
       cursor: pointer;
-      transition: background 0.15s;
       font-family: inherit;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-    }
-    .btn-delete-agent:hover {
-      background: rgba(239, 68, 68, 0.2);
     }
 
     /* ── MODALS ── */
     .modal-overlay {
       position: fixed;
-      top: 0; left: 0; right: 0; bottom: 0;
+      inset: 0;
       background: rgba(0, 0, 0, 0.75);
-      backdrop-filter: blur(8px);
+      backdrop-filter: blur(6px);
       display: none;
       align-items: center;
       justify-content: center;
-      z-index: 100;
+      z-index: 300;
     }
-
     .modal-card {
-      background: #18181e;
-      border: 1px solid var(--border-color);
-      border-radius: 16px;
-      padding: 24px;
-      width: 460px;
-      max-width: 90vw;
+      background: #161721;
+      border: 1px solid var(--border-hover);
+      border-radius: 14px;
+      padding: 22px;
+      width: 470px;
+      max-width: 92vw;
       display: flex;
       flex-direction: column;
-      gap: 16px;
-      box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
-      max-height: 85vh;
+      gap: 14px;
+      max-height: 86vh;
       overflow-y: auto;
     }
-
-    .modal-card h3 {
-      font-size: 16px;
-      font-weight: 700;
-      color: #fff;
-    }
-
-    .form-group {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .form-group label {
-      font-size: 12px;
-      color: var(--text-sub);
-      font-weight: 600;
-    }
-
-    .form-input {
-      background: #101014;
-      border: 1px solid var(--border-color);
-      border-radius: 8px;
-      padding: 9px 12px;
-      color: #fff;
-      font-family: inherit;
-      font-size: 13px;
-      outline: none;
-    }
-    .form-input:focus { border-color: var(--border-focus); }
-
-    .color-picker-row {
-      display: flex;
-      gap: 8px;
-    }
-
-    .color-dot {
-      width: 24px;
-      height: 24px;
-      border-radius: 50%;
-      cursor: pointer;
-      border: 2px solid transparent;
-    }
-    .color-dot.selected { border-color: #fff; }
-
-    .modal-actions {
-      display: flex;
-      justify-content: flex-end;
-      gap: 10px;
-      margin-top: 8px;
-    }
-
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
     .btn-modal {
-      padding: 8px 16px;
+      padding: 7px 14px;
       border-radius: 8px;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 600;
       cursor: pointer;
       border: 1px solid var(--border-color);
-      background: #27272a;
+      background: #252736;
       color: #fff;
       font-family: inherit;
     }
-    .btn-modal-primary {
-      background: #3b82f6;
-      border: none;
-    }
-
-    /* Plugin card in marketplace modal */
-    .plugin-item-card {
-      background: #111116;
-      border: 1px solid var(--border-color);
-      border-radius: 12px;
-      padding: 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .plugin-item-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-
-    .plugin-item-title {
-      font-size: 14px;
-      font-weight: 700;
-      color: #fff;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .plugin-badge {
-      font-size: 11px;
-      padding: 2px 7px;
-      border-radius: 6px;
-      background: rgba(34, 197, 94, 0.15);
-      color: #4ade80;
-      font-weight: 600;
-    }
-
-    .plugin-desc {
-      font-size: 12px;
-      color: var(--text-sub);
-      line-height: 1.45;
-    }
-
-    .plugin-actions {
-      display: flex;
-      justify-content: flex-end;
-      gap: 8px;
-      margin-top: 4px;
-    }
-
-    .btn-plugin-action {
-      font-size: 11.5px;
-      padding: 4px 10px;
-      border-radius: 6px;
-      border: 1px solid var(--border-color);
-      background: #1e1e24;
-      color: #fff;
-      cursor: pointer;
-    }
-    .btn-plugin-action:hover { background: #2a2a33; }
+    .btn-modal-primary { background: #2563eb; border: none; }
+    .color-picker-row { display: flex; gap: 8px; }
+    .color-dot { width: 22px; height: 22px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; }
+    .color-dot.selected { border-color: #fff; }
   </style>
 </head>
 <body>
@@ -997,165 +951,163 @@
   <!-- LEFT SIDEBAR -->
   <aside class="sidebar" id="left-sidebar">
     <div class="sidebar-header">
-      <span class="brand-title">TheDelegator</span>
-      <button class="btn-header-add" id="btn-add" title="Add Bot or Channel">+</button>
+      <div class="brand-wrap">
+        <span class="brand-title">⚡ TheDelegator</span>
+        <span class="brand-sub" id="project-subtitle">Four-Agent Command Hub</span>
+      </div>
+      <button class="btn-header-add" id="btn-add" title="Workspace Actions">+</button>
     </div>
 
-    <!-- Popup Dropdown Menu -->
     <div class="dropdown-menu" id="dropdown-menu">
-      <div class="dropdown-item" id="menu-auto-connect" onclick="openConnectModal()">
-        <span>⚡</span> <span>1-Prompt Auto-Connect IDE</span>
-      </div>
-      <div class="dropdown-item" id="menu-new-bot">
-        <span>🤖</span> <span>Manual Bot Form</span>
-      </div>
-      <div class="dropdown-item" id="menu-new-channel">
-        <span>#</span> <span>New Channel</span>
-      </div>
-      <div class="dropdown-item" id="menu-clear-chat">
-        <span>🧹</span> <span>Clear Chat Messages</span>
-      </div>
+      <div class="dropdown-item" onclick="openModal('connect-modal')"><span>⚡</span><span>Agent CLI Commands</span></div>
+      <div class="dropdown-item" id="menu-new-bot"><span>🤖</span><span>Add / Register Agent</span></div>
+      <div class="dropdown-item" onclick="refreshAll()"><span>🔄</span><span>Refresh Git & Cursors</span></div>
+      <div class="dropdown-item" id="menu-clear-chat"><span>🧹</span><span>Clear Chat Log</span></div>
       <div style="border-top: 1px solid var(--border-color); margin: 4px 0;"></div>
-      <div class="dropdown-item danger" id="menu-reset-workspace">
-        <span>🗑️</span> <span>Reset All IDEs</span>
-      </div>
+      <div class="dropdown-item danger" id="menu-reset-workspace"><span>🗑️</span><span>Reset Agents Manifest</span></div>
     </div>
 
-    <!-- Right-Click Context Menu -->
     <div class="context-menu" id="context-menu">
-      <div class="dropdown-item" id="ctx-settings">
-        <span>⚙️</span> <span>Settings</span>
-      </div>
-      <div class="dropdown-item" id="ctx-copy-id">
-        <span>📋</span> <span>Copy ID</span>
-      </div>
+      <div class="dropdown-item" id="ctx-diff"><span>🔍</span><span>Inspect Git Diff</span></div>
+      <div class="dropdown-item" id="ctx-mark-read"><span>✓</span><span>Mark Inbox Read</span></div>
+      <div class="dropdown-item" id="ctx-settings"><span>⚙️</span><span>Agent Settings</span></div>
+      <div class="dropdown-item" id="ctx-copy-id"><span>📋</span><span>Copy Agent ID</span></div>
       <div style="border-top: 1px solid var(--border-color); margin: 4px 0;"></div>
-      <div class="dropdown-item danger" id="ctx-delete">
-        <span>🗑️</span> <span>Delete</span>
-      </div>
+      <div class="dropdown-item danger" id="ctx-delete"><span>🗑️</span><span>Delete Agent</span></div>
     </div>
 
     <div class="search-box-wrap">
       <div class="search-box">
         <span>🔍</span>
-        <input type="text" id="search-input" placeholder="Search" />
+        <input type="text" id="agent-search-input" placeholder="Filter agents..." />
       </div>
     </div>
 
-    <div class="agents-list" id="agents-list">
-      <!-- Dynamically generated agent items -->
-    </div>
+    <div class="agents-list" id="agents-list"></div>
 
     <div class="sidebar-footer">
-      <div class="plugin-btn" id="btn-open-plugins">
-        <span>🔌</span> <span>Plugins</span>
-      </div>
-      <div class="profile-card" id="btn-open-profile">
-        <div class="profile-pic" id="footer-profile-pic">CC</div>
-        <span class="profile-name" id="footer-profile-name">Carlos Carpio</span>
-      </div>
+      <button class="footer-btn" onclick="openModal('connect-modal')">⚡ CLI / MCP</button>
+      <button class="footer-btn" onclick="refreshAll()">🔄 Sync Now</button>
     </div>
   </aside>
 
-  <!-- CENTER PANEL (Chat Stream) -->
+  <!-- CENTER PANEL -->
   <main class="main-chat">
     <header class="chat-header">
       <div class="active-agent-info">
         <div class="active-icon squircle-warroom" id="active-icon">🏛️</div>
-        <span class="active-name" id="active-name">War Room (All Agents)</span>
+        <div>
+          <span class="active-name" id="active-name">War Room (All Agents)</span>
+          <span class="active-sub" id="active-sub">Live local-only coordination</span>
+        </div>
       </div>
       <div class="window-controls">
-        <span title="Settings & Profile" id="btn-win-settings">⚙️</span>
-        <span title="Toggle Right Panel" id="btn-win-toggle-panel">»</span>
-        <span title="Toggle Left Sidebar" id="btn-win-minimize">―</span>
-        <span title="Toggle Fullscreen" id="btn-win-maximize">▢</span>
-        <span title="Return to War Room" id="btn-win-close">✕</span>
+        <button class="ctrl-btn active" id="btn-toggle-strip" title="Toggle 4-Agent Strip">📊 Board Strip</button>
+        <button class="ctrl-btn" id="btn-win-minimize" title="Toggle Left Sidebar">☰ Agents</button>
+        <button class="ctrl-btn active" id="btn-win-toggle-panel" title="Toggle Right Inspector">Inspector »</button>
       </div>
     </header>
 
-    <div class="chat-messages" id="chat-messages">
-      <!-- Live messages -->
+    <!-- 4-AGENT LIVE STATUS STRIP -->
+    <section class="command-strip" id="command-strip">
+      <div class="strip-cards" id="strip-cards"></div>
+      <div class="pending-reviews-bar" id="pending-reviews-bar"></div>
+    </section>
+
+    <!-- MESSAGE FILTER BAR -->
+    <div class="filter-bar">
+      <button class="filter-pill active" data-type="all">All</button>
+      <button class="filter-pill" data-type="pending_reviews">Pending Reviews</button>
+      <button class="filter-pill" data-type="task_assign">Assigned</button>
+      <button class="filter-pill" data-type="review_request">Reviews</button>
+      <button class="filter-pill" data-type="review_decision">Decisions</button>
+      <button class="filter-pill" data-type="spec">Specs</button>
+      <button class="filter-pill" data-type="question">Questions</button>
+      <input type="text" class="msg-filter-input" id="msg-search-input" placeholder="Search commits, tasks, text..." />
     </div>
 
+    <div class="chat-messages" id="chat-messages"></div>
+
+    <!-- STRUCTURED BOSS COMPOSER -->
     <div class="input-container">
-      <!-- Input Action Popup -->
       <div class="actions-popup" id="actions-popup">
-        <div class="dropdown-item" onclick="insertPrompt('/delegate ')">
-          <span>🚀</span> <span>Delegate Milestone</span>
-        </div>
-        <div class="dropdown-item" onclick="insertPrompt('/review ')">
-          <span>🔍</span> <span>Request Code Review</span>
-        </div>
-        <div class="dropdown-item" onclick="insertPrompt('/status ')">
-          <span>📊</span> <span>Check Lane Status</span>
-        </div>
-        <div style="border-top: 1px solid var(--border-color); margin: 4px 0;"></div>
-        <div class="dropdown-item" onclick="openPluginsModal()">
-          <span>🔌</span> <span>Manage MCP Plugins</span>
-        </div>
+        <div class="dropdown-item" onclick="applyQuickTemplate('assign')"><span>🚀</span><span>Assign Bounded Task</span></div>
+        <div class="dropdown-item" onclick="applyQuickTemplate('approve')"><span>✓</span><span>Approve & Merge Decision</span></div>
+        <div class="dropdown-item" onclick="applyQuickTemplate('rework')"><span>↺</span><span>Request Rework / Fixes</span></div>
+        <div class="dropdown-item" onclick="applyQuickTemplate('spec')"><span>📐</span><span>Broadcast Contract Spec</span></div>
       </div>
 
-      <div class="mention-chips" id="mention-chips">
-        <span class="chip" onclick="addChip('/delegate ')">/delegate</span>
-        <span class="chip" onclick="addChip('/review ')">/review</span>
-        <span class="chip" onclick="addChip('/status ')">/status</span>
+      <div class="composer-toolbar">
+        <span class="composer-label">From:</span>
+        <select class="composer-select" id="composer-sender"></select>
+        <span class="composer-label">To:</span>
+        <select class="composer-select" id="composer-receiver">
+          <option value="all">all (War Room)</option>
+        </select>
+        <span class="composer-label">Type:</span>
+        <select class="composer-select" id="composer-type">
+          <option value="task_assign">task_assign</option>
+          <option value="review_decision">review_decision</option>
+          <option value="spec">spec</option>
+          <option value="question">question</option>
+          <option value="progress_report">progress_report</option>
+          <option value="human_input">human_input</option>
+        </select>
+        <input type="text" class="composer-meta" id="composer-branch" placeholder="branch (opt)" />
+        <input type="text" class="composer-meta" id="composer-commit" placeholder="commit sha (opt)" />
       </div>
+
+      <div class="mention-chips" id="mention-chips"></div>
+
       <div class="input-pill">
-        <button class="btn-plus" id="btn-input-plus" title="Add action">+</button>
-        <input type="text" id="chat-input" placeholder="Message War Room..." />
-        <button class="btn-voice" id="btn-send" title="Send / Voice">🎙️</button>
+        <button class="btn-plus" id="btn-input-plus" title="Templates">+</button>
+        <textarea id="chat-input" rows="1" placeholder="Send instruction, task_assign, or review_decision... (Enter to send, Shift+Enter for newline)"></textarea>
+        <button class="btn-send" id="btn-send">Send</button>
       </div>
     </div>
   </main>
 
-  <!-- RIGHT PANEL (Screen, Diff & Settings) -->
+  <!-- RIGHT INSPECTOR PANEL -->
   <aside class="screen-panel" id="right-panel">
     <div class="screen-nav">
-      <button class="screen-tab active" id="tab-screen" onclick="switchScreenTab('screen')">Screen</button>
+      <button class="screen-tab active" id="tab-board" onclick="switchScreenTab('board')">Board</button>
       <button class="screen-tab" id="tab-diff" onclick="switchScreenTab('diff')">Git Diff</button>
-      <button class="screen-tab" id="tab-taskplan" onclick="switchScreenTab('taskplan')">Task Plan</button>
+      <button class="screen-tab" id="tab-taskplan" onclick="switchScreenTab('taskplan')">Protocol</button>
       <button class="screen-tab" id="tab-settings" onclick="switchScreenTab('settings')">Settings</button>
     </div>
 
-    <!-- Normal Screen View -->
-    <div class="panel-view" id="view-screen">
-      <div>
-        <div class="screen-viewport">
-          <div class="screen-text-content" id="screen-viewport-content">
-[Workspace Viewport]
-Ready. Waiting for first IDE / Agent to connect.
-          </div>
-          <div class="screen-gloss"></div>
-          <div class="screen-dock">
-            <span style="font-size: 10px; opacity: 0.7;">🌐</span>
-            <span style="font-size: 10px; opacity: 0.7;">🖥️</span>
-            <span style="font-size: 10px; opacity: 0.7;">📁</span>
-          </div>
-        </div>
-        <div class="screen-label" id="screen-label">Workspace Screen</div>
-      </div>
+    <div class="panel-view" id="view-board"></div>
 
-      <div class="routines-section">
-        <p class="routines-text">Routines are recurring tasks this Bot runs on a schedule.</p>
-        <button class="btn-create-routine" id="btn-routine" onclick="openRoutineModal()">Create Routine</button>
+    <div class="panel-view" id="view-diff" style="display:none;">
+      <div class="diff-controls">
+        <select class="composer-select" id="diff-agent-select" onchange="loadDiffView()">
+          <option value="">All Worktrees</option>
+        </select>
+        <input type="text" class="composer-meta" id="diff-commit-input" placeholder="Commit SHA..." />
+        <button class="btn-xs" onclick="loadDiffView()">Inspect</button>
+        <button class="btn-xs" onclick="document.getElementById('diff-commit-input').value=''; loadDiffView();">Reset</button>
       </div>
+      <div class="screen-viewport" id="diff-viewport">Loading git status...</div>
     </div>
 
-    <!-- Settings View -->
+    <div class="panel-view" id="view-taskplan" style="display:none;">
+      <div class="screen-viewport" id="taskplan-viewport">Loading team protocol...</div>
+    </div>
+
     <div class="settings-view" id="view-settings">
       <div class="settings-avatar-wrap">
         <div class="settings-avatar squircle-blue" id="settings-avatar-icon">💻</div>
       </div>
       <div class="form-group">
-        <label>Name</label>
+        <label>Title / Display Name</label>
         <input type="text" class="form-input" id="settings-agent-name" />
       </div>
       <div class="form-group">
         <label>Role</label>
         <select class="form-input" id="settings-agent-role">
-          <option value="builder">Builder / Implementer</option>
-          <option value="architect">Architect / Design Lead</option>
-          <option value="triage">Security / Triage</option>
+          <option value="architect">Architect / Boss & Integrator</option>
+          <option value="builder">Builder / Executor</option>
+          <option value="triage">Reviewer / Security Audit</option>
           <option value="media">Media & Assets</option>
         </select>
       </div>
@@ -1164,202 +1116,79 @@ Ready. Waiting for first IDE / Agent to connect.
         <input type="text" class="form-input" id="settings-agent-branch" />
       </div>
       <div class="form-group">
-        <label>Assigned Lanes</label>
+        <label>Worktree Path</label>
+        <input type="text" class="form-input" id="settings-agent-worktree" placeholder="StrudelAI-main" />
+      </div>
+      <div class="form-group">
+        <label>Owned Lanes (comma separated)</label>
         <input type="text" class="form-input" id="settings-agent-lanes" />
       </div>
-      <button class="btn-save-settings" id="btn-save-settings" onclick="saveAgentSettings()">Save Profile</button>
-      <button class="btn-delete-agent" id="btn-delete-from-settings" onclick="deleteCurrentAgent()">
-        <span>🗑️</span> <span>Delete Bot from Workspace</span>
-      </button>
+      <button class="btn-save-settings" id="btn-save-settings" onclick="saveAgentSettings()">Save Agent Config</button>
+      <button class="btn-delete-agent" id="btn-delete-from-settings" onclick="deleteCurrentAgent()">🗑️ Remove Agent</button>
     </div>
   </aside>
 
-  <!-- MODAL: 1-PROMPT AUTO-CONNECT -->
+  <!-- MODAL: CLI / MCP COMMANDS -->
   <div class="modal-overlay" id="connect-modal">
-    <div class="modal-card" style="width: 520px;">
+    <div class="modal-card">
       <div style="display:flex; justify-content:space-between; align-items:center;">
-        <div style="display:flex; align-items:center; gap:8px;">
-          <span style="font-size:20px;">⚡</span>
-          <h3>1-Prompt Instant IDE Setup</h3>
-        </div>
+        <h3>⚡ Team Mailbox & CLI Quick Reference</h3>
         <span style="cursor:pointer; color:var(--text-sub);" onclick="closeModal('connect-modal')">✕</span>
       </div>
-
-      <p style="font-size:13px; color:var(--text-sub); line-height:1.5;">
-        Give this single prompt to <strong>Cursor</strong>, <strong>Claude Code</strong>, <strong>Codex</strong>, or <strong>Antigravity</strong> in their chat window. The IDE will automatically install dependencies, configure its lane, and connect to this chat room!
+      <p style="font-size:12.5px; color:var(--text-sub); line-height:1.5;">
+        Every message written by <code>say.mjs</code>, HTTP, or MCP lands in <code>.delegator/messages/</code> and streams live to this console on <code>127.0.0.1:4141</code>.
       </p>
+      <pre style="background:#0a0b10; border:1px solid var(--border-color); border-radius:8px; padding:10px; font-family:'JetBrains Mono', monospace; font-size:11.5px; color:#7dd3fc; white-space:pre-wrap;" id="prompt-text"># Check unread inbox for an agent
+node .delegator/bin/inbox.mjs --for=antigravity
 
-      <div style="background:#09090b; border:1px solid var(--border-color); border-radius:10px; padding:12px; position:relative;">
-        <pre style="font-family:'JetBrains Mono', monospace; font-size:12px; color:#38bdf8; white-space:pre-wrap; word-break:break-all; margin:0;" id="prompt-text">Connect to TheDelegator workspace from https://github.com/uset82/thedelegator.
-1. Run `npx thedelegator join --agent=[your-agent-name] --lane="[your/paths/**]"` or use TheDelegator MCP tools.
-2. Hook into the live chat hub at http://localhost:4141.
-3. Listen for tasks in your assigned lane, coordinate with Claude (Architect), and post diffs when done.</pre>
-        <button id="btn-copy-prompt" onclick="copyAgentPrompt()" style="margin-top:10px; width:100%; background:#2563eb; color:#fff; border:none; padding:8px; border-radius:8px; font-weight:700; font-size:12.5px; cursor:pointer; font-family:inherit; display:flex; align-items:center; justify-content:center; gap:6px;">
-          <span>📋</span> <span id="btn-copy-prompt-text">Copy Prompt to Clipboard</span>
-        </button>
-      </div>
+# Post a task assignment or review decision
+node .delegator/bin/say.mjs --from=antigravity --to=codex --type=task_assign --text="..."
 
-      <div style="display:flex; flex-direction:column; gap:8px; margin-top:4px;">
-        <div style="font-size:12px; font-weight:700; color:var(--text-main);">Or Run 1-Line Installer:</div>
-        <div style="display:flex; gap:8px;">
-          <button class="btn-plugin-action" style="flex:1; padding:7px;" onclick="navigator.clipboard.writeText('irm https://raw.githubusercontent.com/uset82/thedelegator/main/install.ps1 | iex'); this.textContent='Copied PowerShell! ✓'">📋 Copy PowerShell (Win)</button>
-          <button class="btn-plugin-action" style="flex:1; padding:7px;" onclick="navigator.clipboard.writeText('curl -fsSL https://raw.githubusercontent.com/uset82/thedelegator/main/install.sh | bash'); this.textContent='Copied Bash! ✓'">📋 Copy Bash (Mac/Linux)</button>
-        </div>
-      </div>
-
+# Terminal live board snapshot
+node C:/Users/carlos/PROYECTOS/thedelegator/bin/delegator.mjs board</pre>
       <div class="modal-actions">
-        <button class="btn-modal btn-modal-primary" onclick="closeModal('connect-modal')">Done</button>
+        <button class="btn-modal" onclick="navigator.clipboard.writeText(document.getElementById('prompt-text').textContent)">📋 Copy Commands</button>
+        <button class="btn-modal btn-modal-primary" onclick="closeModal('connect-modal')">Close</button>
       </div>
     </div>
   </div>
 
-  <!-- MODAL: ADD BOT / IDE -->
+  <!-- MODAL: ADD AGENT -->
   <div class="modal-overlay" id="add-modal">
     <div class="modal-card">
-      <h3 id="modal-title">Create New Bot / IDE</h3>
+      <h3>Register Agent / Worktree</h3>
       <div class="form-group">
-        <label>Name (e.g. Cursor, Claude, Codex, Antigravity, Windsurf)</label>
-        <input type="text" class="form-input" id="modal-agent-name" placeholder="cursor" />
+        <label>Agent ID (lowercase, e.g. antigravity, codex, claude, deepseek)</label>
+        <input type="text" class="form-input" id="modal-agent-name" placeholder="deepseek" />
       </div>
       <div class="form-group">
-        <label>Role / Responsibility</label>
+        <label>Role</label>
         <select class="form-input" id="modal-agent-role">
-          <option value="builder">Builder / Implementer</option>
-          <option value="architect">Architect / Design Lead</option>
-          <option value="triage">Security / Triage</option>
-          <option value="media">Media & Assets</option>
+          <option value="builder">Builder / Executor</option>
+          <option value="architect">Architect / Boss & Integrator</option>
         </select>
       </div>
       <div class="form-group">
-        <label>Icon / Symbol</label>
-        <input type="text" class="form-input" id="modal-agent-icon" placeholder="🤖, 💻, ⚡, 👑, 🔮, 🛠️" value="💻" />
-      </div>
-      <div class="form-group">
-        <label>Color Theme</label>
+        <label>Color</label>
         <div class="color-picker-row">
-          <div class="color-dot selected" style="background:#ea580c;" data-color="orange"></div>
-          <div class="color-dot" style="background:#16a34a;" data-color="green"></div>
-          <div class="color-dot" style="background:#2563eb;" data-color="blue"></div>
-          <div class="color-dot" style="background:#9333ea;" data-color="purple"></div>
-          <div class="color-dot" style="background:#ca8a04;" data-color="yellow"></div>
-          <div class="color-dot" style="background:#e4e4e7;" data-color="white"></div>
+          <div class="color-dot selected" style="background:#06b6d4;" data-color="cyan"></div>
+          <div class="color-dot" style="background:#22c55e;" data-color="green"></div>
+          <div class="color-dot" style="background:#ea580c;" data-color="orange"></div>
+          <div class="color-dot" style="background:#3b82f6;" data-color="blue"></div>
+          <div class="color-dot" style="background:#a855f7;" data-color="purple"></div>
         </div>
       </div>
       <div class="form-group">
         <label>Git Branch</label>
-        <input type="text" class="form-input" id="modal-agent-branch" placeholder="feat/platform" />
+        <input type="text" class="form-input" id="modal-agent-branch" placeholder="codex/feature" />
       </div>
       <div class="form-group">
-        <label>Owned Paths / Lanes (comma separated)</label>
-        <input type="text" class="form-input" id="modal-agent-owns" placeholder="app/**, src/components/**" />
+        <label>Owned Lanes (disjoint globs, comma separated)</label>
+        <input type="text" class="form-input" id="modal-agent-owns" placeholder="tools/studio-hosted/**" />
       </div>
       <div class="modal-actions">
         <button class="btn-modal" onclick="closeModal('add-modal')">Cancel</button>
-        <button class="btn-modal btn-modal-primary" id="btn-submit-modal" onclick="submitAgentForm()">Create Bot</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- MODAL: PLUGINS / INTEGRATIONS -->
-  <div class="modal-overlay" id="plugins-modal">
-    <div class="modal-card">
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <h3>🔌 Workspace Plugins & Integrations</h3>
-        <span style="cursor:pointer; color:var(--text-sub);" onclick="closeModal('plugins-modal')">✕</span>
-      </div>
-
-      <div class="plugin-item-card">
-        <div class="plugin-item-header">
-          <span class="plugin-item-title">⚡ Model Context Protocol (MCP)</span>
-          <span class="plugin-badge">Active :4141</span>
-        </div>
-        <p class="plugin-desc">Allows Cursor, Claude Code, Codex, and Windsurf to connect autonomously via SSE and tool calls.</p>
-        <div class="plugin-actions">
-          <button class="btn-plugin-action" onclick="copyMcpSnippet()">Copy MCP Config</button>
-        </div>
-      </div>
-
-      <div class="plugin-item-card">
-        <div class="plugin-item-header">
-          <span class="plugin-item-title">🎨 Web Designer Bridge (`uset82/webdesigner`)</span>
-          <span class="plugin-badge">Installed</span>
-        </div>
-        <p class="plugin-desc">Syncs autonomous visual aesthetics and component generation with live canvas previews.</p>
-        <div class="plugin-actions">
-          <button class="btn-plugin-action" onclick="alert('Web Designer sync active')">Connected</button>
-        </div>
-      </div>
-
-      <div class="plugin-item-card">
-        <div class="plugin-item-header">
-          <span class="plugin-item-title">🛡️ Git Lane Enforcement & Gatekeeper</span>
-          <span class="plugin-badge">Enforced</span>
-        </div>
-        <p class="plugin-desc">Guarantees no merge conflicts by verifying glob patterns and branch isolations before PR merge.</p>
-      </div>
-
-      <div class="plugin-item-card">
-        <div class="plugin-item-header">
-          <span class="plugin-item-title">🔄 Autonomous Turn Loop</span>
-          <span class="plugin-badge">Ready</span>
-        </div>
-        <p class="plugin-desc">Runs continuous turn-by-turn development between architect and builder bots until milestones finish.</p>
-      </div>
-
-      <div class="modal-actions">
-        <button class="btn-modal btn-modal-primary" onclick="closeModal('plugins-modal')">Done</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- MODAL: PROFILE -->
-  <div class="modal-overlay" id="profile-modal">
-    <div class="modal-card">
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <h3>👤 User Profile</h3>
-        <span style="cursor:pointer; color:var(--text-sub);" onclick="closeModal('profile-modal')">✕</span>
-      </div>
-      <div class="form-group">
-        <label>Your Display Name</label>
-        <input type="text" class="form-input" id="profile-input-name" value="Carlos Carpio" />
-      </div>
-      <div class="form-group">
-        <label>Role</label>
-        <input type="text" class="form-input" id="profile-input-role" value="Lead Supervisor & Human-in-the-Loop" />
-      </div>
-      <div class="modal-actions">
-        <button class="btn-modal" onclick="closeModal('profile-modal')">Cancel</button>
-        <button class="btn-modal btn-modal-primary" onclick="saveUserProfile()">Save Profile</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- MODAL: CREATE ROUTINE -->
-  <div class="modal-overlay" id="routine-modal">
-    <div class="modal-card">
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <h3>⏰ New Scheduled Routine</h3>
-        <span style="cursor:pointer; color:var(--text-sub);" onclick="closeModal('routine-modal')">✕</span>
-      </div>
-      <div class="form-group">
-        <label>Target Bot / IDE</label>
-        <input type="text" class="form-input" id="routine-target-agent" readonly />
-      </div>
-      <div class="form-group">
-        <label>Routine Goal / Task Instruction</label>
-        <input type="text" class="form-input" id="routine-goal" placeholder="Run tests, verify lane claims, and report diff stat" />
-      </div>
-      <div class="form-group">
-        <label>Frequency</label>
-        <select class="form-input" id="routine-freq">
-          <option value="every_turn">On Every Milestone Turn</option>
-          <option value="hourly">Hourly Heartbeat</option>
-          <option value="pr">On Pull Request Creation</option>
-        </select>
-      </div>
-      <div class="modal-actions">
-        <button class="btn-modal" onclick="closeModal('routine-modal')">Cancel</button>
-        <button class="btn-modal btn-modal-primary" onclick="submitRoutine()">Start Routine</button>
+        <button class="btn-modal btn-modal-primary" onclick="submitAgentForm()">Save Agent</button>
       </div>
     </div>
   </div>
@@ -1367,243 +1196,186 @@ Ready. Waiting for first IDE / Agent to connect.
   <script>
     const leftSidebar = document.getElementById("left-sidebar");
     const rightPanel = document.getElementById("right-panel");
+    const commandStrip = document.getElementById("command-strip");
+    const stripCards = document.getElementById("strip-cards");
+    const pendingReviewsBar = document.getElementById("pending-reviews-bar");
     const agentsList = document.getElementById("agents-list");
     const chatMessages = document.getElementById("chat-messages");
     const chatInput = document.getElementById("chat-input");
-    const btnSend = document.getElementById("btn-send");
     const activeIcon = document.getElementById("active-icon");
     const activeName = document.getElementById("active-name");
-    const screenLabel = document.getElementById("screen-label");
-    const screenViewportContent = document.getElementById("screen-viewport-content");
+    const activeSub = document.getElementById("active-sub");
     const dropdownMenu = document.getElementById("dropdown-menu");
     const contextMenu = document.getElementById("context-menu");
     const actionsPopup = document.getElementById("actions-popup");
     const mentionChips = document.getElementById("mention-chips");
+    const composerSender = document.getElementById("composer-sender");
+    const composerReceiver = document.getElementById("composer-receiver");
+    const composerType = document.getElementById("composer-type");
+    const composerBranch = document.getElementById("composer-branch");
+    const composerCommit = document.getElementById("composer-commit");
 
     let currentAgent = "warroom";
-    let selectedColor = "orange";
-    let currentScreenTab = "screen";
+    let currentScreenTab = "board";
+    let activeTypeFilter = "all";
+    let selectedColor = "cyan";
     let contextAgentTarget = null;
+
+    let boardData = null;
     let registeredAgentsMap = {};
+    let architectName = "antigravity";
+    let allMessages = [];
+    const renderedIds = new Set();
 
-    // ── WINDOW CONTROLS ──
-    const btnWinSettings = document.getElementById("btn-win-settings");
-    const btnWinTogglePanel = document.getElementById("btn-win-toggle-panel");
-    const btnWinMinimize = document.getElementById("btn-win-minimize");
-    const btnWinMaximize = document.getElementById("btn-win-maximize");
-    const btnWinClose = document.getElementById("btn-win-close");
+    const ACCENTS = {
+      orange: "#fb923c", cyan: "#22d3ee", violet: "#a78bfa", purple: "#c084fc",
+      blue: "#60a5fa", green: "#4ade80", red: "#f87171", yellow: "#facc15",
+    };
 
-    // 1. ⚙️ Settings
-    btnWinSettings.addEventListener("click", () => {
-      rightPanel.classList.remove("hidden");
-      btnWinTogglePanel.textContent = "»";
-      switchScreenTab("settings");
-    });
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
 
-    // 2. » Toggle Right Panel
-    btnWinTogglePanel.addEventListener("click", () => {
-      if (rightPanel.classList.contains("hidden")) {
-        rightPanel.classList.remove("hidden");
-        btnWinTogglePanel.textContent = "»";
-      } else {
-        rightPanel.classList.add("hidden");
-        btnWinTogglePanel.textContent = "«";
+    function agentVisual(name, agent = {}) {
+      const key = (name + " " + (agent.title || "")).toLowerCase();
+      if (key.includes("antigravity")) {
+        return {
+          cls: "squircle-antigravity",
+          accent: "#38bdf8",
+          html: (sz = 26) => `<img src="/antigravity.png" alt="Antigravity" style="width:${sz}px;height:${sz}px;object-fit:contain;" onerror="this.replaceWith(document.createTextNode('🛸'))" />`,
+        };
       }
-    });
+      if (key.includes("claude")) {
+        return {
+          cls: "squircle-claude",
+          accent: "#fb923c",
+          html: (sz = 26) => `<img src="/claude.png" alt="Claude" style="width:${sz}px;height:${sz}px;object-fit:contain;" onerror="this.replaceWith(document.createTextNode('✦'))" />`,
+        };
+      }
+      if (key.includes("deepseek")) {
+        return {
+          cls: "squircle-deepseek",
+          accent: "#60a5fa",
+          html: () => `<span style="font-size:17px;">🐋</span>`,
+        };
+      }
+      if (key.includes("codex")) {
+        return {
+          cls: "squircle-green",
+          accent: "#4ade80",
+          html: () => `<span style="font-size:17px;">⚡</span>`,
+        };
+      }
+      if (key.includes("cursor")) {
+        return {
+          cls: "squircle-cursor",
+          accent: "#e4e4e7",
+          html: (sz = 26) => `<img src="/cursor.png" alt="Cursor" style="width:${sz}px;height:${sz}px;object-fit:contain;" onerror="this.replaceWith(document.createTextNode('⌘'))" />`,
+        };
+      }
+      if (key.includes("grok")) {
+        return {
+          cls: "squircle-grok",
+          accent: "#e4e4e7",
+          html: (sz = 26) => `<img src="/grok.png" alt="Grok" style="width:${sz}px;height:${sz}px;object-fit:contain;" onerror="this.replaceWith(document.createTextNode('𝕏'))" />`,
+        };
+      }
+      return {
+        cls: `squircle-${agent.color || "blue"}`,
+        accent: ACCENTS[agent.color] || "#60a5fa",
+        html: () => escapeHtml(agent.icon || "🤖"),
+      };
+    }
 
-    // 3. ― Toggle Left Sidebar (Distraction Free Mode)
-    btnWinMinimize.addEventListener("click", () => {
+    function sortedAgentEntries() {
+      return Object.entries(registeredAgentsMap).sort(([aName, a], [bName, b]) => {
+        const aBoss = aName === architectName || a.role === "architect" ? 0 : 1;
+        const bBoss = bName === architectName || b.role === "architect" ? 0 : 1;
+        return aBoss - bBoss || aName.localeCompare(bName);
+      });
+    }
+
+    // ── HEADER & POPUP CONTROLS ──
+    document.getElementById("btn-toggle-strip").addEventListener("click", (e) => {
+      commandStrip.classList.toggle("collapsed");
+      e.currentTarget.classList.toggle("active", !commandStrip.classList.contains("collapsed"));
+    });
+    document.getElementById("btn-win-minimize").addEventListener("click", () => {
       leftSidebar.classList.toggle("collapsed");
     });
-
-    // 4. ▢ Fullscreen Toggle
-    btnWinMaximize.addEventListener("click", () => {
-      if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen().catch(() => {});
-      } else {
-        document.exitFullscreen().catch(() => {});
-      }
+    document.getElementById("btn-win-toggle-panel").addEventListener("click", (e) => {
+      rightPanel.classList.toggle("hidden");
+      e.currentTarget.classList.toggle("active", !rightPanel.classList.contains("hidden"));
     });
-
-    // 5. ✕ Close / Return to War Room
-    btnWinClose.addEventListener("click", () => {
-      if (currentAgent !== "warroom") {
-        selectAgent("warroom", { name: "War Room", icon: "🏛️", color: "warroom", title: "War Room (All Agents)" });
-      } else {
-        chatMessages.innerHTML = "";
-      }
-    });
-
-    // Toggle Dropdown Menu
     document.getElementById("btn-add").addEventListener("click", (e) => {
       e.stopPropagation();
       dropdownMenu.style.display = dropdownMenu.style.display === "flex" ? "none" : "flex";
     });
-
-    // Input actions popup
     document.getElementById("btn-input-plus").addEventListener("click", (e) => {
       e.stopPropagation();
       actionsPopup.style.display = actionsPopup.style.display === "flex" ? "none" : "flex";
     });
-
     document.addEventListener("click", () => {
       dropdownMenu.style.display = "none";
       contextMenu.style.display = "none";
       actionsPopup.style.display = "none";
     });
-
-    document.getElementById("menu-new-bot").addEventListener("click", () => {
-      openModal("add-modal");
-    });
-
-    document.getElementById("menu-new-channel").addEventListener("click", () => {
-      openModal("add-modal");
-    });
-
+    document.getElementById("menu-new-bot").addEventListener("click", () => openModal("add-modal"));
     document.getElementById("menu-clear-chat").addEventListener("click", async () => {
+      if (!confirm("Clear all persisted messages in .delegator/messages?")) return;
       await fetch("/api/clear", { method: "POST" });
-      chatMessages.innerHTML = "";
+      allMessages = [];
+      renderedIds.clear();
+      renderMessages();
+      await loadBoard();
     });
-
     document.getElementById("menu-reset-workspace").addEventListener("click", async () => {
-      if (confirm("Reset workspace and remove all connected IDEs?")) {
-        await fetch("/api/agents/reset", { method: "POST" });
-        selectAgent("warroom", { name: "War Room", icon: "🏛️", color: "warroom", title: "War Room (All Agents)" });
-        await loadAgents();
-      }
+      if (!confirm("Reset agents manifest?")) return;
+      await fetch("/api/agents/reset", { method: "POST" });
+      selectAgent("warroom");
+      await refreshAll();
     });
 
-    // Plugins & Profile button triggers
-    document.getElementById("btn-open-plugins").addEventListener("click", () => {
-      openPluginsModal();
-    });
-
-    document.getElementById("btn-open-profile").addEventListener("click", () => {
-      openModal("profile-modal");
-    });
-
-    function openPluginsModal() {
-      openModal("plugins-modal");
-    }
-
-    function openRoutineModal() {
-      document.getElementById("routine-target-agent").value = activeName.textContent;
-      openModal("routine-modal");
-    }
-
-    function insertPrompt(text) {
-      chatInput.value = text + chatInput.value;
-      chatInput.focus();
-    }
-
-    function copyMcpSnippet() {
-      const snippet = JSON.stringify({
-        mcpServers: {
-          thedelegator: {
-            command: "npx",
-            args: ["thedelegator", "mcp"]
-          }
-        }
-      }, null, 2);
-      navigator.clipboard.writeText(snippet);
-      alert("MCP config copied to clipboard! Paste into ~/.cursor/mcp.json or claude_desktop_config.json");
-    }
-
-    function saveUserProfile() {
-      const name = document.getElementById("profile-input-name").value.trim() || "Carlos Carpio";
-      document.getElementById("footer-profile-name").textContent = name;
-      const initials = name.split(" ").map(w => w[0]).join("").toUpperCase().slice(0, 2);
-      document.getElementById("footer-profile-pic").textContent = initials;
-      closeModal("profile-modal");
-    }
-
-    async function submitRoutine() {
-      const goal = document.getElementById("routine-goal").value.trim();
-      if (!goal) return;
-      closeModal("routine-modal");
-      const res = await fetch("/api/trigger-turn", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ goal: `[Routine for ${activeName.textContent}] ${goal}` }),
+    // Filter bar events
+    document.querySelectorAll(".filter-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".filter-pill").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeTypeFilter = btn.dataset.type;
+        renderMessages();
       });
-      // Turns are off unless the hub was started with --allow-turns. Say so,
-      // rather than closing the dialog on a routine that never ran.
-      if (!res.ok) {
-        const detail = await res.json().catch(() => null);
-        alert(detail?.error || `The hub refused the routine (HTTP ${res.status}).`);
-      }
-    }
+    });
+    document.getElementById("msg-search-input").addEventListener("input", () => renderMessages());
+    document.getElementById("agent-search-input").addEventListener("input", () => renderSidebar());
 
-    // Context Menu Actions
+    // Context menu actions
+    document.getElementById("ctx-diff").addEventListener("click", () => {
+      if (contextAgentTarget) openAgentDiff(contextAgentTarget);
+    });
+    document.getElementById("ctx-mark-read").addEventListener("click", () => {
+      if (contextAgentTarget) markInboxRead(contextAgentTarget);
+    });
     document.getElementById("ctx-settings").addEventListener("click", () => {
       if (contextAgentTarget) {
-        selectAgent(contextAgentTarget, registeredAgentsMap[contextAgentTarget]);
+        selectAgent(contextAgentTarget);
         rightPanel.classList.remove("hidden");
-        btnWinTogglePanel.textContent = "»";
         switchScreenTab("settings");
       }
     });
-
     document.getElementById("ctx-copy-id").addEventListener("click", () => {
-      if (contextAgentTarget) {
-        navigator.clipboard.writeText(contextAgentTarget);
-      }
+      if (contextAgentTarget) navigator.clipboard.writeText(contextAgentTarget);
     });
-
     document.getElementById("ctx-delete").addEventListener("click", async () => {
-      if (contextAgentTarget) {
-        await deleteAgent(contextAgentTarget);
-      }
+      if (contextAgentTarget) await deleteAgent(contextAgentTarget);
     });
 
-    async function deleteAgent(name) {
-      if (confirm(`Are you sure you want to delete "${name}" from the workspace?`)) {
-        await fetch(`/api/agents?name=${encodeURIComponent(name)}`, { method: "DELETE" });
-        if (currentAgent === name) {
-          selectAgent("warroom", { name: "War Room", icon: "🏛️", color: "warroom", title: "War Room (All Agents)" });
-        }
-        await loadAgents();
-      }
-    }
+    function openModal(id) { const el = document.getElementById(id); if (el) el.style.display = "flex"; }
+    function closeModal(id) { const el = document.getElementById(id); if (el) el.style.display = "none"; }
 
-    async function deleteCurrentAgent() {
-      if (currentAgent !== "warroom") {
-        await deleteAgent(currentAgent);
-      }
-    }
-
-    async function saveAgentSettings() {
-      if (currentAgent === "warroom") return;
-
-      const name = document.getElementById("settings-agent-name").value.trim();
-      const role = document.getElementById("settings-agent-role").value;
-      const branch = document.getElementById("settings-agent-branch").value.trim();
-      const owns = document.getElementById("settings-agent-lanes").value.trim();
-
-      if (!name) return;
-
-      await fetch("/api/agents", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: currentAgent, role, branch, owns, title: name }),
-      });
-
-      await loadAgents();
-      selectAgent(currentAgent, registeredAgentsMap[currentAgent] || { title: name, role, branch, owns });
-      alert("Settings saved successfully!");
-    }
-
-    function openModal(id) {
-      const el = document.getElementById(id);
-      if (el) el.style.display = "flex";
-    }
-
-    function closeModal(id) {
-      const el = document.getElementById(id);
-      if (el) el.style.display = "none";
-    }
-
-    // Color picker
     document.querySelectorAll(".color-dot").forEach((dot) => {
       dot.addEventListener("click", () => {
         document.querySelectorAll(".color-dot").forEach((d) => d.classList.remove("selected"));
@@ -1612,437 +1384,801 @@ Ready. Waiting for first IDE / Agent to connect.
       });
     });
 
-    async function submitAgentForm() {
-      const nameInput = document.getElementById("modal-agent-name");
-      const name = nameInput.value.trim();
-      const role = document.getElementById("modal-agent-role").value;
-      const icon = document.getElementById("modal-agent-icon").value.trim() || "💻";
-      const branch = document.getElementById("modal-agent-branch").value.trim();
-      const owns = document.getElementById("modal-agent-owns").value.trim();
-
-      if (!name) return;
-
+    // ── LOAD BOARD & AGENTS ──
+    async function loadBoard() {
       try {
-        const res = await fetch("/api/agents", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ name, role, icon, color: selectedColor, branch, owns }),
-        });
+        const res = await fetch("/api/board");
+        if (!res.ok) return;
+        boardData = await res.json();
+        architectName = boardData.architect || "antigravity";
+        registeredAgentsMap = boardData.agents || {};
 
-        const data = await res.json();
-        nameInput.value = "";
-        document.getElementById("modal-agent-branch").value = "";
-        document.getElementById("modal-agent-owns").value = "";
-        closeModal("add-modal");
+        document.getElementById("project-subtitle").textContent =
+          `${boardData.project} · base: ${boardData.integrationBranch}`;
 
-        await loadAgents();
-        if (data.name && data.agent) {
-          selectAgent(data.name, data.agent);
-        }
+        syncComposerSelectors();
+        renderSidebar();
+        renderCommandStrip();
+        renderBoardPanel();
       } catch (err) {
-        console.error("Error creating agent:", err);
+        console.error("Failed loading board:", err);
       }
     }
 
-    const ANTIGRAVITY_ICON_SVG = (size = 28) => `
-<img src="/antigravity.png" alt="Antigravity" style="width:${size}px; height:${size}px; object-fit:contain; display:block; margin:auto;" />
-`;
+    function syncComposerSelectors() {
+      const prevSender = composerSender.value;
+      const prevReceiver = composerReceiver.value;
+      const entries = sortedAgentEntries();
 
-    const CLAUDE_ICON_SVG = (size = 28) => `
-<img src="/claude.png" alt="Claude" style="width:${size}px; height:${size}px; object-fit:contain; display:block; margin:auto;" />
-`;
+      composerSender.innerHTML = "";
+      const bossOpt = document.createElement("option");
+      bossOpt.value = architectName;
+      bossOpt.textContent = `${architectName} (Boss / Lead)`;
+      composerSender.appendChild(bossOpt);
 
-    const CURSOR_ICON_SVG = (size = 28) => `
-<img src="/cursor.png" alt="Cursor" style="width:${size}px; height:${size}px; object-fit:contain; display:block; margin:auto;" />
-`;
+      const humanOpt = document.createElement("option");
+      humanOpt.value = "human";
+      humanOpt.textContent = "human (Supervisor)";
+      composerSender.appendChild(humanOpt);
 
-    const GROK_ICON_SVG = (size = 28) => `
-<img src="/grok.png" alt="Grok" style="width:${size}px; height:${size}px; object-fit:contain; display:block; margin:auto;" />
-`;
+      for (const [name] of entries) {
+        if (name === architectName) continue;
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = name;
+        composerSender.appendChild(opt);
+      }
+      if (prevSender && [...composerSender.options].some((o) => o.value === prevSender)) {
+        composerSender.value = prevSender;
+      }
 
-    async function loadAgents() {
-      try {
-        const res = await fetch("/api/agents");
-        const data = await res.json();
-        registeredAgentsMap = data.agents || {};
+      composerReceiver.innerHTML = `<option value="all">all (War Room)</option>`;
+      for (const [name, a] of entries) {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = `${name}${a.isArchitect ? " (Boss)" : ""}`;
+        composerReceiver.appendChild(opt);
+      }
+      if (currentAgent !== "warroom") {
+        composerReceiver.value = currentAgent;
+      } else if (prevReceiver && [...composerReceiver.options].some((o) => o.value === prevReceiver)) {
+        composerReceiver.value = prevReceiver;
+      }
 
-        agentsList.innerHTML = "";
+      // Sync Diff agent selector
+      const diffSelect = document.getElementById("diff-agent-select");
+      const prevDiff = diffSelect.value;
+      diffSelect.innerHTML = `<option value="">All Worktrees Overview</option>`;
+      for (const [name, a] of entries) {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = `${name} (${a.git?.branch || a.branch || "worktree"})`;
+        diffSelect.appendChild(opt);
+      }
+      if (prevDiff && [...diffSelect.options].some((o) => o.value === prevDiff)) {
+        diffSelect.value = prevDiff;
+      }
 
-        // War Room channel
-        const warroomRow = document.createElement("div");
-        warroomRow.className = `agent-row ${currentAgent === "warroom" ? "active" : ""}`;
-        warroomRow.innerHTML = `
-          <div class="agent-squircle squircle-warroom">🏛️</div>
+      // Quick chips
+      mentionChips.innerHTML = "";
+      const quickTemplates = [
+        { label: "🚀 Assign Task", fn: () => applyQuickTemplate("assign") },
+        { label: "✓ Approve Review", fn: () => applyQuickTemplate("approve") },
+        { label: "↺ Request Changes", fn: () => applyQuickTemplate("rework") },
+        { label: "📐 Spec", fn: () => applyQuickTemplate("spec") },
+      ];
+      for (const t of quickTemplates) {
+        const chip = document.createElement("span");
+        chip.className = "chip";
+        chip.textContent = t.label;
+        chip.onclick = t.fn;
+        mentionChips.appendChild(chip);
+      }
+      for (const [name] of entries) {
+        const chip = document.createElement("span");
+        chip.className = "chip";
+        chip.textContent = `→ ${name}`;
+        chip.onclick = () => { composerReceiver.value = name; chatInput.focus(); };
+        mentionChips.appendChild(chip);
+      }
+    }
+
+    function renderSidebar() {
+      const q = document.getElementById("agent-search-input").value.trim().toLowerCase();
+      agentsList.innerHTML = "";
+
+      const pendingCount = boardData?.totals?.pendingReviewCount || 0;
+      const totalMsgs = boardData?.totals?.totalMessages ?? allMessages.length;
+
+      const warroomRow = document.createElement("div");
+      warroomRow.className = `agent-row ${currentAgent === "warroom" ? "active" : ""}`;
+      warroomRow.innerHTML = `
+        <div class="agent-squircle squircle-warroom">🏛️</div>
+        <div class="agent-info">
+          <div class="agent-header-line">
+            <span class="agent-name">War Room</span>
+            ${pendingCount > 0 ? `<span class="badge-review-dot">${pendingCount} review</span>` : `<span style="font-size:11px;color:var(--text-muted);">${totalMsgs} msgs</span>`}
+          </div>
+          <div class="agent-preview">All 4 agents · unified timeline</div>
+        </div>
+      `;
+      warroomRow.onclick = () => selectAgent("warroom");
+      agentsList.appendChild(warroomRow);
+
+      for (const [name, agent] of sortedAgentEntries()) {
+        if (q && !`${name} ${agent.title || ""} ${agent.branch || ""}`.toLowerCase().includes(q)) continue;
+        const vis = agentVisual(name, agent);
+        const unread = agent.inbox?.unreadCount || 0;
+        const openRevs = agent.lifecycle?.openReviews?.length || 0;
+        const git = agent.git || {};
+        const gitLine = git.isGit
+          ? `${git.branch} @ ${git.headSha}${git.aheadCount > 0 ? ` (+${git.aheadCount})` : ""}`
+          : agent.branch || "";
+
+        const row = document.createElement("div");
+        row.className = `agent-row ${currentAgent === name ? "active" : ""}`;
+        row.innerHTML = `
+          <div class="agent-squircle ${vis.cls}">${vis.html(26)}</div>
           <div class="agent-info">
             <div class="agent-header-line">
-              <span class="agent-name">War Room (All Agents)</span>
-              <span class="agent-time">Live</span>
+              <span class="agent-name">
+                ${escapeHtml(name)}
+                ${agent.isArchitect ? `<span class="badge-boss">BOSS</span>` : ""}
+              </span>
+              ${openRevs > 0 ? `<span class="badge-review-dot">review</span>` : unread > 0 ? `<span class="badge-unread">${unread} new</span>` : ""}
             </div>
-            <div class="agent-preview">Multi-agent live coordination</div>
+            <div class="agent-preview">${escapeHtml(agent.lifecycle?.statusLabel || agent.title || "Ready")}</div>
+            <div class="agent-git-sub">${escapeHtml(gitLine)}</div>
           </div>
         `;
-        warroomRow.addEventListener("click", () => selectAgent("warroom", { name: "War Room", icon: "🏛️", color: "warroom", title: "War Room (All Agents)" }));
-        agentsList.appendChild(warroomRow);
-
-        const agentKeys = Object.keys(registeredAgentsMap);
-
-        // Update mention chips
-        mentionChips.innerHTML = `
-          <span class="chip" onclick="addChip('/delegate ')">/delegate</span>
-          <span class="chip" onclick="addChip('/review ')">/review</span>
-        `;
-        for (const name of agentKeys) {
-          const chip = document.createElement("span");
-          chip.className = "chip";
-          chip.textContent = `@${name}`;
-          chip.onclick = () => addChip(`@${name} `);
-          mentionChips.appendChild(chip);
-        }
-
-        if (agentKeys.length === 0) {
-          const emptyBox = document.createElement("div");
-          emptyBox.className = "empty-agents-box";
-          emptyBox.innerHTML = `
-            <div style="margin-bottom:8px; font-weight:700; color:#fff;">No IDEs connected yet</div>
-            <button class="btn-connect-ide-quick" onclick="openConnectModal()">⚡ 1-Prompt Connect</button>
-            <div style="font-size:11px; color:#71717a; margin-top:8px; line-height:1.4;">
-              Give prompt to Cursor / Claude / Antigravity to auto-install & join
-            </div>
-          `;
-          agentsList.appendChild(emptyBox);
-          return;
-        }
-
-        // Registered agents
-        for (const [name, agent] of Object.entries(registeredAgentsMap)) {
-          const row = document.createElement("div");
-          row.className = `agent-row ${currentAgent === name ? "active" : ""}`;
-          
-          let colorClass = `squircle-${agent.color || "orange"}`;
-          let iconHtml = agent.icon || "💻";
-
-          const key = (name + " " + (agent.title || "")).toLowerCase();
-          if (key.includes("antigravity")) {
-            colorClass = "squircle-antigravity";
-            iconHtml = ANTIGRAVITY_ICON_SVG(28);
-          } else if (key.includes("claude")) {
-            colorClass = "squircle-claude";
-            iconHtml = CLAUDE_ICON_SVG(28);
-          } else if (key.includes("cursor")) {
-            colorClass = "squircle-cursor";
-            iconHtml = CURSOR_ICON_SVG(28);
-          } else if (key.includes("grok")) {
-            colorClass = "squircle-grok";
-            iconHtml = GROK_ICON_SVG(28);
-          } else if (key.includes("codex")) {
-            colorClass = "squircle-green";
-            iconHtml = "⚡";
-          }
-
-          row.innerHTML = `
-            <div class="agent-squircle ${colorClass}">${iconHtml}</div>
-            <div class="agent-info">
-              <div class="agent-header-line">
-                <span class="agent-name">${agent.title || name}</span>
-                <span class="agent-time">${agent.role || 'Active'}</span>
-              </div>
-              <div class="agent-preview">${agent.description || agent.preview || 'Online & ready'}</div>
-            </div>
-          `;
-
-          row.addEventListener("click", () => selectAgent(name, { ...agent, icon: iconHtml }));
-
-          // Right click context menu
-          row.addEventListener("contextmenu", (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            contextAgentTarget = name;
-            contextMenu.style.top = `${e.clientY}px`;
-            contextMenu.style.left = `${e.clientX}px`;
-            contextMenu.style.display = "flex";
-          });
-
-          agentsList.appendChild(row);
-        }
-      } catch (err) {
-        console.error("Error loading agents:", err);
+        row.onclick = () => selectAgent(name);
+        row.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          contextAgentTarget = name;
+          contextMenu.style.top = `${e.clientY}px`;
+          contextMenu.style.left = `${e.clientX}px`;
+          contextMenu.style.display = "flex";
+        });
+        agentsList.appendChild(row);
       }
     }
 
-    function selectAgent(name, agent = {}) {
-      currentAgent = name;
-      document.querySelectorAll(".agent-row").forEach((r) => r.classList.remove("active"));
-      
-      const title = agent.title || name;
-      activeName.textContent = title;
-      screenLabel.textContent = `${title}'s screen`;
-      chatInput.placeholder = `Message ${title}...`;
+    function renderCommandStrip() {
+      stripCards.innerHTML = "";
+      if (!boardData) return;
 
-      const key = (name + " " + (agent.title || "")).toLowerCase();
-      if (key.includes("antigravity")) {
-        activeIcon.innerHTML = ANTIGRAVITY_ICON_SVG(24);
-        activeIcon.className = "active-icon squircle-antigravity";
-        document.getElementById("settings-avatar-icon").innerHTML = ANTIGRAVITY_ICON_SVG(46);
-        document.getElementById("settings-avatar-icon").className = "settings-avatar squircle-antigravity";
-      } else if (key.includes("claude")) {
-        activeIcon.innerHTML = CLAUDE_ICON_SVG(24);
-        activeIcon.className = "active-icon squircle-claude";
-        document.getElementById("settings-avatar-icon").innerHTML = CLAUDE_ICON_SVG(46);
-        document.getElementById("settings-avatar-icon").className = "settings-avatar squircle-claude";
-      } else if (key.includes("cursor")) {
-        activeIcon.innerHTML = CURSOR_ICON_SVG(24);
-        activeIcon.className = "active-icon squircle-cursor";
-        document.getElementById("settings-avatar-icon").innerHTML = CURSOR_ICON_SVG(46);
-        document.getElementById("settings-avatar-icon").className = "settings-avatar squircle-cursor";
-      } else if (key.includes("grok")) {
-        activeIcon.innerHTML = GROK_ICON_SVG(24);
-        activeIcon.className = "active-icon squircle-grok";
-        document.getElementById("settings-avatar-icon").innerHTML = GROK_ICON_SVG(46);
-        document.getElementById("settings-avatar-icon").className = "settings-avatar squircle-grok";
-      } else {
-        activeIcon.innerHTML = agent.icon || (name === "warroom" ? "🏛️" : "💻");
-        activeIcon.className = `active-icon squircle-${agent.color || (name === "warroom" ? "warroom" : "orange")}`;
-        document.getElementById("settings-avatar-icon").innerHTML = activeIcon.innerHTML;
-        document.getElementById("settings-avatar-icon").className = `settings-avatar squircle-${agent.color || (name === "warroom" ? "warroom" : "blue")}`;
+      for (const [name, agent] of sortedAgentEntries()) {
+        const lc = agent.lifecycle || {};
+        const git = agent.git || {};
+        const unread = agent.inbox?.unreadCount || 0;
+        const card = document.createElement("div");
+        card.className = `mini-agent-card ${lc.status === "needs_review" ? "needs-review" : ""} ${agent.isArchitect ? "is-boss" : ""}`;
+
+        const syncHtml = !git.isGit
+          ? `<span>no git</span>`
+          : git.aheadCount > 0
+            ? `<span class="ahead-tag">+${git.aheadCount} unmerged</span>`
+            : `<span class="synced-tag">✓ synced</span>`;
+
+        card.innerHTML = `
+          <div class="mini-card-top">
+            <span class="mini-card-name">
+              ${escapeHtml(name)}
+              ${agent.isArchitect ? `<span class="badge-boss">BOSS</span>` : ""}
+            </span>
+            <span class="status-pill st-${escapeHtml(lc.status || "idle")}">${escapeHtml(lc.status === "lead" ? "BOSS" : (lc.status || "idle").replace("_", " "))}</span>
+          </div>
+          <div class="mini-card-mid" title="${escapeHtml(lc.statusLabel || "")}">
+            ${escapeHtml(lc.statusLabel || agent.title || "Idle")}
+          </div>
+          <div class="mini-card-foot">
+            <span title="${escapeHtml(git.headSubject || "")}">${git.isGit ? `${escapeHtml(git.headSha)}` : "—"} · ${syncHtml}</span>
+            ${
+              unread > 0
+                ? `<button class="btn-mini-read" data-read-agent="${escapeHtml(name)}" title="Mark ${escapeHtml(name)}'s cursor read">${unread} unread ✓</button>`
+                : `<span>0 unread</span>`
+            }
+          </div>
+        `;
+        card.addEventListener("click", (e) => {
+          const readBtn = e.target.closest("[data-read-agent]");
+          if (readBtn) {
+            e.stopPropagation();
+            markInboxRead(readBtn.dataset.readAgent);
+            return;
+          }
+          selectAgent(name);
+        });
+        stripCards.appendChild(card);
       }
 
-      // Update settings view inputs
-      document.getElementById("settings-agent-name").value = title;
-      document.getElementById("settings-agent-role").value = agent.role || (name === "warroom" ? "architect" : "builder");
-      document.getElementById("settings-agent-branch").value = agent.branch || `feat/${name}`;
-      document.getElementById("settings-agent-lanes").value = (agent.owns || []).join(", ") || "src/**";
+      const prs = boardData.pendingReviews || [];
+      if (prs.length > 0) {
+        pendingReviewsBar.classList.add("visible");
+        pendingReviewsBar.innerHTML = `<strong style="color:#fb923c;">⏳ Pending Reviews (${prs.length}):</strong>`;
+        for (const r of prs) {
+          const item = document.createElement("span");
+          item.className = "pr-item";
+          item.innerHTML = `
+            <strong>${escapeHtml(r.sender)}</strong>
+            ${r.taskId ? `<span class="pill-gray">${escapeHtml(r.taskId)}</span>` : ""}
+            ${r.commit ? `<span class="commit-pill" data-sha="${escapeHtml(r.commit)}" data-agent="${escapeHtml(r.sender)}">@${escapeHtml(r.commit)}</span>` : ""}
+            <button class="btn-xs" data-diff-agent="${escapeHtml(r.sender)}" data-diff-sha="${escapeHtml(r.commit || "")}">Diff</button>
+            <button class="btn-xs approve" data-approve-agent="${escapeHtml(r.sender)}" data-approve-task="${escapeHtml(r.taskId || "")}" data-approve-sha="${escapeHtml(r.commit || "")}">Approve</button>
+          `;
+          pendingReviewsBar.appendChild(item);
+        }
+      } else {
+        pendingReviewsBar.classList.remove("visible");
+        pendingReviewsBar.innerHTML = "";
+      }
+    }
 
-      document.getElementById("btn-delete-from-settings").style.display = name === "warroom" ? "none" : "flex";
+    pendingReviewsBar.addEventListener("click", (e) => {
+      const shaPill = e.target.closest("[data-sha]");
+      if (shaPill) {
+        openCommitDiff(shaPill.dataset.sha, shaPill.dataset.agent);
+        return;
+      }
+      const diffBtn = e.target.closest("[data-diff-agent]");
+      if (diffBtn) {
+        if (diffBtn.dataset.diffSha) openCommitDiff(diffBtn.dataset.diffSha, diffBtn.dataset.diffAgent);
+        else openAgentDiff(diffBtn.dataset.diffAgent);
+        return;
+      }
+      const appBtn = e.target.closest("[data-approve-agent]");
+      if (appBtn) {
+        prefillReviewDecision(appBtn.dataset.approveAgent, appBtn.dataset.approveTask, appBtn.dataset.approveSha, true);
+      }
+    });
+
+    function renderBoardPanel() {
+      const container = document.getElementById("view-board");
+      if (!boardData) {
+        container.innerHTML = `<div class="chat-empty">Loading board state...</div>`;
+        return;
+      }
+
+      const cards = [];
+      for (const [name, a] of sortedAgentEntries()) {
+        const git = a.git || {};
+        const lc = a.lifecycle || {};
+        const unread = a.inbox?.unreadCount || 0;
+        const unmergedList = (git.unmergedCommits || [])
+          .map(
+            (c) =>
+              `<div style="margin-top:3px;"><span class="commit-pill" onclick="openCommitDiff('${escapeHtml(c.sha)}','${escapeHtml(name)}')">${escapeHtml(c.sha)}</span> <span style="color:#cbd5e1;font-size:11px;">${escapeHtml(c.subject)}</span></div>`,
+          )
+          .join("");
+
+        cards.push(`
+          <div class="board-detail-card">
+            <h4>
+              <span>${escapeHtml(name.toUpperCase())} ${a.isArchitect ? '<span class="badge-boss">BOSS</span>' : ""}</span>
+              <span class="status-pill st-${escapeHtml(lc.status || "idle")}">${escapeHtml(lc.statusLabel || "Idle")}</span>
+            </h4>
+            <div style="color:var(--text-sub);">${escapeHtml(a.title || "")}</div>
+            ${
+              git.isGit
+                ? `<div class="mono-line">🌿 ${escapeHtml(git.branch)} @ <span class="commit-pill" onclick="openCommitDiff('${escapeHtml(git.headSha)}','${escapeHtml(name)}')">${escapeHtml(git.headSha)}</span> (${git.aheadCount > 0 ? `+${git.aheadCount} ahead` : "synced"}${git.dirtyCount > 0 ? `, ${git.dirtyCount} dirty` : ""})</div>
+                   <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(git.headSubject || "")}</div>
+                   ${unmergedList}`
+                : `<div class="mono-line" style="color:#f87171;">Worktree not found: ${escapeHtml(git.path || "")}</div>`
+            }
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;padding-top:6px;border-top:1px solid var(--border-color);">
+              <span style="font-size:11px;color:var(--text-muted);">Inbox: <strong style="color:${unread > 0 ? "#facc15" : "#9ca3af"};">${unread} unread</strong></span>
+              <div style="display:flex;gap:5px;">
+                ${unread > 0 ? `<button class="btn-xs" onclick="markInboxRead('${escapeHtml(name)}')">Mark Read</button>` : ""}
+                <button class="btn-xs" onclick="openAgentDiff('${escapeHtml(name)}')">Git Diff</button>
+                <button class="btn-xs" onclick="selectAgent('${escapeHtml(name)}'); composerType.value='task_assign'; chatInput.focus();">Assign</button>
+              </div>
+            </div>
+          </div>
+        `);
+      }
+      container.innerHTML = cards.join("");
+    }
+
+    async function markInboxRead(agentName) {
+      await fetch("/api/cursors/read", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ agent: agentName }),
+      });
+      await loadBoard();
+    }
+
+    function selectAgent(name) {
+      currentAgent = name;
+      if (name === "warroom") {
+        activeIcon.innerHTML = "🏛️";
+        activeIcon.className = "active-icon squircle-warroom";
+        activeName.textContent = "War Room (All Agents)";
+        activeSub.textContent = `${boardData?.totals?.totalMessages ?? allMessages.length} messages · local-only hub`;
+        composerReceiver.value = "all";
+      } else {
+        const agent = registeredAgentsMap[name] || {};
+        const vis = agentVisual(name, agent);
+        activeIcon.innerHTML = vis.html(22);
+        activeIcon.className = `active-icon ${vis.cls}`;
+        activeName.textContent = `${name} — ${agent.title || agent.role || "Agent"}`;
+        activeSub.textContent = agent.git?.isGit ? `${agent.git.branch} @ ${agent.git.headSha}` : agent.branch || "";
+        if ([...composerReceiver.options].some((o) => o.value === name)) {
+          composerReceiver.value = name;
+        }
+
+        // Populate settings form
+        document.getElementById("settings-avatar-icon").innerHTML = vis.html(40);
+        document.getElementById("settings-avatar-icon").className = `settings-avatar ${vis.cls}`;
+        document.getElementById("settings-agent-name").value = agent.title || name;
+        document.getElementById("settings-agent-role").value = agent.role || "builder";
+        document.getElementById("settings-agent-branch").value = agent.branch || "";
+        document.getElementById("settings-agent-worktree").value = agent.worktree || "";
+        document.getElementById("settings-agent-lanes").value = (agent.owns || []).join(", ");
+      }
+
+      document.getElementById("btn-delete-from-settings").style.display = name === "warroom" ? "none" : "block";
       document.getElementById("btn-save-settings").style.display = name === "warroom" ? "none" : "block";
 
-      fetchChatHistory();
+      renderSidebar();
+      renderMessages();
+      if (currentScreenTab === "diff" && name !== "warroom") {
+        document.getElementById("diff-agent-select").value = name;
+        loadDiffView();
+      }
     }
 
-    function appendBubble(msg) {
-      const bubble = document.createElement("div");
-      const sender = (msg.sender || "").toLowerCase();
-      
-      if (sender.includes("human") || sender.includes("user")) {
-        bubble.className = "chat-bubble user-msg";
-      } else if (sender.includes("system")) {
-        bubble.className = "chat-bubble system-msg";
-      } else {
-        bubble.className = "chat-bubble agent-msg";
+    // ── MESSAGE RENDERING & FILTERING ──
+    function belongsToChannel(msg) {
+      if (currentAgent === "warroom") return true;
+      const me = currentAgent.toLowerCase();
+      const from = String(msg.sender || "").toLowerCase();
+      const to = String(msg.receiver || "").toLowerCase();
+      return from === me || to === me || to === "all";
+    }
+
+    function matchesActiveFilters(msg) {
+      if (!belongsToChannel(msg)) return false;
+      if (activeTypeFilter === "pending_reviews") {
+        const openIds = new Set((boardData?.pendingReviews || []).map((r) => r.id));
+        if (!openIds.has(msg.id)) return false;
+      } else if (activeTypeFilter !== "all") {
+        if ((msg.type || "progress_report") !== activeTypeFilter) return false;
       }
+      const q = document.getElementById("msg-search-input").value.trim().toLowerCase();
+      if (q) {
+        const hay = `${msg.sender} ${msg.receiver} ${msg.type} ${msg.metadata?.branch || ""} ${msg.metadata?.commit || ""} ${msg.content}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    }
 
-      // Who is speaking. The manifest already gives every agent a colour and an
-      // icon; the console was loading them for the sidebar and throwing them
-      // away here, so three different agents arrived as one identical grey
-      // bubble and the only cue was a "[NAME]" prefix typed by hand.
-      const meta = (typeof registeredAgentsMap === "object" && registeredAgentsMap)
-        ? registeredAgentsMap[msg.sender] : null;
-      const accent = ACCENTS[(meta && meta.color) || ""] || "#6b7280";
-      if (meta) bubble.style.setProperty("--accent", accent);
-
-      const time = msg.timestamp
-        ? new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-        : "";
-
-      // Everyone gets a name. The human was the only speaker whose messages
-      // arrived anonymous, which made a supervisor instruction look like an
-      // unattributed note.
-      const isHuman = sender.includes("human") || sender.includes("user");
-      const label = isHuman ? "YOU" : String(msg.sender || "").toUpperCase();
-      const icon = isHuman ? "◆" : ((meta && meta.icon) || "•");
-      const from = label
-        ? '<div class="msg-from">' +
-          '<span class="msg-icon">' + icon + '</span>' +
-          '<span class="msg-name">' + label + '</span>' +
-          (msg.role ? '<span class="msg-role">' + msg.role + '</span>' : '') +
-          (time ? '<span class="msg-time">' + time + '</span>' : '') +
-          '</div>'
-        : "";
-      bubble.innerHTML = from + formatContent(msg.content);
-      chatMessages.appendChild(bubble);
+    function renderMessages() {
+      chatMessages.innerHTML = "";
+      renderedIds.clear();
+      const shown = allMessages.filter(matchesActiveFilters);
+      if (!shown.length) {
+        const empty = document.createElement("div");
+        empty.className = "chat-empty";
+        empty.innerHTML = "<strong>No matching messages</strong><br>Adjust the channel or type filter above.";
+        chatMessages.appendChild(empty);
+        return;
+      }
+      for (const msg of shown) appendBubble(msg, false);
       chatMessages.scrollTop = chatMessages.scrollHeight;
     }
 
-    // Manifest colour names -> the console palette.
-    const ACCENTS = {
-      orange: "#fb923c", cyan: "#22d3ee", violet: "#a78bfa", purple: "#c084fc",
-      blue: "#60a5fa", green: "#4ade80", red: "#f87171", yellow: "#facc15",
-      pink: "#f472b6", gray: "#9ca3af",
-    };
+    function detectCommitInMessage(msg) {
+      if (msg.metadata?.commit) return msg.metadata.commit.slice(0, 7);
+      const m = /(?:commit|@|rework|C\d+|CL\d+|D\d+|A\d+)\s+`?([0-9a-f]{7,12})`?/i.exec(String(msg.content || "").slice(0, 420));
+      return m ? m[1].slice(0, 7) : null;
+    }
+
+    function detectTaskInMessage(msg) {
+      const m = /\b([A-Z]{1,2}\d+[a-z]?)\b/.exec(String(msg.content || "").slice(0, 200));
+      return m ? m[1] : "";
+    }
+
+    function appendBubble(msg, scroll = true) {
+      if (msg.id && renderedIds.has(msg.id)) return;
+      if (msg.id) renderedIds.add(msg.id);
+
+      const empty = chatMessages.querySelector(".chat-empty");
+      if (empty) empty.remove();
+
+      const bubble = document.createElement("div");
+      const sender = String(msg.sender || "").toLowerCase();
+      const receiver = String(msg.receiver || "all").toLowerCase();
+      const type = msg.type || "progress_report";
+
+      if (sender === "human" || sender === "user") bubble.className = "chat-bubble user-msg";
+      else if (sender === "system") bubble.className = "chat-bubble system-msg";
+      else bubble.className = "chat-bubble agent-msg";
+
+      const agentCfg = registeredAgentsMap[sender];
+      const vis = agentVisual(sender, agentCfg || {});
+      bubble.style.setProperty("--accent", sender === "human" ? "#38bdf8" : vis.accent);
+
+      const time = msg.timestamp
+        ? new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+        : "";
+      const commitSha = detectCommitInMessage(msg);
+      const branchName = msg.metadata?.branch || "";
+      const commitLabel = [branchName, commitSha].filter(Boolean).join(" @ ");
+
+      const headerHtml = `
+        <div class="msg-from">
+          <span class="msg-name">${escapeHtml(sender.toUpperCase())}</span>
+          <span class="msg-arrow">→</span>
+          <span class="msg-target">${escapeHtml(receiver.toUpperCase())}</span>
+          <span class="msg-type-badge tp-${escapeHtml(type)}">${escapeHtml(type)}</span>
+          ${
+            commitSha
+              ? `<span class="commit-pill" data-bubble-sha="${escapeHtml(commitSha)}" data-bubble-agent="${escapeHtml(sender)}">${escapeHtml(commitLabel || commitSha)}</span>`
+              : branchName
+                ? `<span class="pill-gray">${escapeHtml(branchName)}</span>`
+                : ""
+          }
+          <span class="msg-time">${escapeHtml(time)}</span>
+        </div>
+      `;
+
+      let actionsHtml = "";
+      if (type === "review_request") {
+        const taskId = detectTaskInMessage(msg);
+        actionsHtml = `
+          <div class="bubble-actions">
+            ${commitSha ? `<button class="btn-xs" data-bubble-sha="${escapeHtml(commitSha)}" data-bubble-agent="${escapeHtml(sender)}">🔍 Inspect Commit ${escapeHtml(commitSha)}</button>` : `<button class="btn-xs" data-bubble-worktree="${escapeHtml(sender)}">🔍 Inspect Worktree</button>`}
+            <button class="btn-xs approve" data-reply-approve="${escapeHtml(sender)}" data-reply-task="${escapeHtml(taskId)}" data-reply-sha="${escapeHtml(commitSha || "")}">✓ Approve & Merge Decision</button>
+            <button class="btn-xs" data-reply-rework="${escapeHtml(sender)}" data-reply-task="${escapeHtml(taskId)}" data-reply-sha="${escapeHtml(commitSha || "")}">↺ Request Changes</button>
+          </div>
+        `;
+      }
+
+      bubble.innerHTML = headerHtml + formatContent(msg.content) + actionsHtml;
+      bubble.addEventListener("click", (e) => {
+        const shaEl = e.target.closest("[data-bubble-sha]");
+        if (shaEl) {
+          openCommitDiff(shaEl.dataset.bubbleSha, shaEl.dataset.bubbleAgent);
+          return;
+        }
+        const wtEl = e.target.closest("[data-bubble-worktree]");
+        if (wtEl) {
+          openAgentDiff(wtEl.dataset.bubbleWorktree);
+          return;
+        }
+        const appEl = e.target.closest("[data-reply-approve]");
+        if (appEl) {
+          prefillReviewDecision(appEl.dataset.replyApprove, appEl.dataset.replyTask, appEl.dataset.replySha, true);
+          return;
+        }
+        const rewEl = e.target.closest("[data-reply-rework]");
+        if (rewEl) {
+          prefillReviewDecision(rewEl.dataset.replyRework, rewEl.dataset.replyTask, rewEl.dataset.replySha, false);
+        }
+      });
+
+      chatMessages.appendChild(bubble);
+      if (scroll) chatMessages.scrollTop = chatMessages.scrollHeight;
+    }
 
     function formatContent(text) {
       if (!text) return "";
+      let out = escapeHtml(text);
 
-      // 1. Escape first. Everything after this point is our own markup.
-      var out = String(text)
-        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-      // 2. Lift inline code out before any inline formatting runs.
-      //    Agents talk in globs — `components/**`, `lib/**` — and a bold pass
-      //    that sees those asterisks pairs them across the sentence and bolds
-      //    whatever happens to sit between two lanes.
-      var code = [];
-      out = out.replace(/`([^`\r\n]+)`/g, function (_, c) {
-        code.push(c);
-        return "@@CODE" + (code.length - 1) + "@@";
+      // 1. Lift fenced code blocks
+      const blocks = [];
+      out = out.replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g, (_, _lang, body) => {
+        blocks.push(`<pre><code>${body.replace(/\r?\n$/, "")}</code></pre>`);
+        return `@@BLOCK${blocks.length - 1}@@`;
       });
 
-      // 3. Bold, but never across a line break, and never when the asterisks
-      //    belong to a path: `a/**` cannot open one, `**/b` cannot close one.
-      out = out.replace(
-        /(^|[^\/\w*])\*\*(?!\s)([^*\r\n]+?)(?<!\s)\*\*(?![\/\w*])/g,
-        "$1<strong>$2</strong>"
-      );
+      // 2. Lift inline code
+      const codes = [];
+      out = out.replace(/`([^`\r\n]+)`/g, (_, c) => {
+        codes.push(c);
+        return `@@CODE${codes.length - 1}@@`;
+      });
 
-      // 4. Structure. A wall of prose is unreadable in a multi-agent log, so
-      //    honour the line breaks the sender actually wrote, and turn dashes
-      //    into a real list.
-      var lines = out.split(/\r?\n/);
-      var html = [];
-      var inList = false;
-      for (var i = 0; i < lines.length; i++) {
-        var item = lines[i].match(/^\s*[-•]\s+(.*)$/);
+      // 3. Bold (safe around globs)
+      out = out.replace(/(^|[^\/\w*])\*\*(?!\s)([^*\r\n]+?)(?<!\s)\*\*(?![\/\w*])/g, "$1<strong>$2</strong>");
+
+      // 4. Line-by-line structure (headings, markdown tables, lists)
+      const lines = out.split(/\r?\n/);
+      const html = [];
+      let inList = false;
+      let inTable = false;
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+
+        if (/^@@BLOCK\d+@@$/.test(trimmed)) {
+          if (inList) { html.push("</ul>"); inList = false; }
+          if (inTable) { html.push("</tbody></table>"); inTable = false; }
+          html.push(trimmed);
+          continue;
+        }
+
+        // Markdown table rows
+        if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+          if (inList) { html.push("</ul>"); inList = false; }
+          const cells = trimmed.slice(1, -1).split("|").map((c) => c.trim());
+          if (cells.every((c) => /^[-:]+$/.test(c))) continue; // separator row
+          if (!inTable) {
+            html.push("<table><thead><tr>" + cells.map((c) => `<th>${c}</th>`).join("") + "</tr></thead><tbody>");
+            inTable = true;
+          } else {
+            html.push("<tr>" + cells.map((c) => `<td>${c}</td>`).join("") + "</tr>");
+          }
+          continue;
+        }
+        if (inTable) { html.push("</tbody></table>"); inTable = false; }
+
+        // Headings
+        const h = /^(#{1,3})\s+(.*)$/.exec(trimmed);
+        if (h) {
+          if (inList) { html.push("</ul>"); inList = false; }
+          const tag = h[1].length === 1 ? "h1" : h[1].length === 2 ? "h2" : "h3";
+          html.push(`<${tag}>${h[2]}</${tag}>`);
+          continue;
+        }
+
+        // Bullet list
+        const item = /^\s*[-•]\s+(.*)$/.exec(line);
         if (item) {
           if (!inList) { html.push("<ul>"); inList = true; }
-          html.push("<li>" + item[1] + "</li>");
+          html.push(`<li>${item[1]}</li>`);
           continue;
         }
         if (inList) { html.push("</ul>"); inList = false; }
-        if (lines[i].trim() === "") html.push('<span class="msg-gap"></span>');
-        else html.push(lines[i] + "<br>");
+
+        if (trimmed === "") html.push('<span class="msg-gap"></span>');
+        else html.push(line + "<br>");
       }
       if (inList) html.push("</ul>");
-      out = html.join("");
+      if (inTable) html.push("</tbody></table>");
 
-      // 5. Put the code back, now safe from step 3.
-      return out.replace(/@@CODE(\d+)@@/g, function (_, n) {
-        return '<span class="pill-gray">' + code[Number(n)] + "</span>";
-      });
+      out = html.join("");
+      out = out.replace(/@@CODE(\d+)@@/g, (_, n) => `<span class="pill-gray">${codes[Number(n)]}</span>`);
+      out = out.replace(/@@BLOCK(\d+)@@/g, (_, n) => blocks[Number(n)]);
+      return out;
     }
 
-    function addChip(tag) {
-      chatInput.value += tag;
+    // ── BOSS ACTIONS & COMPOSER ──
+    function prefillReviewDecision(agent, taskId, sha, approved) {
+      composerSender.value = architectName;
+      composerReceiver.value = agent;
+      composerType.value = "review_decision";
+      composerCommit.value = sha || "";
+      const ref = [taskId, sha].filter(Boolean).join(" ");
+      chatInput.value = approved
+        ? `${ref ? ref + " " : ""}aprobado y verificado. Fusionado en ${boardData?.integrationBranch || "integración"}.`
+        : `${ref ? ref + ": " : ""}cambios solicitados — `;
+      chatInput.focus();
+    }
+
+    function applyQuickTemplate(kind) {
+      actionsPopup.style.display = "none";
+      composerSender.value = architectName;
+      if (kind === "assign") {
+        composerType.value = "task_assign";
+        const target = composerReceiver.value === "all" ? "codex" : composerReceiver.value;
+        composerReceiver.value = target;
+        chatInput.value = `Tarea para ${target}:\n- Alcance / archivos permitidos: \n- Criterio de aceptación y tests: \n- Entrega con task_claim al empezar y review_request al terminar (sin push).`;
+      } else if (kind === "approve") {
+        composerType.value = "review_decision";
+        chatInput.value = `Aprobado y fusionado tras re-ejecutar tests, lint y build en verde.`;
+      } else if (kind === "rework") {
+        composerType.value = "review_decision";
+        chatInput.value = `Cambios solicitados antes de fusionar:\n1. `;
+      } else if (kind === "spec") {
+        composerType.value = "spec";
+        composerReceiver.value = "all";
+        chatInput.value = `Contrato / regla actualizada para todo el equipo:\n- `;
+      }
       chatInput.focus();
     }
 
     async function sendMessage() {
-      const text = chatInput.value.trim();
-      if (!text) return;
-      chatInput.value = "";
+      const content = chatInput.value.trim();
+      if (!content) return;
 
-      appendBubble({ sender: "human", content: text });
+      const payload = {
+        sender: composerSender.value || architectName,
+        receiver: composerReceiver.value || "all",
+        type: composerType.value || "task_assign",
+        content,
+        branch: composerBranch.value.trim() || undefined,
+        commit: composerCommit.value.trim() || undefined,
+      };
 
-      await fetch("/api/message", {
+      const res = await fetch("/api/message", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ content: text, target: currentAgent === "warroom" ? null : currentAgent }),
+        body: JSON.stringify(payload),
       });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || `Error sending message (HTTP ${res.status})`);
+        return;
+      }
+
+      const data = await res.json();
+      chatInput.value = "";
+      composerCommit.value = "";
+      chatInput.style.height = "auto";
+
+      if (data.message && !allMessages.some((m) => m.id === data.message.id)) {
+        allMessages.push(data.message);
+        if (matchesActiveFilters(data.message)) appendBubble(data.message, true);
+      }
+      await loadBoard();
     }
 
-    btnSend.addEventListener("click", sendMessage);
+    document.getElementById("btn-send").addEventListener("click", sendMessage);
     chatInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") sendMessage();
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+    chatInput.addEventListener("input", () => {
+      chatInput.style.height = "auto";
+      chatInput.style.height = `${Math.min(chatInput.scrollHeight, 140)}px`;
     });
 
-    /**
-     * Which channel a message belongs to.
-     *
-     * The War Room is the whole log. An agent's channel is what that agent
-     * said, plus what was addressed to it. Without this every channel rendered
-     * the same global feed, so the sidebar looked like it switched
-     * conversations and switched nothing.
-     */
-    function belongsToCurrentChannel(msg) {
-      if (currentAgent === "warroom") return true;
-      const me = String(currentAgent || "").toLowerCase();
-      const from = String(msg.sender || "").toLowerCase();
-      const to = String(msg.receiver || "").toLowerCase();
-      return from === me || to === me;
+    // ── RIGHT INSPECTOR TABS ──
+    async function switchScreenTab(tab) {
+      currentScreenTab = tab;
+      document.querySelectorAll(".screen-tab").forEach((t) => t.classList.remove("active"));
+      document.getElementById(`tab-${tab}`)?.classList.add("active");
+
+      document.getElementById("view-board").style.display = tab === "board" ? "flex" : "none";
+      document.getElementById("view-diff").style.display = tab === "diff" ? "flex" : "none";
+      document.getElementById("view-taskplan").style.display = tab === "taskplan" ? "flex" : "none";
+      document.getElementById("view-settings").style.display = tab === "settings" ? "flex" : "none";
+
+      if (tab === "diff") await loadDiffView();
+      if (tab === "taskplan") {
+        const res = await fetch("/api/taskplan");
+        const data = await res.json();
+        document.getElementById("taskplan-viewport").textContent = data.content || "No protocol/taskplan file found.";
+      }
+    }
+
+    async function loadDiffView() {
+      const agent = document.getElementById("diff-agent-select").value;
+      const commit = document.getElementById("diff-commit-input").value.trim();
+      const qs = new URLSearchParams();
+      if (agent) qs.set("agent", agent);
+      if (commit) qs.set("commit", commit);
+
+      const viewport = document.getElementById("diff-viewport");
+      viewport.textContent = "Inspecting git repository...";
+      const res = await fetch(`/api/diff?${qs.toString()}`);
+      const data = await res.json();
+      viewport.textContent = `[Status]\n${data.status || ""}\n\n[Stat]\n${data.stat || ""}\n\n[Patch]\n${data.diff || ""}`;
+    }
+
+    function openCommitDiff(sha, agent = "") {
+      rightPanel.classList.remove("hidden");
+      document.getElementById("btn-win-toggle-panel").classList.add("active");
+      if (agent && [...document.getElementById("diff-agent-select").options].some((o) => o.value === agent)) {
+        document.getElementById("diff-agent-select").value = agent;
+      }
+      document.getElementById("diff-commit-input").value = sha;
+      switchScreenTab("diff");
+    }
+
+    function openAgentDiff(agent) {
+      rightPanel.classList.remove("hidden");
+      document.getElementById("btn-win-toggle-panel").classList.add("active");
+      document.getElementById("diff-agent-select").value = agent;
+      document.getElementById("diff-commit-input").value = "";
+      switchScreenTab("diff");
+    }
+
+    // ── AGENT CRUD ──
+    async function submitAgentForm() {
+      const name = document.getElementById("modal-agent-name").value.trim();
+      const role = document.getElementById("modal-agent-role").value;
+      const branch = document.getElementById("modal-agent-branch").value.trim();
+      const owns = document.getElementById("modal-agent-owns").value.trim();
+      if (!name) return;
+
+      const res = await fetch("/api/agents", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name, role, color: selectedColor, branch, owns }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || "Could not register agent");
+        return;
+      }
+      closeModal("add-modal");
+      await refreshAll();
+    }
+
+    async function saveAgentSettings() {
+      if (currentAgent === "warroom") return;
+      const title = document.getElementById("settings-agent-name").value.trim();
+      const role = document.getElementById("settings-agent-role").value;
+      const branch = document.getElementById("settings-agent-branch").value.trim();
+      const worktree = document.getElementById("settings-agent-worktree").value.trim();
+      const owns = document.getElementById("settings-agent-lanes").value.trim();
+
+      const res = await fetch("/api/agents", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: currentAgent, title, role, branch, worktree: worktree || undefined, owns }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || "Could not save settings");
+        return;
+      }
+      await refreshAll();
+    }
+
+    async function deleteAgent(name) {
+      if (!confirm(`Remove "${name}" from agents.manifest.json?`)) return;
+      await fetch(`/api/agents?name=${encodeURIComponent(name)}`, { method: "DELETE" });
+      if (currentAgent === name) selectAgent("warroom");
+      await refreshAll();
+    }
+
+    async function deleteCurrentAgent() {
+      if (currentAgent !== "warroom") await deleteAgent(currentAgent);
     }
 
     async function fetchChatHistory() {
-      chatMessages.innerHTML = "";
       try {
-        const res = await fetch("/api/history");
-        const msgs = await res.json();
-        const shown = msgs.filter(belongsToCurrentChannel);
-
-        if (!shown.length) {
-          const empty = document.createElement("div");
-          empty.className = "chat-empty";
-          empty.innerHTML =
-            currentAgent === "warroom"
-              ? "<strong>War Room</strong><br>Every agent posts here. Direct traffic shows in each agent's own channel."
-              : "Nothing addressed to this agent yet.<br>Broadcasts live in the War Room.";
-          chatMessages.appendChild(empty);
-          return;
-        }
-
-        shown.forEach(appendBubble);
+        const res = await fetch("/api/history?limit=1000");
+        allMessages = await res.json();
+        renderMessages();
       } catch (err) {
-        console.error("Error fetching history:", err);
+        console.error("Failed fetching history:", err);
       }
     }
 
-    async function switchScreenTab(tab) {
-      currentScreenTab = tab;
-      document.querySelectorAll(".screen-tab").forEach(t => t.classList.remove("active"));
-      const activeTabBtn = document.getElementById(`tab-${tab}`);
-      if (activeTabBtn) activeTabBtn.classList.add("active");
-
-      const screenView = document.getElementById("view-screen");
-      const settingsView = document.getElementById("view-settings");
-
-      if (tab === "settings") {
-        screenView.style.display = "none";
-        settingsView.style.display = "flex";
-      } else {
-        settingsView.style.display = "none";
-        screenView.style.display = "flex";
-
-        if (tab === "diff") {
-          const res = await fetch("/api/diff");
-          const data = await res.json();
-          screenViewportContent.textContent = `[Git Status]\n${data.status}\n\n[Diff Stat]\n${data.stat}\n\n${data.diff}`;
-        } else if (tab === "taskplan") {
-          const res = await fetch("/api/taskplan");
-          const data = await res.json();
-          screenViewportContent.textContent = data.content || "No taskplan.md file.";
-        } else {
-          screenViewportContent.textContent = `[${activeName.textContent}'s Viewport]\nActive and listening.\nLane boundaries verified.`;
-        }
-      }
+    async function refreshAll() {
+      await Promise.all([loadBoard(), fetchChatHistory()]);
     }
 
-    // SSE connection
+    // ── LIVE SSE STREAM ──
     const evtSource = new EventSource("/api/events");
     evtSource.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data);
-        if (data.type === "message") {
-          appendBubble(data.payload);
-        } else if (data.type === "agent_added") {
-          loadAgents();
+        if (data.type === "message" && data.payload) {
+          if (!allMessages.some((m) => m.id === data.payload.id)) {
+            allMessages.push(data.payload);
+          }
+          if (matchesActiveFilters(data.payload)) {
+            appendBubble(data.payload, true);
+          }
+          loadBoard();
+        } else if (data.type === "agent_added" || data.type === "cursors_updated") {
+          loadBoard();
+        } else if (data.type === "cleared") {
+          allMessages = [];
+          renderedIds.clear();
+          renderMessages();
+          loadBoard();
         }
-      } catch (err) {}
+      } catch {}
     };
 
-    function openConnectModal() {
-      openModal("connect-modal");
-    }
+    // Periodic lightweight board refresh (git worktree commits & CLI inbox cursors)
+    setInterval(() => {
+      if (!document.hidden) loadBoard();
+    }, 6000);
 
-    function copyAgentPrompt() {
-      const text = document.getElementById("prompt-text").textContent;
-      navigator.clipboard.writeText(text);
-      const btnText = document.getElementById("btn-copy-prompt-text");
-      btnText.textContent = "Copied Prompt to Clipboard! ✓";
-      setTimeout(() => {
-        btnText.textContent = "Copy Prompt to Clipboard";
-      }, 2000);
-    }
-
-    // Initial load
-    loadAgents();
-    fetchChatHistory();
+    refreshAll();
   </script>
 </body>
 </html>
