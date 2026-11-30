@@ -154,9 +154,22 @@ test("read-only local log collectors extract strictly numeric token counters and
     }),
     JSON.stringify({
       type: "assistant",
-      uuid: "u-claude-1",
+      uuid: "u-claude-1a",
       timestamp: new Date(now - 6_000).toISOString(),
       message: {
+        id: "msg_claude_1",
+        model: "claude-sonnet-4-5",
+        content: [{ type: "thinking", text: `Thinking about ${secretSentinel}` }],
+        usage: { input_tokens: 3000, cache_read_input_tokens: 1000, output_tokens: 320 },
+      },
+    }),
+    // Duplicate block for same message.id 5ms later must NOT double-count
+    JSON.stringify({
+      type: "assistant",
+      uuid: "u-claude-1b",
+      timestamp: new Date(now - 5_995).toISOString(),
+      message: {
+        id: "msg_claude_1",
         model: "claude-sonnet-4-5",
         content: [{ type: "text", text: `Reply mentioning ${secretSentinel}` }],
         usage: { input_tokens: 3000, cache_read_input_tokens: 1000, output_tokens: 320 },
@@ -169,6 +182,12 @@ test("read-only local log collectors extract strictly numeric token counters and
   const codexLines = [
     JSON.stringify({
       timestamp: new Date(now - 8_000).toISOString(),
+      type: "event_msg",
+      payload: { type: "task_started", model: "gpt-5.3-codex" },
+    }),
+    // response_item 10ms before token_count must NOT shrink duration to 10ms
+    JSON.stringify({
+      timestamp: new Date(now - 3_010).toISOString(),
       type: "response_item",
       payload: { content: `${promptSentinel} ${secretSentinel}` },
     }),
@@ -179,6 +198,19 @@ test("read-only local log collectors extract strictly numeric token counters and
         type: "token_count",
         model: "gpt-5.3-codex",
         info: {
+          total_token_usage: { total_tokens: 2850 },
+          last_token_usage: { input_tokens: 2400, cached_input_tokens: 1800, output_tokens: 450, total_tokens: 2850 },
+        },
+      },
+    }),
+    // Repeated token_count snapshot with unchanged cumulative total must be skipped
+    JSON.stringify({
+      timestamp: new Date(now - 2_400).toISOString(),
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: {
+          total_token_usage: { total_tokens: 2850 },
           last_token_usage: { input_tokens: 2400, cached_input_tokens: 1800, output_tokens: 450, total_tokens: 2850 },
         },
       },
@@ -191,7 +223,7 @@ test("read-only local log collectors extract strictly numeric token counters and
   assert.equal(directClaude.kind, "sample");
   assert.equal(directClaude.sample.tokensPerSec, 80); // 320 / 4s
 
-  const directCodex = parseCodexLogLine(codexLines[1], now - 8_000);
+  const directCodex = parseCodexLogLine(codexLines[2], now - 8_000, {});
   assert.equal(directCodex.kind, "sample");
   assert.equal(directCodex.sample.tokensPerSec, 90); // 450 / 5s
 
@@ -211,20 +243,25 @@ test("read-only local log collectors extract strictly numeric token counters and
   assert.equal(first.codex[0].source, "ide_log");
   assert.equal(first.codex[0].outputTokens, 450);
   assert.equal(first.codex[0].tokensPerSec, 90);
+  assert.equal(first.codex[0].model, "gpt-5.3-codex");
 
   // Privacy invariant: prompt text & secrets never appear anywhere in collected data
   const serialized = JSON.stringify(first);
   assert.equal(serialized.includes(secretSentinel), false, "Collector must never expose secret text");
   assert.equal(serialized.includes(promptSentinel), false, "Collector must never expose prompt text");
 
-  // Appending a second sample parses incrementally without duplicating the first
+  // Appending a second turn parses incrementally without duplicating the first
   appendFileSync(
     claudeFile,
     `${JSON.stringify({
+      type: "api-request",
+      timestamp: new Date(now - 5_000).toISOString(),
+    })}\n${JSON.stringify({
       type: "assistant",
       uuid: "u-claude-2",
-      timestamp: new Date(now - 2_000).toISOString(),
+      timestamp: new Date(now - 1_000).toISOString(),
       message: {
+        id: "msg_claude_2",
         model: "claude-sonnet-4-5",
         usage: { input_tokens: 500, output_tokens: 160 },
       },
