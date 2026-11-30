@@ -104,6 +104,24 @@ The hub and the MCP server have no accounts or passwords, so they stay on this m
 
 Programs already on this machine (`join`, `curl`, an agent's terminal) send no `Origin` and are let in. Loopback does not separate users who share a machine.
 
+### Tracked work: receipts, not guesses
+
+Opening the board, `join`, or a read cursor does not prove an IDE received an assignment, nor that a model started on it. Tracked assignments do ([docs/v2-contract.md](docs/v2-contract.md)):
+
+```bash
+delegator assign --from=claude --to=codex --task=G1 --text="verify the favourite restore in Chromium"
+delegator deliver --agent=codex --task=G1 --sha=HEAD --test-cmd="npx playwright test garden" --test-result=passed --untested="Firefox"
+delegator decide --from=claude --task=G1 --agent=codex --verdict=accepted
+delegator receipts     # Needs you · Waiting for the lead · Team — each with its last verifiable signal
+```
+
+- **Every claim points at proof**: a receipt for that exact message, a confirmed turn id, a tested SHA. The console's top strip lists what needs *you*, with the next step and who can unblock it.
+- **Tests passed, review accepted and integrated are three different things.** Only the lead's decision closes a review; only git says a commit is integrated.
+- **Codex can be started from here** with the owner's prior permission, in one authorized conversation: `delegator consent grant codex --thread=<id>`, then `delegator connect codex`. One turn per assignment, even across reconnects and duplicate deliveries; a lost reply is reconciled by its tag, never retried. The connector approves nothing on Codex's behalf.
+- **Token usage is honest**: running totals are differenced per thread against a base, so nothing is counted twice; "no data" is never drawn as zero.
+
+The same actions are MCP tools: `delegator_assign`, `delegator_receipt`, `delegator_deliver`, `delegator_decide`, `delegator_assignments`.
+
 ---
 
 ## The problem

@@ -26,6 +26,8 @@ import { createMcpStdioHandler, startMcpStdio } from "../lib/mcp-stdio.mjs";
 import { createLocalLogCollector } from "../lib/collectors.mjs";
 import { buildTelemetrySnapshot, recordHeartbeat, recordTelemetrySample } from "../lib/telemetry.mjs";
 import { DEFAULT_HOST, exposureWarning, isLoopback } from "../lib/security.mjs";
+import { buildAttention } from "../lib/assignments.mjs";
+import { createContractCommands, renderAttention } from "../lib/contract-cli.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANIFEST = "agents.manifest.json";
@@ -305,15 +307,18 @@ function cmdBoard(argv) {
   const storageDir = join(root, ".delegator", "messages");
   const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir, watch: false });
   const snap = buildBoardSnapshot({ orchestrator });
+  const attention = buildAttention({ repoRoot: root, storageDir, manifest: m, messages: orchestrator.bus.messages });
 
   if (argv.includes("--json")) {
-    console.log(JSON.stringify(snap, null, 2));
+    console.log(JSON.stringify({ ...snap, assignments: attention }, null, 2));
     return;
   }
 
   console.log(
     `\n${C.bold("⚡ TheDelegator — Four-Agent Command Board")} · ${C.cyan(snap.project)} ${C.dim(`(integration: ${snap.integrationBranch})`)}\n`,
   );
+  // What needs the owner comes first; then the rest of the team.
+  if (attention.assignments.length) console.log(`${renderAttention(attention, C)}\n`);
   for (const [name, a] of Object.entries(snap.agents)) {
     const roleBadge = a.isArchitect ? C.yellow("[BOSS]") : a.isCoLead ? C.cyan("[2ND] ") : C.dim("[EXEC]");
     const gitPart = a.git.isGit
@@ -869,7 +874,10 @@ async function cmdTelemetry(argv) {
 /* ── entry ────────────────────────────────────────────────────────────────── */
 
 const [, , cmd, ...argv] = process.argv;
+const contract = createContractCommands({ loadManifest: () => loadManifest(false), C });
+
 const commands = {
+  ...contract,
   check: cmdCheck,
   status: cmdStatus,
   board: cmdBoard,
@@ -904,6 +912,14 @@ if (!cmd || cmd === "--help" || cmd === "-h") {
   ${C.cyan("delegator inbox")}      read unread messages for an agent (${C.dim("--for=<agent> --peek")})
   ${C.cyan("delegator wait")}       wait reactively (fs.watch) until a new unread message arrives
   ${C.cyan("delegator telemetry")}  view live tok/s & tok/min or report a turn (${C.dim("telemetry report --agent=...")})
+
+  ${C.bold("tracked work")} ${C.dim("(receipts — docs/v2-contract.md)")}
+  ${C.cyan("delegator assign")}     give one task to one agent, with receipts (${C.dim("--to= --task= --text=")})
+  ${C.cyan("delegator deliver")}    deliver on the commit you tested (${C.dim("--agent= --task= --sha= --test-cmd= --test-result= --untested=")})
+  ${C.cyan("delegator decide")}     lead: accept or request changes on one delivery (${C.dim("--task= --agent= --verdict=")})
+  ${C.cyan("delegator receipts")}   who works, who waits for the lead, who needs you (${C.dim("ack | release <id> | cancel <id>")})
+  ${C.cyan("delegator consent")}    owner: which agent may be started, in which conversation (${C.dim("grant | pause | resume | revoke")})
+  ${C.cyan("delegator connect")}    start an agent's assigned turns from here (${C.dim("connect codex")})
 
   ${C.dim("--goal=<text>        specify objective for chat / loop (chat also needs --allow-turns)")}
   ${C.dim("--port=<num>         web console port (default: 4141; mcp --http: 4142)")}

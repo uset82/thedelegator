@@ -383,6 +383,50 @@
     }
     .upgrade-banner.visible { display: flex; }
 
+    /* ── NEEDS YOU: the owner's list, always first (docs/v2-contract.md) ── */
+    .attention-strip {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 16px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.02);
+      font-size: 12px;
+    }
+    .attention-strip.visible { display: flex; }
+    .attention-strip.has-items { background: rgba(244, 63, 94, 0.07); border-bottom-color: rgba(244, 63, 94, 0.3); }
+    .att-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .att-count { font-weight: 700; letter-spacing: 0.02em; }
+    .attention-strip.has-items .att-count { color: var(--coral-hi); }
+    .att-calm { color: var(--txt-sub); }
+    .att-lead { color: var(--amber-hi); }
+    .att-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+    .att-item {
+      display: flex;
+      gap: 8px;
+      align-items: baseline;
+      padding: 5px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(244, 63, 94, 0.25);
+      background: rgba(244, 63, 94, 0.06);
+      cursor: pointer;
+      color: var(--txt);
+    }
+    .att-item:hover, .att-item:focus-visible { border-color: var(--coral-hi); outline: none; }
+    .att-item .att-task { font-weight: 700; white-space: nowrap; }
+    .att-item .att-signal { color: var(--txt-dim); }
+    .roster-signal { font-size: 10.5px; color: var(--txt-sub); margin-top: 2px; line-height: 1.35; }
+    .roster-signal .rs-task { color: var(--txt); font-weight: 600; }
+    .roster-signal .rs-checks { color: var(--txt-dim); }
+    .att-work { color: var(--cobalt-hi); }
+    @media (max-width: 760px) {
+      .att-item { flex-direction: column; gap: 2px; }
+      /* Narrow: the roster becomes a drawer (☰); the owner's list stays first. */
+      .sidebar { position: fixed; top: 0; bottom: 0; left: 0; z-index: 60; width: min(86vw, 300px); box-shadow: 8px 0 24px rgba(0, 0, 0, 0.55); }
+      .topbar { height: auto; flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
+      .telemetry-bar, .topbar-right { display: none; }
+    }
+
     /* Center Stage Container (supports Split Mode on wide monitors) */
     .stage {
       flex: 1;
@@ -1094,6 +1138,8 @@
       </div>
     </header>
 
+    <section class="attention-strip" id="attention-strip" aria-label="Needs you" aria-live="polite"></section>
+
     <div class="upgrade-banner" id="upgrade-banner">
       <span>⚡ Hub code updated on disk — restart with <code class="code-inline mono">delegator chat --port=4141 --replace</code> to activate live hot-reload, Git merge-tree, and token telemetry logs.</span>
       <button class="btn-xs" onclick="this.parentElement.classList.remove('visible')">Dismiss</button>
@@ -1279,7 +1325,8 @@
           <option value="working">working</option>
           <option value="needs_review">needs_review</option>
           <option value="rework">rework</option>
-          <option value="merged">merged</option>
+          <option value="accepted">accepted (review approved)</option>
+          <option value="merged">merged (on the integration branch)</option>
         </select>
       </div>
       <div class="modal-actions">
@@ -1332,7 +1379,11 @@
       commit: document.getElementById("composer-commit"),
       dropdown: document.getElementById("dropdown-menu"),
       upgradeBanner: document.getElementById("upgrade-banner"),
+      attention: document.getElementById("attention-strip"),
     };
+    // Narrow windows open with the roster folded away; ☰ brings it back.
+    const narrowScreen = window.matchMedia("(max-width: 760px)");
+    if (narrowScreen.matches) els.sidebar.classList.add("collapsed");
 
     let activeView = "stream";
     let splitMode = false;
@@ -1532,6 +1583,7 @@
 
         syncSelectors();
         renderTopBar();
+        renderAttention();
         renderRoster();
         renderPendingBar();
         renderKanban();
@@ -1594,11 +1646,91 @@
       const merged = board?.totals?.mergedTasksCount || 0;
 
       document.getElementById("tm-active").textContent = `${team.activeAgents}/${team.totalAgents}`;
-      document.getElementById("tm-tps").textContent = `${team.liveTokPerSec || 0} tok/s`;
-      document.getElementById("tm-tpm").textContent = `${fmtNum(team.tokPerMin5m || 0)} tok/m`;
+      // No data is not zero: say so instead of drawing 0 tok/s.
+      const anyTokens = Object.values(agentsMap).some((a) => a.telemetry?.hasTokenData);
+      const tps = document.getElementById("tm-tps");
+      const tpm = document.getElementById("tm-tpm");
+      tps.textContent = anyTokens ? `${team.liveTokPerSec || 0} tok/s` : "no data";
+      tpm.textContent = anyTokens ? `${fmtNum(team.tokPerMin5m || 0)} tok/m` : "no data";
+      tps.title = tpm.title = anyTokens ? "" : "No IDE has reported token usage yet";
       document.getElementById("tm-reviews").textContent = String(pending);
       document.getElementById("tm-merged").textContent = String(merged);
       document.getElementById("tm-reviews-box").className = `led-meter ${pending > 0 ? "coral" : ""}`;
+    }
+
+    // ── NEEDS YOU (docs/v2-contract.md): blockers first, each with who can unblock it ──
+    const capFirst = (s) => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : "");
+    const clockOf = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—");
+    const STATE_WORDS = {
+      assigned: "assigned", received: "received", starting: "starting", working: "working",
+      unconfirmed: "start unconfirmed", needs_intervention: "needs you", delivered: "delivered",
+      changes_requested: "changes requested", accepted: "accepted", integrated: "integrated", cancelled: "cancelled",
+    };
+    function stateLabel(a) {
+      const s = STATE_WORDS[a.state] || a.state;
+      if (a.queuedBehind) return `queued behind ${a.queuedBehind.taskId || "another task"}`;
+      if (a.waitingOn === "owner" && s !== "needs you") return `${s} · needs you`;
+      if (a.waitingOn === "lead") return `${s} · waiting for ${capFirst(board?.assignments?.lead || "the lead")}`;
+      return s;
+    }
+    // Three different greens, never merged into one — in words, not color alone.
+    function checksText(c = {}) {
+      const tests = { passed: "Tests ✓", failed: "Tests ✗", not_run: "Tests not run", unknown: "Tests ?" }[c.tests] || "Tests ?";
+      const review = { accepted: "Review ✓", changes_requested: "Changes requested", pending: "Review pending" }[c.review] || "Review pending";
+      return `${tests} · ${review} · ${c.integrated ? "Integrated ✓" : "Not integrated"}`;
+    }
+
+    let attentionSig = "";
+    function renderAttention() {
+      const view = board?.assignments;
+      if (!view) {
+        els.attention.classList.remove("visible");
+        attentionSig = "";
+        return;
+      }
+      const working = (view.team || []).map((t) => t.assignment).filter((a) => a && a.waitingOn === "agent");
+      const sig = JSON.stringify([
+        view.needsYou.map((a) => [a.assignmentId, a.nextStep, a.lastSignal?.at]),
+        view.waitingOnLead.map((a) => a.assignmentId),
+        working.map((a) => [a.assignmentId, a.state]),
+      ]);
+      if (sig === attentionSig) return; // unchanged: focus and scroll stay where they are
+      attentionSig = sig;
+      const focusedId = document.activeElement?.dataset?.assignment || null;
+
+      const n = view.needsYou.length;
+      const waiting = view.waitingOnLead;
+      const lead = capFirst(view.lead || "the lead");
+      els.attention.classList.add("visible");
+      els.attention.classList.toggle("has-items", n > 0);
+      const head = `
+        <div class="att-head">
+          <span class="att-count">${n ? `⚠ Needs you · ${n}` : `<span class="att-calm">✓ Nothing needs you</span>`}</span>
+          ${waiting.length ? `<span class="att-lead">⏳ Waiting for ${esc(lead)} · ${waiting.length}: ${waiting.map((a) => `${esc(a.taskId)} (${esc(a.agent)})`).join(", ")}</span>` : ""}
+          ${working.length ? `<span class="att-work">▶ In progress · ${working.length}: ${working.map((a) => `${esc(a.taskId)} (${esc(a.agent)})`).join(", ")}</span>` : ""}
+        </div>`;
+      const items = view.needsYou
+        .map(
+          (a) => `
+        <li class="att-item" tabindex="0" role="button" data-assignment="${esc(a.assignmentId)}" data-agent="${esc(a.agent)}"
+            aria-label="${esc(`${a.taskId}, ${a.agent}: ${a.nextStep}`)}">
+          <span class="att-task">${esc(a.taskId)} · ${esc(capFirst(a.agent))}</span>
+          <span>${esc(a.nextStep || "")} <span class="att-signal">· last signal: ${esc(a.lastSignal?.text || "—")} · ${clockOf(a.lastSignal?.at)}</span></span>
+        </li>`,
+        )
+        .join("");
+      els.attention.innerHTML = head + (n ? `<ul class="att-list">${items}</ul>` : "");
+      for (const li of els.attention.querySelectorAll(".att-item")) {
+        const open = () => selectChannel(li.dataset.agent);
+        li.onclick = open;
+        li.onkeydown = (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            open();
+          }
+        };
+      }
+      if (focusedId) els.attention.querySelector(`[data-assignment="${CSS.escape(focusedId)}"]`)?.focus();
     }
 
     function renderRoster() {
@@ -1650,6 +1782,14 @@
             : `<span class="mono" style="color:var(--emerald-hi);">✓</span>`
           : "";
 
+        // The tracked assignment and the last signal that proves its state.
+        const tracked = board?.assignments?.team?.find((t) => t.agent === name)?.assignment || null;
+        const signalHtml = tracked
+          ? `<div class="roster-signal"><span class="rs-task">${esc(tracked.taskId)}</span> · ${esc(stateLabel(tracked))}<br>${esc(tracked.lastSignal?.text || "")} · ${clockOf(tracked.lastSignal?.at)}${
+              tracked.delivery ? `<br><span class="rs-checks">${esc(checksText(tracked.checks))}</span>` : ""
+            }</div>`
+          : "";
+
         const row = document.createElement("div");
         row.className = `agent-row ${currentChannel === name ? "active" : ""}`;
         row.innerHTML = `
@@ -1660,6 +1800,7 @@
               ${openRevs > 0 ? `<span class="badge-pill bp-review">review</span>` : unread > 0 ? `<span class="badge-pill bp-unread">${unread}</span>` : ""}
             </div>
             <div class="agent-subline">${esc(a.lifecycle?.statusLabel || a.title || "Ready")}</div>
+            ${signalHtml}
             <div class="agent-micro">${speedText}${syncText}</div>
           </div>
         `;
@@ -1670,6 +1811,7 @@
 
     function selectChannel(name) {
       currentChannel = name;
+      if (narrowScreen.matches) els.sidebar.classList.add("collapsed");
       if (name !== "warroom") {
         els.receiver.value = name;
         const a = agentsMap[name] || {};
@@ -1884,7 +2026,8 @@
         { key: "assigned", title: "Assigned", items: t.assigned || [], color: "var(--cobalt-hi)" },
         { key: "working", title: "Working / Rework", items: [...(t.working || []), ...(t.rework || [])], color: "var(--violet)" },
         { key: "needs_review", title: "Needs Review", items: t.needs_review || [], color: "var(--amber-hi)" },
-        { key: "merged", title: "Merged", items: (t.merged || []).slice(0, 18), color: "var(--emerald-hi)" },
+        // Accepted is the lead's approval; merged is git's. One column, labelled per card.
+        { key: "merged", title: "Accepted · Merged", items: [...(t.accepted || []), ...(t.merged || [])].slice(0, 18), color: "var(--emerald-hi)" },
       ];
       els.kanbanGrid.innerHTML = cols
         .map((c) => {
@@ -1892,6 +2035,12 @@
             ? c.items
                 .map((item) => {
                   const isRework = item.status === "rework";
+                  const doneLabel =
+                    item.status === "merged"
+                      ? `<span class="merge-ok">merged ✓</span>`
+                      : item.status === "accepted"
+                        ? `<span style="font-size:10.5px; color:var(--amber-hi);">accepted · not merged</span>`
+                        : "";
                   return `
                     <div class="task-card">
                       <div class="task-top">
@@ -1899,9 +2048,10 @@
                         ${
                           isRework
                             ? `<span class="merge-bad">rework ×${item.reworkCount || 1}</span>`
-                            : item.firstPassApproved
-                              ? `<span class="merge-ok">1st pass ✓</span>`
-                              : `<span style="font-size:10.5px; color:var(--txt-sub);">${esc(item.owner || "unassigned")}</span>`
+                            : doneLabel ||
+                              (item.firstPassApproved
+                                ? `<span class="merge-ok">1st pass ✓</span>`
+                                : `<span style="font-size:10.5px; color:var(--txt-sub);">${esc(item.owner || "unassigned")}</span>`)
                         }
                       </div>
                       <div class="task-title">${esc(item.title || item.id)}</div>
@@ -2237,7 +2387,7 @@
           if (!allMessages.some((m) => m.id === d.payload.id)) allMessages.push(d.payload);
           if (matchesFilter(d.payload)) appendMessage(d.payload, true);
           loadBoard();
-        } else if (["agent_added", "manifest_updated", "cursors_updated", "telemetry_updated", "heartbeat", "tasks_updated"].includes(d.type)) {
+        } else if (["agent_added", "manifest_updated", "cursors_updated", "telemetry_updated", "heartbeat", "tasks_updated", "assignments_updated"].includes(d.type)) {
           loadBoard();
         } else if (d.type === "cleared") {
           allMessages = [];

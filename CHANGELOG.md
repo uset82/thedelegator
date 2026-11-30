@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — tracked work (docs/v2-contract.md)
+
+- **Assignment receipts.** `delegator assign` (or the MCP tool `delegator_assign`)
+  creates an assignment tied to one message. Each step after it — received,
+  queued, start requested, started (by whom confirmed), delivered on a SHA,
+  decided — is an event in `.delegator/receipts/`, one exclusively created file
+  per event: repeating one changes nothing, from any process, and a reconnect
+  replays them.
+- **Delivery and review close on an exact commit.** `delegator deliver` names the
+  tested SHA, the command, its result and what was not tested; `delegator decide`
+  binds to that delivery. Tests passed, review accepted and integrated (asked of
+  git) are reported separately. An agent's decision on its own delivery never counts.
+- **Codex auto-start, with the owner's permission.** `delegator consent grant codex
+  --thread=<id>` and `delegator connect codex` start each new assignment as one turn
+  in that conversation through the Codex App Server. Two instances or a duplicate
+  delivery cannot start a second turn; a lost reply is matched to the original turn
+  by its tag, or handed to the owner. Pause or revoke stops new turns. The connector
+  declines every approval Codex asks for.
+- **Needs you, first.** The console's top strip and `delegator receipts` list what
+  waits for the owner (with the next step), what waits for the lead, and what is in
+  progress, each with its last verifiable signal. Keyboard reachable; focus survives
+  refreshes; narrow windows keep the order.
+- **Honest token accounting** (`lib/usage.mjs`): scope and kind are declared per
+  sample, running totals are differenced against a base per thread, repeats add
+  nothing, a new session never inherits a balance, rates need two samples of one turn.
+
+### Fixed
+
+- An approved review was shown as merged. It is now `accepted`; `merged` comes from
+  git or an explicit update.
+- A review decision that named no task reopened every open delivery of its receiver.
+- `delegator_wait` with `types`, and inbox reads past their limit, marked messages
+  read without returning them; so did a message landing during a read.
+- The top bar drew `0 tok/s` when no IDE reports tokens; it now says "no data".
+- At phone width the roster squeezed the workspace into a sliver.
+
 ### Security
 
 - **The chat hub and the MCP server listened on every network interface and
