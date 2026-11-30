@@ -409,7 +409,7 @@
       text-transform: uppercase;
       letter-spacing: 0.03em;
     }
-    .st-lead, .st-reviews_waiting { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
+    .st-lead, .st-colead, .st-reviews_waiting { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
     .st-needs_review { background: rgba(249, 115, 22, 0.2); color: #fb923c; }
     .st-working, .st-assigned { background: rgba(168, 85, 247, 0.18); color: #c084fc; }
     .st-blocked { background: rgba(239, 68, 68, 0.2); color: #f87171; }
@@ -1105,9 +1105,10 @@
       <div class="form-group">
         <label>Role</label>
         <select class="form-input" id="settings-agent-role">
-          <option value="architect">Architect / Boss & Integrator</option>
+          <option value="architect">Architect / Lead & Integrator</option>
+          <option value="reviewer">Co-Lead / Second Leader & Reviewer</option>
           <option value="builder">Builder / Executor</option>
-          <option value="triage">Reviewer / Security Audit</option>
+          <option value="triage">Security / Triage</option>
           <option value="media">Media & Assets</option>
         </select>
       </div>
@@ -1292,10 +1293,9 @@ node C:/Users/carlos/PROYECTOS/thedelegator/bin/delegator.mjs board</pre>
     }
 
     function sortedAgentEntries() {
+      const rank = (name, a) => (name === architectName || a.role === "architect" ? 0 : a.role === "reviewer" || a.isCoLead ? 1 : 2);
       return Object.entries(registeredAgentsMap).sort(([aName, a], [bName, b]) => {
-        const aBoss = aName === architectName || a.role === "architect" ? 0 : 1;
-        const bBoss = bName === architectName || b.role === "architect" ? 0 : 1;
-        return aBoss - bBoss || aName.localeCompare(bName);
+        return rank(aName, a) - rank(bName, b) || aName.localeCompare(bName);
       });
     }
 
@@ -1605,7 +1605,7 @@ node C:/Users/carlos/PROYECTOS/thedelegator/bin/delegator.mjs board</pre>
             <div class="agent-header-line">
               <span class="agent-name">
                 ${escapeHtml(name)}
-                ${agent.isArchitect ? `<span class="badge-boss">BOSS</span>` : ""}
+                ${agent.isArchitect ? `<span class="badge-boss">BOSS</span>` : agent.isCoLead ? `<span class="badge-boss">2ND</span>` : ""}
               </span>
               ${openRevs > 0 ? `<span class="badge-review-dot">review</span>` : unread > 0 ? `<span class="badge-unread">${unread} new</span>` : ""}
             </div>
@@ -1647,9 +1647,9 @@ node C:/Users/carlos/PROYECTOS/thedelegator/bin/delegator.mjs board</pre>
           <div class="mini-card-top">
             <span class="mini-card-name">
               ${escapeHtml(name)}
-              ${agent.isArchitect ? `<span class="badge-boss">BOSS</span>` : ""}
+              ${agent.isArchitect ? `<span class="badge-boss">BOSS</span>` : agent.isCoLead ? `<span class="badge-boss">2ND</span>` : ""}
             </span>
-            <span class="status-pill st-${escapeHtml(lc.status || "idle")}">${escapeHtml(lc.status === "lead" ? "BOSS" : (lc.status || "idle").replace("_", " "))}</span>
+            <span class="status-pill st-${escapeHtml(lc.status || "idle")}">${escapeHtml(lc.status === "lead" ? "BOSS" : lc.status === "colead" ? "2ND" : (lc.status || "idle").replace("_", " "))}</span>
           </div>
           <div class="mini-card-mid" title="${escapeHtml(lc.statusLabel || "")}">
             ${escapeHtml(lc.statusLabel || agent.title || "Idle")}

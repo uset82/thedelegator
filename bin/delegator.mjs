@@ -312,7 +312,7 @@ function cmdBoard(argv) {
     `\n${C.bold("⚡ TheDelegator — Four-Agent Command Board")} · ${C.cyan(snap.project)} ${C.dim(`(integration: ${snap.integrationBranch})`)}\n`,
   );
   for (const [name, a] of Object.entries(snap.agents)) {
-    const roleBadge = a.isArchitect ? C.yellow("[BOSS]") : C.dim("[EXEC]");
+    const roleBadge = a.isArchitect ? C.yellow("[BOSS]") : a.isCoLead ? C.cyan("[2ND] ") : C.dim("[EXEC]");
     const gitPart = a.git.isGit
       ? `${C.cyan(a.git.branch)} @ ${C.bold(a.git.headSha)}${
           a.git.aheadCount > 0 ? C.yellow(` (+${a.git.aheadCount} ahead)`) : C.green(" (synced)")
