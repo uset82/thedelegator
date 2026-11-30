@@ -3,54 +3,58 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>TheDelegator — Four-Agent Command Center</title>
+  <title>TheDelegator — Multi-Agent Mission Control</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
     :root {
-      --bg-root: #050507;
-      --bg-sidebar: #09090d;
-      --bg-panel: #0c0d12;
-      --bg-card: #14151c;
-      --bg-card-hover: #1b1d27;
-      --bg-bubble: #16171f;
-      --bg-input: #13141b;
+      /* Studio Obsidian / Slate Surface Hierarchy */
+      --s0: #080a0d;
+      --s1: #0e1117;
+      --s2: #141822;
+      --s3: #1b202c;
+      --s4: #232a3a;
 
-      --border-color: rgba(255, 255, 255, 0.08);
-      --border-hover: rgba(255, 255, 255, 0.16);
-      --border-focus: #38bdf8;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-hi: rgba(255, 255, 255, 0.15);
 
-      --text-main: #f4f4f5;
-      --text-sub: #a1a1aa;
-      --text-muted: #71717a;
+      --txt: #f1f5f9;
+      --txt-sub: #94a3b8;
+      --txt-dim: #64748b;
 
-      --orange: #f97316;
-      --green: #22c55e;
-      --blue: #3b82f6;
+      /* Precision Hardware LED Accents */
+      --amber: #f59e0b;
+      --amber-hi: #fbbf24;
+      --emerald: #10b981;
+      --emerald-hi: #34d399;
+      --cobalt: #3b82f6;
+      --cobalt-hi: #60a5fa;
       --cyan: #06b6d4;
-      --purple: #a855f7;
-      --yellow: #eab308;
-      --red: #ef4444;
+      --coral: #f43f5e;
+      --coral-hi: #fb7185;
+      --violet: #a855f7;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
     body {
       font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-      background-color: var(--bg-root);
-      color: var(--text-main);
+      background: var(--s0);
+      color: var(--txt);
       height: 100vh;
       display: flex;
       overflow: hidden;
       -webkit-font-smoothing: antialiased;
     }
 
-    /* ── LEFT SIDEBAR ── */
+    .mono { font-family: 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; }
+
+    /* ── LEFT ROSTER RAIL ── */
     .sidebar {
-      width: 292px;
-      background-color: var(--bg-sidebar);
-      border-right: 1px solid var(--border-color);
+      width: 264px;
+      background: var(--s1);
+      border-right: 1px solid var(--border);
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
@@ -59,852 +63,919 @@
     .sidebar.collapsed { display: none; }
 
     .sidebar-header {
-      padding: 15px 16px 10px;
+      padding: 14px 14px 10px;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      border-bottom: 1px solid var(--border);
     }
 
-    .brand-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      min-width: 0;
-    }
-
+    .brand-wrap { min-width: 0; }
     .brand-title {
-      font-size: 14.5px;
+      font-size: 14px;
       font-weight: 800;
+      letter-spacing: -0.02em;
       color: #fff;
       display: flex;
       align-items: center;
       gap: 7px;
-      letter-spacing: -0.01em;
     }
-
-    .brand-sub {
-      font-size: 11px;
-      color: var(--text-muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .btn-header-add {
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid var(--border-color);
-      color: var(--text-sub);
-      font-size: 18px;
-      cursor: pointer;
-      width: 28px;
-      height: 28px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 7px;
-      transition: all 0.15s;
-    }
-    .btn-header-add:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
-
-    .dropdown-menu, .context-menu, .actions-popup {
-      position: absolute;
-      background: #171821;
-      border: 1px solid var(--border-hover);
-      border-radius: 10px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
-      display: none;
-      flex-direction: column;
-      padding: 6px;
-      z-index: 200;
-    }
-    .dropdown-menu { top: 52px; right: 14px; width: 205px; }
-    .context-menu { position: fixed; width: 185px; z-index: 1000; }
-    .actions-popup { bottom: 110px; left: 22px; width: 235px; }
-
-    .dropdown-item {
-      padding: 8px 11px;
-      border-radius: 6px;
-      font-size: 12.5px;
-      color: var(--text-main);
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      cursor: pointer;
-      transition: background 0.12s;
-    }
-    .dropdown-item:hover { background: #252736; }
-    .dropdown-item.danger { color: #f87171; }
-    .dropdown-item.danger:hover { background: rgba(239, 68, 68, 0.15); }
-
-    .search-box-wrap { padding: 4px 12px 10px; }
-    .search-box {
-      background: #12131a;
-      border: 1px solid var(--border-color);
-      border-radius: 9px;
-      padding: 7px 11px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 12.5px;
-      color: var(--text-muted);
-    }
-    .search-box input {
-      background: transparent;
-      border: none;
-      outline: none;
-      color: var(--text-main);
-      font-family: inherit;
-      font-size: 12.5px;
-      width: 100%;
-    }
-
-    .agents-list {
-      flex: 1;
-      overflow-y: auto;
-      padding: 0 8px;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
-
-    .agent-row {
-      display: flex;
-      align-items: center;
-      gap: 11px;
-      padding: 9px 10px;
-      border-radius: 11px;
-      cursor: pointer;
-      transition: background 0.15s, border-color 0.15s;
-      border: 1px solid transparent;
-    }
-    .agent-row:hover { background: rgba(255, 255, 255, 0.035); }
-    .agent-row.active {
-      background: #171923;
-      border-color: rgba(56, 189, 248, 0.25);
-    }
-
-    .agent-squircle {
-      width: 38px;
-      height: 38px;
-      border-radius: 11px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 17px;
-      flex-shrink: 0;
-      overflow: hidden;
-      position: relative;
-    }
-
-    .squircle-orange { background: #ea580c; color: #fff; }
-    .squircle-green  { background: #0f291e; border: 1px solid rgba(34, 197, 94, 0.4); color: #4ade80; }
-    .squircle-blue   { background: #1e3a8a; color: #93c5fd; }
-    .squircle-cyan   { background: #083344; border: 1px solid rgba(34, 211, 238, 0.4); color: #22d3ee; }
-    .squircle-purple { background: #581c87; color: #e9d5ff; }
-    .squircle-yellow { background: #713f12; color: #fde047; }
-    .squircle-white  { background: #e4e4e7; color: #000; }
-    .squircle-warroom { background: linear-gradient(135deg, #0ea5e9, #6366f1); color: #fff; }
-    .squircle-antigravity { background: #0d111a !important; border: 1px solid rgba(56, 189, 248, 0.45); box-shadow: 0 0 12px rgba(56, 189, 248, 0.22); }
-    .squircle-claude { background: #1c1310 !important; border: 1px solid rgba(217, 119, 87, 0.4) !important; }
-    .squircle-deepseek { background: linear-gradient(135deg, #0c1e3a, #0e3a5c) !important; border: 1px solid rgba(56, 189, 248, 0.38) !important; color: #38bdf8; }
-    .squircle-cursor { background: #000 !important; border: 1px solid rgba(255, 255, 255, 0.22) !important; }
-    .squircle-grok { background: #000 !important; border: 1px solid rgba(255, 255, 255, 0.22) !important; }
-
-    .agent-info { flex: 1; min-width: 0; }
-    .agent-header-line {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 6px;
-      margin-bottom: 2px;
-    }
-    .agent-name {
-      font-size: 13px;
-      font-weight: 700;
-      color: #fff;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      display: flex;
-      align-items: center;
-      gap: 5px;
-    }
-    .badge-boss {
+    .brand-ver {
       font-size: 9.5px;
-      font-weight: 800;
+      font-weight: 700;
       padding: 1px 5px;
       border-radius: 4px;
-      background: rgba(56, 189, 248, 0.2);
-      color: #38bdf8;
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      letter-spacing: 0.04em;
+      background: rgba(59, 130, 246, 0.16);
+      color: var(--cobalt-hi);
+      border: 1px solid rgba(59, 130, 246, 0.35);
     }
-    .badge-unread {
-      font-size: 10px;
-      font-weight: 700;
-      padding: 1px 6px;
-      border-radius: 999px;
-      background: rgba(234, 179, 8, 0.2);
-      color: #facc15;
-      border: 1px solid rgba(234, 179, 8, 0.35);
-      flex-shrink: 0;
-    }
-    .badge-review-dot {
-      font-size: 10px;
-      font-weight: 700;
-      padding: 1px 6px;
-      border-radius: 999px;
-      background: rgba(249, 115, 22, 0.22);
-      color: #fb923c;
-      border: 1px solid rgba(249, 115, 22, 0.4);
-      flex-shrink: 0;
-    }
-    .agent-preview {
-      font-size: 11.5px;
-      color: var(--text-sub);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .agent-git-sub {
+    .brand-sub {
       font-size: 10.5px;
-      font-family: 'JetBrains Mono', monospace;
-      color: var(--text-muted);
+      color: var(--txt-dim);
       margin-top: 2px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
-    .sidebar-footer {
-      padding: 11px 14px;
-      border-top: 1px solid var(--border-color);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      background: #08080c;
-    }
-    .footer-btn {
-      font-size: 12px;
-      color: var(--text-sub);
-      background: #13141c;
-      border: 1px solid var(--border-color);
-      padding: 6px 10px;
+    .icon-btn {
+      background: var(--s2);
+      border: 1px solid var(--border);
+      color: var(--txt-sub);
+      width: 28px;
+      height: 28px;
       border-radius: 7px;
       cursor: pointer;
-      font-family: inherit;
-    }
-    .footer-btn:hover { color: #fff; border-color: var(--border-hover); }
-
-    /* ── CENTER PANEL ── */
-    .main-chat {
-      flex: 1;
-      background-color: var(--bg-panel);
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-      position: relative;
-    }
-
-    .chat-header {
-      padding: 11px 18px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      background: #0a0b10;
-      border-bottom: 1px solid var(--border-color);
-      gap: 12px;
-    }
-
-    .active-agent-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
-    .active-icon {
-      width: 30px;
-      height: 30px;
-      border-radius: 8px;
-      display: flex;
+      display: inline-flex;
       align-items: center;
       justify-content: center;
       font-size: 15px;
-      overflow: hidden;
-      flex-shrink: 0;
+      transition: all 0.14s;
     }
-    .active-name { font-size: 14.5px; font-weight: 700; color: #fff; }
-    .active-sub { font-size: 11.5px; color: var(--text-muted); margin-left: 4px; }
+    .icon-btn:hover { color: #fff; border-color: var(--border-hi); background: var(--s3); }
 
-    .window-controls {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      color: var(--text-sub);
-      font-size: 13px;
-      user-select: none;
-    }
-    .ctrl-btn {
-      cursor: pointer;
-      padding: 5px 9px;
-      border-radius: 6px;
-      border: 1px solid var(--border-color);
-      background: #13141c;
-      color: var(--text-sub);
-      font-size: 11.5px;
-      font-weight: 600;
+    .search-wrap { padding: 10px 10px 8px; }
+    .search-input {
+      width: 100%;
+      background: var(--s2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      color: var(--txt);
+      font-size: 12px;
       font-family: inherit;
-      transition: all 0.12s;
+      outline: none;
     }
-    .ctrl-btn:hover { background: #1e202d; color: #fff; }
-    .ctrl-btn.active { border-color: rgba(56, 189, 248, 0.45); color: #38bdf8; }
+    .search-input:focus { border-color: var(--cobalt); }
 
-    /* ── 4-AGENT LIVE COMMAND STRIP ── */
-    .command-strip {
-      padding: 10px 18px;
-      background: #090a0f;
-      border-bottom: 1px solid var(--border-color);
+    .roster-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 0 8px 8px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
-    }
-    .command-strip.collapsed { display: none; }
-
-    .strip-cards {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
-      gap: 8px;
+      gap: 3px;
     }
 
-    .mini-agent-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border-color);
-      border-radius: 10px;
-      padding: 9px 11px;
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      cursor: pointer;
-      transition: border-color 0.15s, background 0.15s;
+    .roster-section-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--txt-dim);
+      padding: 8px 8px 4px;
     }
-    .mini-agent-card:hover { border-color: var(--border-hover); background: var(--bg-card-hover); }
-    .mini-agent-card.needs-review { border-color: rgba(249, 115, 22, 0.45); }
-    .mini-agent-card.is-boss { border-color: rgba(56, 189, 248, 0.35); }
 
-    .mini-card-top {
+    .agent-row {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 6px;
+      gap: 10px;
+      padding: 8px 9px;
+      border-radius: 10px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: background 0.14s, border-color 0.14s;
     }
-    .mini-card-name {
+    .agent-row:hover { background: rgba(255, 255, 255, 0.03); }
+    .agent-row.active {
+      background: var(--s2);
+      border-color: rgba(59, 130, 246, 0.35);
+    }
+
+    .squircle {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      position: relative;
+      background: var(--s3);
+      border: 1px solid var(--border);
+      overflow: visible;
+    }
+    .squircle img { width: 28px; height: 28px; object-fit: contain; border-radius: 7px; display: block; }
+    .squircle-warroom { background: linear-gradient(135deg, #1d4ed8, #0f766e); border-color: rgba(96, 165, 250, 0.35); font-size: 16px; }
+
+    /* Hardware Presence LED */
+    .led-dot {
+      position: absolute;
+      bottom: -2px;
+      right: -2px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 2px solid var(--s1);
+      background: var(--txt-dim);
+    }
+    .led-dot.active {
+      background: var(--emerald-hi);
+      box-shadow: 0 0 8px var(--emerald);
+      animation: pulseLed 1.6s ease-in-out infinite;
+    }
+    .led-dot.review { background: var(--amber-hi); box-shadow: 0 0 6px var(--amber); }
+    .led-dot.blocked { background: var(--coral-hi); box-shadow: 0 0 6px var(--coral); }
+
+    @keyframes pulseLed {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.22); opacity: 0.72; }
+    }
+
+    .agent-meta { flex: 1; min-width: 0; }
+    .agent-top { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+    .agent-title {
       font-size: 12.5px;
       font-weight: 700;
       color: #fff;
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
-    .status-pill {
+    .role-tag {
+      font-size: 9px;
+      font-weight: 800;
+      padding: 1px 5px;
+      border-radius: 4px;
+      letter-spacing: 0.05em;
+    }
+    .role-lead { background: rgba(245, 158, 11, 0.18); color: var(--amber-hi); border: 1px solid rgba(245, 158, 11, 0.35); }
+    .role-2nd { background: rgba(59, 130, 246, 0.18); color: var(--cobalt-hi); border: 1px solid rgba(59, 130, 246, 0.35); }
+    .role-exec { background: rgba(148, 163, 184, 0.1); color: var(--txt-sub); }
+
+    .badge-pill {
       font-size: 10px;
       font-weight: 700;
-      padding: 2px 6px;
-      border-radius: 5px;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
+      padding: 1px 6px;
+      border-radius: 999px;
+      flex-shrink: 0;
     }
-    .st-lead, .st-colead, .st-reviews_waiting { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
-    .st-needs_review { background: rgba(249, 115, 22, 0.2); color: #fb923c; }
-    .st-working, .st-assigned { background: rgba(168, 85, 247, 0.18); color: #c084fc; }
-    .st-blocked { background: rgba(239, 68, 68, 0.2); color: #f87171; }
-    .st-idle { background: rgba(34, 197, 94, 0.15); color: #4ade80; }
+    .bp-unread { background: rgba(245, 158, 11, 0.2); color: var(--amber-hi); }
+    .bp-review { background: rgba(244, 63, 94, 0.2); color: var(--coral-hi); }
 
-    .mini-card-mid {
+    .agent-subline {
       font-size: 11px;
-      color: var(--text-sub);
+      color: var(--txt-sub);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      margin-top: 1px;
     }
-    .mini-card-foot {
+    .agent-micro {
+      font-size: 10px;
+      color: var(--txt-dim);
+      margin-top: 2px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      font-size: 10.5px;
-      font-family: 'JetBrains Mono', monospace;
-      color: var(--text-muted);
     }
-    .ahead-tag { color: #fbbf24; font-weight: 600; }
-    .synced-tag { color: #4ade80; }
-    .btn-mini-read {
-      background: rgba(234, 179, 8, 0.15);
-      border: 1px solid rgba(234, 179, 8, 0.35);
-      color: #fde047;
-      font-size: 10px;
-      padding: 1px 6px;
-      border-radius: 4px;
+    .speed-live { color: var(--emerald-hi); font-weight: 600; }
+
+    .sidebar-footer {
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 6px;
+      background: var(--s0);
+    }
+    .btn-subtle {
+      flex: 1;
+      background: var(--s2);
+      border: 1px solid var(--border);
+      color: var(--txt-sub);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 6px 8px;
+      border-radius: 7px;
       cursor: pointer;
       font-family: inherit;
     }
-    .btn-mini-read:hover { background: rgba(234, 179, 8, 0.28); }
+    .btn-subtle:hover { color: #fff; border-color: var(--border-hi); background: var(--s3); }
 
-    .pending-reviews-bar {
+    /* ── MAIN WORKSPACE COLUMN ── */
+    .workspace {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      background: var(--s0);
+    }
+
+    /* Top Telemetry & Navigation Bar */
+    .topbar {
+      height: 54px;
+      padding: 0 16px;
+      background: var(--s1);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .view-tabs {
+      display: inline-flex;
+      background: var(--s0);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 3px;
+      gap: 3px;
+    }
+    .view-tab {
+      background: transparent;
+      border: none;
+      color: var(--txt-sub);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.14s;
+    }
+    .view-tab:hover { color: #fff; }
+    .view-tab.active {
+      background: var(--s3);
+      color: #fff;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    /* Live Team Hardware Readouts */
+    .telemetry-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      overflow-x: auto;
+    }
+    .led-meter {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--s2);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 4px 9px;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .led-meter .lbl { color: var(--txt-dim); font-weight: 600; text-transform: uppercase; font-size: 9.5px; letter-spacing: 0.05em; }
+    .led-meter .val { font-weight: 700; color: #fff; }
+    .led-meter.emerald .val { color: var(--emerald-hi); }
+    .led-meter.amber .val { color: var(--amber-hi); }
+    .led-meter.cobalt .val { color: var(--cobalt-hi); }
+    .led-meter.coral .val { color: var(--coral-hi); }
+
+    .topbar-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .ctrl-btn {
+      background: var(--s2);
+      border: 1px solid var(--border);
+      color: var(--txt-sub);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .ctrl-btn:hover { color: #fff; border-color: var(--border-hi); }
+    .ctrl-btn.active { color: var(--cobalt-hi); border-color: rgba(59, 130, 246, 0.45); background: rgba(59, 130, 246, 0.1); }
+
+    .upgrade-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 16px;
+      background: rgba(245, 158, 11, 0.1);
+      border-bottom: 1px solid rgba(245, 158, 11, 0.25);
+      font-size: 11.5px;
+      color: var(--amber-hi);
+    }
+    .upgrade-banner.visible { display: flex; }
+
+    /* Center Stage Container (supports Split Mode on wide monitors) */
+    .stage {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .stage-pane {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
+    .stage-pane.hidden { display: none; }
+    .stage.split-mode #pane-telemetry {
+      display: flex !important;
+      flex: 0 0 44%;
+      border-left: 1px solid var(--border);
+    }
+
+    /* ── VIEW 1: LIVE STREAM ── */
+    .pending-bar {
       display: none;
       align-items: center;
       flex-wrap: wrap;
       gap: 8px;
-      background: rgba(249, 115, 22, 0.08);
-      border: 1px solid rgba(249, 115, 22, 0.28);
-      border-radius: 8px;
-      padding: 6px 10px;
-      font-size: 11.5px;
+      padding: 8px 18px;
+      background: rgba(245, 158, 11, 0.08);
+      border-bottom: 1px solid rgba(245, 158, 11, 0.24);
+      font-size: 12px;
     }
-    .pending-reviews-bar.visible { display: flex; }
-    .pr-item {
+    .pending-bar.visible { display: flex; }
+
+    .pr-chip {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      background: #161720;
-      border: 1px solid var(--border-color);
+      background: var(--s2);
+      border: 1px solid var(--border-hi);
       padding: 3px 8px;
-      border-radius: 6px;
+      border-radius: 7px;
     }
-    .btn-xs {
-      background: #232533;
-      border: 1px solid var(--border-hover);
-      color: #e4e4e7;
-      font-size: 10.5px;
-      font-weight: 600;
-      padding: 2px 7px;
-      border-radius: 5px;
-      cursor: pointer;
-      font-family: inherit;
-    }
-    .btn-xs:hover { background: #313447; color: #fff; }
-    .btn-xs.approve { background: rgba(34, 197, 94, 0.16); border-color: rgba(34, 197, 94, 0.4); color: #4ade80; }
+    .merge-ok { font-size: 10px; font-weight: 700; color: var(--emerald-hi); background: rgba(16, 185, 129, 0.15); padding: 1px 6px; border-radius: 4px; }
+    .merge-bad { font-size: 10px; font-weight: 700; color: var(--coral-hi); background: rgba(244, 63, 94, 0.18); padding: 1px 6px; border-radius: 4px; }
 
-    /* ── FILTER BAR ── */
     .filter-bar {
       padding: 8px 18px;
-      border-bottom: 1px solid var(--border-color);
+      background: var(--s1);
+      border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
       gap: 6px;
       flex-wrap: wrap;
-      background: #0b0c11;
     }
     .filter-pill {
       font-size: 11px;
       font-weight: 600;
       padding: 4px 10px;
       border-radius: 999px;
-      background: #14151e;
-      border: 1px solid var(--border-color);
-      color: var(--text-sub);
+      background: var(--s2);
+      border: 1px solid var(--border);
+      color: var(--txt-sub);
       cursor: pointer;
       font-family: inherit;
     }
     .filter-pill:hover { color: #fff; }
     .filter-pill.active {
-      background: rgba(56, 189, 248, 0.16);
-      border-color: rgba(56, 189, 248, 0.45);
-      color: #38bdf8;
+      background: rgba(59, 130, 246, 0.16);
+      border-color: rgba(59, 130, 246, 0.45);
+      color: var(--cobalt-hi);
     }
-    .msg-filter-input {
+    .stream-search {
       margin-left: auto;
-      background: #13141c;
-      border: 1px solid var(--border-color);
+      background: var(--s2);
+      border: 1px solid var(--border);
       border-radius: 7px;
       padding: 4px 10px;
       color: #fff;
       font-size: 11.5px;
       font-family: inherit;
       outline: none;
-      width: 190px;
+      width: 195px;
     }
-    .msg-filter-input:focus { border-color: var(--border-focus); }
+    .stream-search:focus { border-color: var(--cobalt); }
 
-    /* ── MESSAGES STREAM ── */
     .chat-messages {
       flex: 1;
       overflow-y: auto;
-      padding: 18px 24px;
+      padding: 16px 22px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 11px;
     }
 
-    .chat-bubble {
-      background: var(--bg-bubble);
-      border: 1px solid var(--border-color);
-      border-radius: 14px;
-      padding: 13px 17px;
-      max-width: 90%;
-      font-size: 13.5px;
-      line-height: 1.58;
-      color: #e4e4e7;
+    .msg-card {
+      background: var(--s1);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent, var(--cobalt));
+      border-radius: 12px;
+      padding: 12px 16px;
+      max-width: 92%;
+      font-size: 13px;
+      line-height: 1.56;
+      color: #e2e8f0;
       user-select: text;
     }
-    .chat-bubble.agent-msg {
-      align-self: flex-start;
-      border-left: 3px solid var(--accent, #6b7280);
-    }
-    .chat-bubble.user-msg {
+    .msg-card.user-msg {
       align-self: flex-end;
-      background: #1d2230;
-      border-color: rgba(56, 189, 248, 0.25);
-      color: #fff;
+      background: #151c2c;
+      border-left-color: var(--cobalt-hi);
     }
-    .chat-bubble.system-msg {
+    .msg-card.system-msg {
       align-self: center;
-      background: #141418;
+      background: var(--s2);
+      border-left-color: var(--amber);
       font-size: 12px;
-      color: var(--text-sub);
     }
 
-    .msg-from {
+    .msg-head {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
       gap: 7px;
       font-size: 11px;
-      margin-bottom: 8px;
+      margin-bottom: 7px;
       padding-bottom: 6px;
       border-bottom: 1px solid rgba(255, 255, 255, 0.05);
     }
-    .msg-name { color: var(--accent, #e4e4e7); font-weight: 700; letter-spacing: 0.04em; }
-    .msg-arrow { color: var(--text-muted); }
-    .msg-target { color: #cbd5e1; font-weight: 600; }
-    .msg-type-badge {
-      font-size: 10px;
+    .msg-sender { font-weight: 800; color: var(--accent, #fff); letter-spacing: 0.04em; }
+    .msg-target { font-weight: 600; color: #cbd5e1; }
+    .type-badge {
+      font-size: 9.5px;
       font-weight: 700;
       padding: 1px 6px;
-      border-radius: 5px;
+      border-radius: 4px;
       text-transform: uppercase;
-      font-family: 'JetBrains Mono', monospace;
     }
-    .tp-task_assign { background: rgba(56, 189, 248, 0.18); color: #38bdf8; }
+    .tp-task_assign { background: rgba(59, 130, 246, 0.18); color: var(--cobalt-hi); }
     .tp-task_claim { background: rgba(168, 85, 247, 0.18); color: #c084fc; }
-    .tp-review_request { background: rgba(249, 115, 22, 0.22); color: #fb923c; }
-    .tp-review_decision { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
-    .tp-spec { background: rgba(234, 179, 8, 0.2); color: #facc15; }
-    .tp-question { background: rgba(239, 68, 68, 0.2); color: #f87171; }
-    .tp-progress_report, .tp-human_input, .tp-system_event { background: rgba(255, 255, 255, 0.08); color: #a1a1aa; }
+    .tp-review_request { background: rgba(245, 158, 11, 0.2); color: var(--amber-hi); }
+    .tp-review_decision { background: rgba(16, 185, 129, 0.18); color: var(--emerald-hi); }
+    .tp-spec { background: rgba(6, 182, 212, 0.18); color: #22d3ee; }
+    .tp-question { background: rgba(244, 63, 94, 0.2); color: var(--coral-hi); }
+    .tp-progress_report, .tp-human_input, .tp-system_event { background: rgba(148, 163, 184, 0.12); color: var(--txt-sub); }
 
-    .commit-pill {
+    .sha-pill {
       font-size: 10.5px;
-      font-family: 'JetBrains Mono', monospace;
       padding: 1px 7px;
       border-radius: 5px;
-      background: rgba(56, 189, 248, 0.12);
-      border: 1px solid rgba(56, 189, 248, 0.3);
-      color: #7dd3fc;
+      background: rgba(59, 130, 246, 0.12);
+      border: 1px solid rgba(59, 130, 246, 0.3);
+      color: var(--cobalt-hi);
       cursor: pointer;
     }
-    .commit-pill:hover { background: rgba(56, 189, 248, 0.25); color: #fff; }
+    .sha-pill:hover { background: rgba(59, 130, 246, 0.26); color: #fff; }
 
-    .msg-time { margin-left: auto; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+    .msg-time { margin-left: auto; color: var(--txt-dim); font-size: 10.5px; }
 
-    .chat-bubble h1, .chat-bubble h2, .chat-bubble h3 {
-      color: #fff;
-      margin: 8px 0 4px;
-      font-size: 13.5px;
-      font-weight: 700;
+    .msg-body.clamped {
+      max-height: 155px;
+      overflow: hidden;
+      position: relative;
+      mask-image: linear-gradient(180deg, #000 68%, transparent 100%);
+      -webkit-mask-image: linear-gradient(180deg, #000 68%, transparent 100%);
     }
-    .chat-bubble ul { margin: 5px 0; padding-left: 20px; }
-    .chat-bubble li { margin: 2px 0; }
-    .chat-bubble pre {
-      background: #0b0c10;
-      border: 1px solid var(--border-color);
+    .btn-expand {
+      margin-top: 6px;
+      background: var(--s2);
+      border: 1px solid var(--border);
+      color: var(--cobalt-hi);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .btn-expand:hover { background: var(--s3); color: #fff; }
+
+    .msg-card h1, .msg-card h2, .msg-card h3 { color: #fff; font-size: 13px; margin: 7px 0 3px; }
+    .msg-card ul { padding-left: 18px; margin: 4px 0; }
+    .msg-card pre {
+      background: var(--s0);
+      border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 9px 12px;
-      margin: 7px 0;
+      padding: 9px 11px;
+      margin: 6px 0;
       overflow-x: auto;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 11.5px;
+      font-size: 11px;
       color: #cbd5e1;
-      line-height: 1.45;
     }
-    .chat-bubble table {
-      border-collapse: collapse;
-      margin: 7px 0;
-      font-size: 12px;
-      width: 100%;
-    }
-    .chat-bubble th, .chat-bubble td {
-      border: 1px solid var(--border-color);
-      padding: 4px 8px;
-      text-align: left;
-    }
-    .chat-bubble th { background: rgba(255, 255, 255, 0.05); color: #fff; }
+    .msg-card table { border-collapse: collapse; margin: 6px 0; font-size: 11.5px; width: 100%; }
+    .msg-card th, .msg-card td { border: 1px solid var(--border); padding: 4px 7px; text-align: left; }
+    .msg-card th { background: rgba(255, 255, 255, 0.04); color: #fff; }
+    .code-inline { background: rgba(255, 255, 255, 0.07); padding: 0 5px; border-radius: 4px; font-size: 11.5px; color: #e2e8f0; }
 
-    .pill-gray {
-      display: inline-block;
-      padding: 0 6px;
-      background: rgba(255, 255, 255, 0.08);
-      color: #e2e8f0;
-      border-radius: 5px;
-      font-size: 11.5px;
-      font-family: 'JetBrains Mono', monospace;
-    }
-    .msg-gap { display: block; height: 6px; }
-
-    .bubble-actions {
+    .msg-actions {
       display: flex;
       gap: 6px;
-      margin-top: 10px;
+      margin-top: 9px;
       padding-top: 8px;
-      border-top: 1px dashed rgba(255, 255, 255, 0.08);
+      border-top: 1px dashed var(--border);
     }
 
-    .chat-empty { color: #71717a; font-size: 13px; line-height: 1.7; padding: 20px 4px; }
+    .btn-xs {
+      background: var(--s2);
+      border: 1px solid var(--border-hi);
+      color: var(--txt);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .btn-xs:hover { background: var(--s3); }
+    .btn-xs.ok { background: rgba(16, 185, 129, 0.16); border-color: rgba(16, 185, 129, 0.4); color: var(--emerald-hi); }
+    .btn-xs.warn { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.4); color: var(--amber-hi); }
 
-    /* ── STRUCTURED BOSS COMPOSER ── */
-    .input-container {
-      padding: 10px 20px 14px;
-      background: #0a0b10;
-      border-top: 1px solid var(--border-color);
+    /* Composer */
+    .composer {
+      padding: 10px 18px 12px;
+      background: var(--s1);
+      border-top: 1px solid var(--border);
       display: flex;
       flex-direction: column;
       gap: 7px;
-      position: relative;
     }
-
-    .composer-toolbar {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      flex-wrap: wrap;
-      font-size: 11.5px;
-    }
-    .composer-label { color: var(--text-muted); font-weight: 600; font-size: 11px; }
-    .composer-select, .composer-meta {
-      background: #14151f;
-      border: 1px solid var(--border-color);
-      color: #f4f4f5;
+    .composer-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .sel, .meta-in {
+      background: var(--s2);
+      border: 1px solid var(--border);
+      color: #fff;
       border-radius: 6px;
       padding: 4px 8px;
       font-size: 11.5px;
       font-family: inherit;
       outline: none;
     }
-    .composer-meta { width: 115px; font-family: 'JetBrains Mono', monospace; font-size: 11px; }
-    .composer-select:focus, .composer-meta:focus { border-color: var(--border-focus); }
-
-    .mention-chips {
-      display: flex;
-      gap: 5px;
-      overflow-x: auto;
-    }
-    .chip {
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: 6px;
-      background: #14151e;
-      border: 1px solid var(--border-color);
-      color: var(--text-sub);
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    .chip:hover { color: #fff; border-color: var(--border-hover); }
-
-    .input-pill {
-      background: var(--bg-input);
-      border: 1px solid var(--border-color);
-      border-radius: 12px;
-      padding: 8px 12px;
+    .meta-in { width: 96px; font-size: 11px; }
+    .sel:focus, .meta-in:focus { border-color: var(--cobalt); }
+    .composer-box {
+      background: var(--s2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 11px;
       display: flex;
       align-items: flex-end;
-      gap: 10px;
+      gap: 9px;
     }
-    .input-pill:focus-within {
-      border-color: var(--border-focus);
-      box-shadow: 0 0 12px rgba(56, 189, 248, 0.12);
-    }
-
-    .btn-plus {
-      background: transparent;
-      border: none;
-      color: var(--text-muted);
-      font-size: 19px;
-      cursor: pointer;
-      padding-bottom: 3px;
-    }
-    .btn-plus:hover { color: #fff; }
-
-    .input-pill textarea {
+    .composer-box:focus-within { border-color: var(--cobalt); }
+    .composer-box textarea {
       flex: 1;
       background: transparent;
       border: none;
       outline: none;
       color: #fff;
       font-family: inherit;
-      font-size: 13.5px;
+      font-size: 13px;
       line-height: 1.45;
       resize: none;
-      max-height: 140px;
-      min-height: 22px;
+      min-height: 21px;
+      max-height: 130px;
     }
-
     .btn-send {
-      background: #2563eb;
+      background: var(--cobalt);
       border: none;
       color: #fff;
       font-weight: 700;
       font-size: 12px;
       padding: 6px 14px;
-      border-radius: 8px;
+      border-radius: 7px;
       cursor: pointer;
       font-family: inherit;
-      transition: background 0.15s;
     }
-    .btn-send:hover { background: #1d4ed8; }
+    .btn-send:hover { background: #2563eb; }
 
-    /* ── RIGHT PANEL (Board, Git Diff, Plan, Settings) ── */
-    .screen-panel {
-      width: 410px;
-      background-color: var(--bg-sidebar);
-      border-left: 1px solid var(--border-color);
+    /* ── VIEW 2: KANBAN TASK PIPELINE ── */
+    .kanban-wrap {
+      flex: 1;
+      overflow: auto;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .kanban-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .kanban-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(220px, 1fr));
+      gap: 12px;
+      flex: 1;
+      min-height: 0;
+    }
+    .kanban-col {
+      background: var(--s1);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow-y: auto;
+    }
+    .kanban-col-title {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--txt-sub);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    .task-card {
+      background: var(--s2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .task-card:hover { border-color: var(--border-hi); }
+    .task-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .task-id { font-size: 11px; font-weight: 800; color: var(--cobalt-hi); }
+    .task-title { font-size: 12px; color: #e2e8f0; line-height: 1.4; }
+    .task-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; color: var(--txt-dim); }
+
+    /* ── VIEW 3: PERFORMANCE & TELEMETRY DECK ── */
+    .telemetry-wrap {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .perf-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+    }
+
+    .perf-card {
+      background: var(--s1);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      position: relative;
+      overflow: hidden;
+    }
+    /* Active Agent BorderBeam Glow */
+    .perf-card.is-active {
+      border-color: rgba(16, 185, 129, 0.45);
+      box-shadow: 0 0 24px rgba(16, 185, 129, 0.08), inset 0 1px 0 rgba(52, 211, 153, 0.2);
+    }
+
+    .perf-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .perf-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .perf-name { font-size: 14px; font-weight: 800; color: #fff; display: flex; align-items: center; gap: 6px; }
+    .perf-model { font-size: 10.5px; color: var(--txt-dim); margin-top: 1px; }
+
+    .thinking-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--s2);
+      border: 1px solid var(--border);
+      color: var(--txt-sub);
+    }
+    .thinking-pill.active {
+      background: rgba(16, 185, 129, 0.14);
+      border-color: rgba(16, 185, 129, 0.4);
+      color: var(--emerald-hi);
+    }
+    .thinking-orb {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .thinking-pill.active .thinking-orb { animation: pulseLed 1.3s ease-in-out infinite; }
+
+    /* Hardware LED Readouts */
+    .gauge-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1.35fr;
+      gap: 8px;
+      background: var(--s0);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      align-items: center;
+    }
+    .gauge { display: flex; flex-direction: column; gap: 2px; }
+    .gauge-lbl { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--txt-dim); font-weight: 700; }
+    .gauge-val { font-size: 19px; font-weight: 700; color: #fff; line-height: 1.1; }
+    .gauge-val.emerald { color: var(--emerald-hi); }
+    .gauge-val.amber { color: var(--amber-hi); }
+    .gauge-sub { font-size: 10px; color: var(--txt-dim); }
+
+    .spark-box { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+    .spark-svg { width: 100%; height: 34px; display: block; }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .stat-well {
+      background: var(--s2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 9px;
+    }
+    .stat-well .k { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--txt-dim); font-weight: 700; }
+    .stat-well .v { font-size: 13px; font-weight: 700; color: #fff; margin-top: 2px; }
+
+    /* First-Pass Quality Meter */
+    .meter-row { display: flex; flex-direction: column; gap: 4px; }
+    .meter-labels { display: flex; justify-content: space-between; font-size: 11px; color: var(--txt-sub); }
+    .meter-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--s3);
+      overflow: hidden;
+    }
+    .meter-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--emerald), var(--emerald-hi));
+      transition: width 0.3s ease;
+    }
+
+    .perf-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--txt-dim);
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .src-tag {
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--s2);
+      border: 1px solid var(--border);
+      color: var(--txt-sub);
+      text-transform: uppercase;
+    }
+
+    /* Swimlane Activity Strip */
+    .swimlane-panel {
+      background: var(--s1);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .swimlane-row {
+      display: grid;
+      grid-template-columns: 110px 1fr;
+      align-items: center;
+      gap: 10px;
+      font-size: 11.5px;
+    }
+    .swimlane-track {
+      display: flex;
+      gap: 4px;
+      overflow-x: auto;
+      padding: 4px 0;
+    }
+    .event-pip {
+      padding: 3px 7px;
+      border-radius: 5px;
+      font-size: 10px;
+      white-space: nowrap;
+      border: 1px solid var(--border);
+      background: var(--s2);
+      color: var(--txt-sub);
+      cursor: pointer;
+    }
+    .event-pip:hover { border-color: var(--border-hi); color: #fff; }
+
+    /* ── RIGHT CONTEXTUAL INSPECTOR DRAWER ── */
+    .drawer {
+      width: 420px;
+      background: var(--s1);
+      border-left: 1px solid var(--border);
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
-      padding: 14px;
-      gap: 12px;
+      padding: 12px;
+      gap: 10px;
       overflow: hidden;
     }
-    .screen-panel.hidden { display: none; }
+    .drawer.hidden { display: none; }
 
-    .screen-nav {
+    .drawer-nav {
       display: flex;
-      background: #13141c;
+      align-items: center;
+      gap: 4px;
+      background: var(--s0);
       padding: 3px;
       border-radius: 8px;
-      gap: 3px;
+      border: 1px solid var(--border);
     }
-    .screen-tab {
+    .drawer-tab {
       flex: 1;
-      padding: 6px 4px;
+      padding: 5px;
       font-size: 11.5px;
       font-weight: 600;
       text-align: center;
       border-radius: 6px;
-      color: var(--text-muted);
+      color: var(--txt-sub);
       cursor: pointer;
       border: none;
       background: transparent;
       font-family: inherit;
     }
-    .screen-tab.active { background: #232534; color: #fff; }
+    .drawer-tab.active { background: var(--s3); color: #fff; }
 
-    .panel-view {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
+    .drawer-view { flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; }
+    .drawer-view.hidden { display: none; }
+
+    .code-viewport {
       flex: 1;
-      min-height: 0;
-      overflow-y: auto;
-    }
-
-    .board-detail-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border-color);
-      border-radius: 11px;
-      padding: 11px 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      font-size: 12px;
-    }
-    .board-detail-card h4 {
-      font-size: 13px;
-      color: #fff;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .mono-line {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 11px;
-      color: #94a3b8;
-      word-break: break-all;
-    }
-
-    .diff-controls {
-      display: flex;
-      gap: 6px;
-      align-items: center;
-      flex-wrap: wrap;
-    }
-    .screen-viewport {
-      background: #0c0d13;
-      border: 1px solid var(--border-color);
-      border-radius: 11px;
-      flex: 1;
-      min-height: 260px;
+      min-height: 240px;
+      background: var(--s0);
+      border: 1px solid var(--border);
+      border-radius: 10px;
       padding: 12px;
-      overflow-y: auto;
-      font-family: 'JetBrains Mono', monospace;
+      overflow: auto;
       font-size: 11.5px;
       color: #cbd5e1;
       white-space: pre-wrap;
-      line-height: 1.45;
+      line-height: 1.48;
     }
 
-    .settings-view {
+    /* Modals & Menus */
+    .dropdown-menu {
+      position: absolute;
+      top: 52px;
+      right: 12px;
+      width: 215px;
+      background: var(--s2);
+      border: 1px solid var(--border-hi);
+      border-radius: 10px;
+      padding: 5px;
       display: none;
       flex-direction: column;
-      gap: 12px;
-      flex: 1;
-      overflow-y: auto;
+      z-index: 300;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.7);
     }
-    .settings-avatar-wrap { display: flex; justify-content: center; padding: 6px 0; }
-    .settings-avatar {
-      width: 60px;
-      height: 60px;
-      border-radius: 16px;
+    .dropdown-item {
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--txt);
+      cursor: pointer;
       display: flex;
       align-items: center;
-      justify-content: center;
-      font-size: 26px;
-      overflow: hidden;
+      gap: 8px;
     }
+    .dropdown-item:hover { background: var(--s3); }
+    .dropdown-item.danger { color: var(--coral-hi); }
 
-    .form-group { display: flex; flex-direction: column; gap: 5px; }
-    .form-group label { font-size: 11.5px; color: var(--text-sub); font-weight: 600; }
-    .form-input {
-      background: #101118;
-      border: 1px solid var(--border-color);
-      border-radius: 8px;
-      padding: 8px 11px;
-      color: #fff;
-      font-family: inherit;
-      font-size: 12.5px;
-      outline: none;
-    }
-    .form-input:focus { border-color: var(--border-focus); }
-
-    .btn-save-settings {
-      background: #2563eb;
-      border: none;
-      color: #fff;
-      padding: 9px 14px;
-      border-radius: 8px;
-      font-size: 12.5px;
-      font-weight: 700;
-      cursor: pointer;
-      font-family: inherit;
-    }
-    .btn-delete-agent {
-      margin-top: auto;
-      background: rgba(239, 68, 68, 0.1);
-      border: 1px solid rgba(239, 68, 68, 0.3);
-      color: #f87171;
-      padding: 9px 14px;
-      border-radius: 8px;
-      font-size: 12.5px;
-      font-weight: 600;
-      cursor: pointer;
-      font-family: inherit;
-    }
-
-    /* ── MODALS ── */
     .modal-overlay {
       position: fixed;
       inset: 0;
@@ -913,1340 +984,1262 @@
       display: none;
       align-items: center;
       justify-content: center;
-      z-index: 300;
+      z-index: 400;
     }
     .modal-card {
-      background: #161721;
-      border: 1px solid var(--border-hover);
+      background: var(--s2);
+      border: 1px solid var(--border-hi);
       border-radius: 14px;
-      padding: 22px;
-      width: 470px;
+      padding: 20px;
+      width: 480px;
       max-width: 92vw;
       display: flex;
       flex-direction: column;
-      gap: 14px;
-      max-height: 86vh;
-      overflow-y: auto;
+      gap: 13px;
     }
-    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
-    .btn-modal {
-      padding: 7px 14px;
+    .form-group { display: flex; flex-direction: column; gap: 5px; }
+    .form-group label { font-size: 11.5px; color: var(--txt-sub); font-weight: 600; }
+    .form-input {
+      background: var(--s0);
+      border: 1px solid var(--border);
       border-radius: 8px;
-      font-size: 12.5px;
-      font-weight: 600;
-      cursor: pointer;
-      border: 1px solid var(--border-color);
-      background: #252736;
+      padding: 8px 10px;
       color: #fff;
       font-family: inherit;
+      font-size: 12.5px;
+      outline: none;
     }
-    .btn-modal-primary { background: #2563eb; border: none; }
-    .color-picker-row { display: flex; gap: 8px; }
-    .color-dot { width: 22px; height: 22px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; }
-    .color-dot.selected { border-color: #fff; }
+    .form-input:focus { border-color: var(--cobalt); }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+    .btn-primary {
+      background: var(--cobalt);
+      border: none;
+      color: #fff;
+      font-weight: 700;
+      font-size: 12px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .btn-secondary {
+      background: var(--s3);
+      border: 1px solid var(--border);
+      color: #fff;
+      font-weight: 600;
+      font-size: 12px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-family: inherit;
+    }
   </style>
 </head>
 <body>
 
-  <!-- LEFT SIDEBAR -->
+  <!-- LEFT ROSTER RAIL -->
   <aside class="sidebar" id="left-sidebar">
     <div class="sidebar-header">
       <div class="brand-wrap">
-        <span class="brand-title">⚡ TheDelegator</span>
-        <span class="brand-sub" id="project-subtitle">Four-Agent Command Hub</span>
+        <div class="brand-title">⚡ TheDelegator <span class="brand-ver">v2</span></div>
+        <div class="brand-sub" id="project-subtitle">Mission Control</div>
       </div>
-      <button class="btn-header-add" id="btn-add" title="Workspace Actions">+</button>
+      <button class="icon-btn" id="btn-menu" title="Workspace Actions">+</button>
     </div>
 
     <div class="dropdown-menu" id="dropdown-menu">
-      <div class="dropdown-item" onclick="openModal('connect-modal')"><span>⚡</span><span>Agent CLI Commands</span></div>
-      <div class="dropdown-item" id="menu-new-bot"><span>🤖</span><span>Add / Register Agent</span></div>
-      <div class="dropdown-item" onclick="refreshAll()"><span>🔄</span><span>Refresh Git & Cursors</span></div>
-      <div class="dropdown-item" id="menu-clear-chat"><span>🧹</span><span>Clear Chat Log</span></div>
-      <div style="border-top: 1px solid var(--border-color); margin: 4px 0;"></div>
-      <div class="dropdown-item danger" id="menu-reset-workspace"><span>🗑️</span><span>Reset Agents Manifest</span></div>
+      <div class="dropdown-item" onclick="openModal('mcp-modal')"><span>🔌</span><span>MCP stdio & CLI Setup</span></div>
+      <div class="dropdown-item" onclick="openModal('task-modal')"><span>📋</span><span>New Structured Task</span></div>
+      <div class="dropdown-item" onclick="openModal('add-agent-modal')"><span>🤖</span><span>Register Agent</span></div>
+      <div class="dropdown-item" onclick="refreshAll()"><span>🔄</span><span>Force Sync Now</span></div>
+      <div style="border-top:1px solid var(--border); margin:4px 0;"></div>
+      <div class="dropdown-item danger" onclick="clearChatLog()"><span>🧹</span><span>Clear Chat Log</span></div>
     </div>
 
-    <div class="context-menu" id="context-menu">
-      <div class="dropdown-item" id="ctx-diff"><span>🔍</span><span>Inspect Git Diff</span></div>
-      <div class="dropdown-item" id="ctx-mark-read"><span>✓</span><span>Mark Inbox Read</span></div>
-      <div class="dropdown-item" id="ctx-settings"><span>⚙️</span><span>Agent Settings</span></div>
-      <div class="dropdown-item" id="ctx-copy-id"><span>📋</span><span>Copy Agent ID</span></div>
-      <div style="border-top: 1px solid var(--border-color); margin: 4px 0;"></div>
-      <div class="dropdown-item danger" id="ctx-delete"><span>🗑️</span><span>Delete Agent</span></div>
+    <div class="search-wrap">
+      <input type="text" class="search-input" id="roster-search" placeholder="Filter roster..." />
     </div>
 
-    <div class="search-box-wrap">
-      <div class="search-box">
-        <span>🔍</span>
-        <input type="text" id="agent-search-input" placeholder="Filter agents..." />
-      </div>
-    </div>
-
-    <div class="agents-list" id="agents-list"></div>
+    <div class="roster-list" id="roster-list"></div>
 
     <div class="sidebar-footer">
-      <button class="footer-btn" onclick="openModal('connect-modal')">⚡ CLI / MCP</button>
-      <button class="footer-btn" onclick="refreshAll()">🔄 Sync Now</button>
+      <button class="btn-subtle" onclick="openModal('mcp-modal')">🔌 MCP</button>
+      <button class="btn-subtle" onclick="refreshAll()">🔄 Sync</button>
     </div>
   </aside>
 
-  <!-- CENTER PANEL -->
-  <main class="main-chat">
-    <header class="chat-header">
-      <div class="active-agent-info">
-        <div class="active-icon squircle-warroom" id="active-icon">🏛️</div>
-        <div>
-          <span class="active-name" id="active-name">War Room (All Agents)</span>
-          <span class="active-sub" id="active-sub">Live local-only coordination</span>
+  <!-- CENTER WORKSPACE -->
+  <main class="workspace">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn" id="btn-toggle-sidebar" title="Toggle Roster">☰</button>
+        <div class="view-tabs">
+          <button class="view-tab active" data-view="stream">💬 Stream</button>
+          <button class="view-tab" data-view="pipeline">🗂️ Pipeline</button>
+          <button class="view-tab" data-view="telemetry">⚡ Telemetry</button>
         </div>
       </div>
-      <div class="window-controls">
-        <button class="ctrl-btn active" id="btn-toggle-strip" title="Toggle 4-Agent Strip">📊 Board Strip</button>
-        <button class="ctrl-btn" id="btn-win-minimize" title="Toggle Left Sidebar">☰ Agents</button>
-        <button class="ctrl-btn active" id="btn-win-toggle-panel" title="Toggle Right Inspector">Inspector »</button>
+
+      <div class="telemetry-bar" id="top-telemetry-bar">
+        <div class="led-meter emerald"><span class="lbl">Active</span><span class="val mono" id="tm-active">0/0</span></div>
+        <div class="led-meter amber"><span class="lbl">Speed</span><span class="val mono" id="tm-tps">0.0 tok/s</span></div>
+        <div class="led-meter cobalt"><span class="lbl">Throughput</span><span class="val mono" id="tm-tpm">0 tok/m</span></div>
+        <div class="led-meter" id="tm-reviews-box"><span class="lbl">Reviews</span><span class="val mono" id="tm-reviews">0</span></div>
+        <div class="led-meter emerald"><span class="lbl">Merged</span><span class="val mono" id="tm-merged">0</span></div>
+      </div>
+
+      <div class="topbar-right">
+        <button class="ctrl-btn" id="btn-split-mode" title="Show Stream + Telemetry side-by-side">◫ Split</button>
+        <button class="ctrl-btn" id="btn-toggle-drawer" title="Open Git Diff & Settings Drawer">🔍 Diff</button>
       </div>
     </header>
 
-    <!-- 4-AGENT LIVE STATUS STRIP -->
-    <section class="command-strip" id="command-strip">
-      <div class="strip-cards" id="strip-cards"></div>
-      <div class="pending-reviews-bar" id="pending-reviews-bar"></div>
-    </section>
-
-    <!-- MESSAGE FILTER BAR -->
-    <div class="filter-bar">
-      <button class="filter-pill active" data-type="all">All</button>
-      <button class="filter-pill" data-type="pending_reviews">Pending Reviews</button>
-      <button class="filter-pill" data-type="task_assign">Assigned</button>
-      <button class="filter-pill" data-type="review_request">Reviews</button>
-      <button class="filter-pill" data-type="review_decision">Decisions</button>
-      <button class="filter-pill" data-type="spec">Specs</button>
-      <button class="filter-pill" data-type="question">Questions</button>
-      <input type="text" class="msg-filter-input" id="msg-search-input" placeholder="Search commits, tasks, text..." />
+    <div class="upgrade-banner" id="upgrade-banner">
+      <span>⚡ Hub code updated on disk — restart with <code class="code-inline mono">delegator chat --port=4141 --replace</code> to activate live hot-reload, Git merge-tree, and token telemetry logs.</span>
+      <button class="btn-xs" onclick="this.parentElement.classList.remove('visible')">Dismiss</button>
     </div>
 
-    <div class="chat-messages" id="chat-messages"></div>
+    <div class="stage" id="main-stage">
+      <!-- PANE 1: LIVE STREAM -->
+      <section class="stage-pane" id="pane-stream">
+        <div class="pending-bar" id="pending-bar"></div>
 
-    <!-- STRUCTURED BOSS COMPOSER -->
-    <div class="input-container">
-      <div class="actions-popup" id="actions-popup">
-        <div class="dropdown-item" onclick="applyQuickTemplate('assign')"><span>🚀</span><span>Assign Bounded Task</span></div>
-        <div class="dropdown-item" onclick="applyQuickTemplate('approve')"><span>✓</span><span>Approve & Merge Decision</span></div>
-        <div class="dropdown-item" onclick="applyQuickTemplate('rework')"><span>↺</span><span>Request Rework / Fixes</span></div>
-        <div class="dropdown-item" onclick="applyQuickTemplate('spec')"><span>📐</span><span>Broadcast Contract Spec</span></div>
-      </div>
+        <div class="filter-bar">
+          <button class="filter-pill active" data-type="all">All</button>
+          <button class="filter-pill" data-type="pending_reviews">Pending Reviews</button>
+          <button class="filter-pill" data-type="task_assign">Assigned</button>
+          <button class="filter-pill" data-type="review_request">Reviews</button>
+          <button class="filter-pill" data-type="review_decision">Decisions</button>
+          <button class="filter-pill" data-type="spec">Specs</button>
+          <button class="filter-pill" data-type="question">Questions</button>
+          <input type="text" class="stream-search" id="msg-search" placeholder="Search tasks, commits, text..." />
+        </div>
 
-      <div class="composer-toolbar">
-        <span class="composer-label">From:</span>
-        <select class="composer-select" id="composer-sender"></select>
-        <span class="composer-label">To:</span>
-        <select class="composer-select" id="composer-receiver">
-          <option value="all">all (War Room)</option>
-        </select>
-        <span class="composer-label">Type:</span>
-        <select class="composer-select" id="composer-type">
-          <option value="task_assign">task_assign</option>
-          <option value="review_decision">review_decision</option>
-          <option value="spec">spec</option>
-          <option value="question">question</option>
-          <option value="progress_report">progress_report</option>
-          <option value="human_input">human_input</option>
-        </select>
-        <input type="text" class="composer-meta" id="composer-branch" placeholder="branch (opt)" />
-        <input type="text" class="composer-meta" id="composer-commit" placeholder="commit sha (opt)" />
-      </div>
+        <div class="chat-messages" id="chat-messages"></div>
 
-      <div class="mention-chips" id="mention-chips"></div>
+        <div class="composer">
+          <div class="composer-row">
+            <select class="sel" id="composer-sender" title="Speak As"></select>
+            <span style="color:var(--txt-dim); font-size:11px;">→</span>
+            <select class="sel" id="composer-receiver" title="Target Agent"></select>
+            <select class="sel" id="composer-type" title="Message Type">
+              <option value="task_assign">task_assign</option>
+              <option value="review_decision">review_decision</option>
+              <option value="spec">spec</option>
+              <option value="progress_report">progress_report</option>
+              <option value="question">question</option>
+              <option value="human_input">human_input</option>
+            </select>
+            <input type="text" class="meta-in mono" id="composer-task" placeholder="task (C11)" />
+            <input type="text" class="meta-in mono" id="composer-commit" placeholder="sha (opt)" />
+            <button class="btn-xs" onclick="insertQuick('assign')">+ Assign</button>
+            <button class="btn-xs ok" onclick="insertQuick('approve')">✓ Approve</button>
+            <button class="btn-xs warn" onclick="insertQuick('rework')">↺ Rework</button>
+          </div>
+          <div class="composer-box">
+            <textarea id="chat-input" rows="1" placeholder="Send typed instruction, decision, or spec... (Enter sends, Shift+Enter newline)"></textarea>
+            <button class="btn-send" id="btn-send">Send</button>
+          </div>
+        </div>
+      </section>
 
-      <div class="input-pill">
-        <button class="btn-plus" id="btn-input-plus" title="Templates">+</button>
-        <textarea id="chat-input" rows="1" placeholder="Send instruction, task_assign, or review_decision... (Enter to send, Shift+Enter for newline)"></textarea>
-        <button class="btn-send" id="btn-send">Send</button>
-      </div>
+      <!-- PANE 2: KANBAN PIPELINE -->
+      <section class="stage-pane hidden" id="pane-pipeline">
+        <div class="kanban-wrap">
+          <div class="kanban-head">
+            <div>
+              <h2 style="font-size:15px; font-weight:800;">Task & Review Pipeline</h2>
+              <div style="font-size:11.5px; color:var(--txt-dim);">Reconciled live from structured ledger (.delegator/tasks.json) + team messages</div>
+            </div>
+            <button class="btn-primary" onclick="openModal('task-modal')">+ New Task</button>
+          </div>
+          <div class="kanban-grid" id="kanban-grid"></div>
+        </div>
+      </section>
+
+      <!-- PANE 3: PERFORMANCE & TELEMETRY DECK -->
+      <section class="stage-pane hidden" id="pane-telemetry">
+        <div class="telemetry-wrap">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+            <div>
+              <h2 style="font-size:15px; font-weight:800;">Agent Performance & Token Telemetry</h2>
+              <div style="font-size:11.5px; color:var(--txt-dim);">Live speed (tok/s, tok/min), 30-min throughput sparklines, cycle times, first-pass approval & Git velocity</div>
+            </div>
+            <button class="btn-xs" onclick="refreshAll()">🔄 Refresh Metrics</button>
+          </div>
+          <div class="perf-grid" id="perf-grid"></div>
+          <div class="swimlane-panel">
+            <div style="font-size:12px; font-weight:800; color:#fff;">Session Activity Swimlane (Recent 40 Events)</div>
+            <div id="swimlane-body" style="display:flex; flex-direction:column; gap:6px;"></div>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
 
-  <!-- RIGHT INSPECTOR PANEL -->
-  <aside class="screen-panel" id="right-panel">
-    <div class="screen-nav">
-      <button class="screen-tab active" id="tab-board" onclick="switchScreenTab('board')">Board</button>
-      <button class="screen-tab" id="tab-diff" onclick="switchScreenTab('diff')">Git Diff</button>
-      <button class="screen-tab" id="tab-taskplan" onclick="switchScreenTab('taskplan')">Protocol</button>
-      <button class="screen-tab" id="tab-settings" onclick="switchScreenTab('settings')">Settings</button>
-    </div>
-
-    <div class="panel-view" id="view-board"></div>
-
-    <div class="panel-view" id="view-diff" style="display:none;">
-      <div class="diff-controls">
-        <select class="composer-select" id="diff-agent-select" onchange="loadDiffView()">
-          <option value="">All Worktrees</option>
-        </select>
-        <input type="text" class="composer-meta" id="diff-commit-input" placeholder="Commit SHA..." />
-        <button class="btn-xs" onclick="loadDiffView()">Inspect</button>
-        <button class="btn-xs" onclick="document.getElementById('diff-commit-input').value=''; loadDiffView();">Reset</button>
+  <!-- RIGHT CONTEXTUAL INSPECTOR DRAWER (Collapsed by default) -->
+  <aside class="drawer hidden" id="right-drawer">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+      <div class="drawer-nav" style="flex:1;">
+        <button class="drawer-tab active" data-drawer="diff">Git Diff</button>
+        <button class="drawer-tab" data-drawer="protocol">Protocol</button>
+        <button class="drawer-tab" data-drawer="settings">Agent</button>
       </div>
-      <div class="screen-viewport" id="diff-viewport">Loading git status...</div>
+      <button class="icon-btn" onclick="toggleDrawer(false)" title="Close Drawer">✕</button>
     </div>
 
-    <div class="panel-view" id="view-taskplan" style="display:none;">
-      <div class="screen-viewport" id="taskplan-viewport">Loading team protocol...</div>
+    <div class="drawer-view" id="drawer-diff">
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <select class="sel" id="diff-agent-select" style="flex:1;" onchange="loadDiff()"></select>
+        <input type="text" class="meta-in mono" id="diff-commit-input" placeholder="Commit SHA" />
+        <button class="btn-xs" onclick="loadDiff()">Inspect</button>
+      </div>
+      <div class="code-viewport mono" id="diff-viewport">Select an agent or click any commit SHA pill to inspect its patch.</div>
     </div>
 
-    <div class="settings-view" id="view-settings">
-      <div class="settings-avatar-wrap">
-        <div class="settings-avatar squircle-blue" id="settings-avatar-icon">💻</div>
+    <div class="drawer-view hidden" id="drawer-protocol">
+      <div class="code-viewport mono" id="protocol-viewport">Loading team protocol...</div>
+    </div>
+
+    <div class="drawer-view hidden" id="drawer-settings">
+      <div class="form-group">
+        <label>Selected Agent</label>
+        <input type="text" class="form-input mono" id="set-id" readonly />
       </div>
       <div class="form-group">
-        <label>Title / Display Name</label>
-        <input type="text" class="form-input" id="settings-agent-name" />
+        <label>Title</label>
+        <input type="text" class="form-input" id="set-title" />
       </div>
       <div class="form-group">
         <label>Role</label>
-        <select class="form-input" id="settings-agent-role">
+        <select class="form-input" id="set-role">
           <option value="architect">Architect / Lead & Integrator</option>
           <option value="reviewer">Co-Lead / Second Leader & Reviewer</option>
           <option value="builder">Builder / Executor</option>
           <option value="triage">Security / Triage</option>
-          <option value="media">Media & Assets</option>
         </select>
       </div>
       <div class="form-group">
         <label>Branch</label>
-        <input type="text" class="form-input" id="settings-agent-branch" />
+        <input type="text" class="form-input mono" id="set-branch" />
       </div>
       <div class="form-group">
         <label>Worktree Path</label>
-        <input type="text" class="form-input" id="settings-agent-worktree" placeholder="StrudelAI-main" />
+        <input type="text" class="form-input mono" id="set-worktree" />
       </div>
       <div class="form-group">
-        <label>Owned Lanes (comma separated)</label>
-        <input type="text" class="form-input" id="settings-agent-lanes" />
+        <label>Owned Lanes (comma separated, disjoint globs)</label>
+        <input type="text" class="form-input mono" id="set-owns" />
       </div>
-      <button class="btn-save-settings" id="btn-save-settings" onclick="saveAgentSettings()">Save Agent Config</button>
-      <button class="btn-delete-agent" id="btn-delete-from-settings" onclick="deleteCurrentAgent()">🗑️ Remove Agent</button>
+      <div style="display:flex; gap:8px; margin-top:6px;">
+        <button class="btn-primary" style="flex:1;" onclick="saveSettings()">Save Agent</button>
+        <button class="btn-secondary" style="color:var(--coral-hi);" onclick="removeSelectedAgent()">Remove</button>
+      </div>
     </div>
   </aside>
 
-  <!-- MODAL: CLI / MCP COMMANDS -->
-  <div class="modal-overlay" id="connect-modal">
+  <!-- MODAL: MCP STDIO & CLI SETUP -->
+  <div class="modal-overlay" id="mcp-modal">
     <div class="modal-card">
       <div style="display:flex; justify-content:space-between; align-items:center;">
-        <h3>⚡ Team Mailbox & CLI Quick Reference</h3>
-        <span style="cursor:pointer; color:var(--text-sub);" onclick="closeModal('connect-modal')">✕</span>
+        <h3>🔌 Zero-Friction IDE MCP Setup</h3>
+        <span style="cursor:pointer; color:var(--txt-sub);" onclick="closeModal('mcp-modal')">✕</span>
       </div>
-      <p style="font-size:12.5px; color:var(--text-sub); line-height:1.5;">
-        Every message written by <code>say.mjs</code>, HTTP, or MCP lands in <code>.delegator/messages/</code> and streams live to this console on <code>127.0.0.1:4141</code>.
+      <p style="font-size:12px; color:var(--txt-sub); line-height:1.5;">
+        Paste this into Cursor (<code>~/.cursor/mcp.json</code>), Claude Code (<code>~/.claude/mcp.json</code>), or VS Code. Agents get native <code>delegator_inbox</code>, reactive <code>delegator_wait</code>, <code>delegator_send</code>, and <code>delegator_heartbeat</code> tools over stdio.
       </p>
-      <pre style="background:#0a0b10; border:1px solid var(--border-color); border-radius:8px; padding:10px; font-family:'JetBrains Mono', monospace; font-size:11.5px; color:#7dd3fc; white-space:pre-wrap;" id="prompt-text"># Check unread inbox for an agent
-node .delegator/bin/inbox.mjs --for=antigravity
-
-# Post a task assignment or review decision
-node .delegator/bin/say.mjs --from=antigravity --to=codex --type=task_assign --text="..."
-
-# Terminal live board snapshot
-node C:/Users/carlos/PROYECTOS/thedelegator/bin/delegator.mjs board</pre>
+      <pre class="code-viewport mono" style="min-height:130px; max-height:200px;" id="mcp-snippet">{
+  "mcpServers": {
+    "thedelegator": {
+      "command": "node",
+      "args": ["C:/Users/carlos/PROYECTOS/thedelegator/bin/delegator.mjs", "mcp"]
+    }
+  }
+}</pre>
       <div class="modal-actions">
-        <button class="btn-modal" onclick="navigator.clipboard.writeText(document.getElementById('prompt-text').textContent)">📋 Copy Commands</button>
-        <button class="btn-modal btn-modal-primary" onclick="closeModal('connect-modal')">Close</button>
+        <button class="btn-secondary" onclick="navigator.clipboard.writeText(document.getElementById('mcp-snippet').textContent)">📋 Copy MCP JSON</button>
+        <button class="btn-primary" onclick="closeModal('mcp-modal')">Done</button>
       </div>
     </div>
   </div>
 
-  <!-- MODAL: ADD AGENT -->
-  <div class="modal-overlay" id="add-modal">
+  <!-- MODAL: NEW TASK -->
+  <div class="modal-overlay" id="task-modal">
     <div class="modal-card">
-      <h3>Register Agent / Worktree</h3>
-      <div class="form-group">
-        <label>Agent ID (lowercase, e.g. antigravity, codex, claude, deepseek)</label>
-        <input type="text" class="form-input" id="modal-agent-name" placeholder="deepseek" />
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3>📋 Create / Update Task</h3>
+        <span style="cursor:pointer; color:var(--txt-sub);" onclick="closeModal('task-modal')">✕</span>
       </div>
-      <div class="form-group">
-        <label>Role</label>
-        <select class="form-input" id="modal-agent-role">
-          <option value="builder">Builder / Executor</option>
-          <option value="architect">Architect / Boss & Integrator</option>
+      <div class="form-group"><label>Task ID (e.g. C11, D8, CL6)</label><input class="form-input mono" id="nt-id" placeholder="C11" /></div>
+      <div class="form-group"><label>Title / Goal</label><input class="form-input" id="nt-title" placeholder="Implement feature + tests" /></div>
+      <div class="form-group"><label>Owner</label><select class="form-input" id="nt-owner"></select></div>
+      <div class="form-group"><label>Status</label>
+        <select class="form-input" id="nt-status">
+          <option value="assigned">assigned</option>
+          <option value="working">working</option>
+          <option value="needs_review">needs_review</option>
+          <option value="rework">rework</option>
+          <option value="merged">merged</option>
         </select>
       </div>
-      <div class="form-group">
-        <label>Color</label>
-        <div class="color-picker-row">
-          <div class="color-dot selected" style="background:#06b6d4;" data-color="cyan"></div>
-          <div class="color-dot" style="background:#22c55e;" data-color="green"></div>
-          <div class="color-dot" style="background:#ea580c;" data-color="orange"></div>
-          <div class="color-dot" style="background:#3b82f6;" data-color="blue"></div>
-          <div class="color-dot" style="background:#a855f7;" data-color="purple"></div>
-        </div>
-      </div>
-      <div class="form-group">
-        <label>Git Branch</label>
-        <input type="text" class="form-input" id="modal-agent-branch" placeholder="codex/feature" />
-      </div>
-      <div class="form-group">
-        <label>Owned Lanes (disjoint globs, comma separated)</label>
-        <input type="text" class="form-input" id="modal-agent-owns" placeholder="tools/studio-hosted/**" />
-      </div>
       <div class="modal-actions">
-        <button class="btn-modal" onclick="closeModal('add-modal')">Cancel</button>
-        <button class="btn-modal btn-modal-primary" onclick="submitAgentForm()">Save Agent</button>
+        <button class="btn-secondary" onclick="closeModal('task-modal')">Cancel</button>
+        <button class="btn-primary" onclick="submitNewTask()">Save Task</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: REGISTER AGENT -->
+  <div class="modal-overlay" id="add-agent-modal">
+    <div class="modal-card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3>🤖 Register Agent</h3>
+        <span style="cursor:pointer; color:var(--txt-sub);" onclick="closeModal('add-agent-modal')">✕</span>
+      </div>
+      <div class="form-group"><label>Agent ID (lowercase)</label><input class="form-input mono" id="na-name" placeholder="codex" /></div>
+      <div class="form-group"><label>Role</label>
+        <select class="form-input" id="na-role">
+          <option value="builder">Builder / Executor</option>
+          <option value="reviewer">Co-Lead / Second Leader</option>
+          <option value="architect">Architect / Lead</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Git Branch</label><input class="form-input mono" id="na-branch" placeholder="feat/lane" /></div>
+      <div class="form-group"><label>Owned Lanes (disjoint globs)</label><input class="form-input mono" id="na-owns" placeholder="src/feature/**" /></div>
+      <div class="modal-actions">
+        <button class="btn-secondary" onclick="closeModal('add-agent-modal')">Cancel</button>
+        <button class="btn-primary" onclick="submitNewAgent()">Register</button>
       </div>
     </div>
   </div>
 
   <script>
-    const leftSidebar = document.getElementById("left-sidebar");
-    const rightPanel = document.getElementById("right-panel");
-    const commandStrip = document.getElementById("command-strip");
-    const stripCards = document.getElementById("strip-cards");
-    const pendingReviewsBar = document.getElementById("pending-reviews-bar");
-    const agentsList = document.getElementById("agents-list");
-    const chatMessages = document.getElementById("chat-messages");
-    const chatInput = document.getElementById("chat-input");
-    const activeIcon = document.getElementById("active-icon");
-    const activeName = document.getElementById("active-name");
-    const activeSub = document.getElementById("active-sub");
-    const dropdownMenu = document.getElementById("dropdown-menu");
-    const contextMenu = document.getElementById("context-menu");
-    const actionsPopup = document.getElementById("actions-popup");
-    const mentionChips = document.getElementById("mention-chips");
-    const composerSender = document.getElementById("composer-sender");
-    const composerReceiver = document.getElementById("composer-receiver");
-    const composerType = document.getElementById("composer-type");
-    const composerBranch = document.getElementById("composer-branch");
-    const composerCommit = document.getElementById("composer-commit");
+    const els = {
+      sidebar: document.getElementById("left-sidebar"),
+      drawer: document.getElementById("right-drawer"),
+      stage: document.getElementById("main-stage"),
+      roster: document.getElementById("roster-list"),
+      messages: document.getElementById("chat-messages"),
+      pendingBar: document.getElementById("pending-bar"),
+      kanbanGrid: document.getElementById("kanban-grid"),
+      perfGrid: document.getElementById("perf-grid"),
+      swimlaneBody: document.getElementById("swimlane-body"),
+      chatInput: document.getElementById("chat-input"),
+      sender: document.getElementById("composer-sender"),
+      receiver: document.getElementById("composer-receiver"),
+      type: document.getElementById("composer-type"),
+      task: document.getElementById("composer-task"),
+      commit: document.getElementById("composer-commit"),
+      dropdown: document.getElementById("dropdown-menu"),
+      upgradeBanner: document.getElementById("upgrade-banner"),
+    };
 
-    let currentAgent = "warroom";
-    let currentScreenTab = "board";
-    let activeTypeFilter = "all";
-    let selectedColor = "cyan";
-    let contextAgentTarget = null;
-
-    let boardData = null;
-    let registeredAgentsMap = {};
-    let architectName = "antigravity";
+    let activeView = "stream";
+    let splitMode = false;
+    let currentChannel = "warroom";
+    let activeFilter = "all";
+    let board = null;
+    let agentsMap = {};
+    let architect = "claude";
     let allMessages = [];
     const renderedIds = new Set();
 
-    const ACCENTS = {
-      orange: "#fb923c", cyan: "#22d3ee", violet: "#a78bfa", purple: "#c084fc",
-      blue: "#60a5fa", green: "#4ade80", red: "#f87171", yellow: "#facc15",
-    };
-
-    function escapeHtml(str) {
-      return String(str ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+    function esc(s) {
+      return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
-    function agentVisual(name, agent = {}) {
-      const key = (name + " " + (agent.title || "")).toLowerCase();
-      if (key.includes("antigravity")) {
-        return {
-          cls: "squircle-antigravity",
-          accent: "#38bdf8",
-          html: (sz = 26) => `<img src="/antigravity.png" alt="Antigravity" style="width:${sz}px;height:${sz}px;object-fit:contain;" onerror="this.replaceWith(document.createTextNode('🛸'))" />`,
-        };
-      }
-      if (key.includes("claude")) {
-        return {
-          cls: "squircle-claude",
-          accent: "#fb923c",
-          html: (sz = 26) => `<img src="/claude.png" alt="Claude" style="width:${sz}px;height:${sz}px;object-fit:contain;" onerror="this.replaceWith(document.createTextNode('✦'))" />`,
-        };
-      }
-      if (key.includes("deepseek")) {
-        return {
-          cls: "squircle-deepseek",
-          accent: "#60a5fa",
-          html: () => `<span style="font-size:17px;">🐋</span>`,
-        };
-      }
-      if (key.includes("codex")) {
-        return {
-          cls: "squircle-green",
-          accent: "#4ade80",
-          html: () => `<span style="font-size:17px;">⚡</span>`,
-        };
-      }
-      if (key.includes("cursor")) {
-        return {
-          cls: "squircle-cursor",
-          accent: "#e4e4e7",
-          html: (sz = 26) => `<img src="/cursor.png" alt="Cursor" style="width:${sz}px;height:${sz}px;object-fit:contain;" onerror="this.replaceWith(document.createTextNode('⌘'))" />`,
-        };
-      }
-      if (key.includes("grok")) {
-        return {
-          cls: "squircle-grok",
-          accent: "#e4e4e7",
-          html: (sz = 26) => `<img src="/grok.png" alt="Grok" style="width:${sz}px;height:${sz}px;object-fit:contain;" onerror="this.replaceWith(document.createTextNode('𝕏'))" />`,
-        };
-      }
-      return {
-        cls: `squircle-${agent.color || "blue"}`,
-        accent: ACCENTS[agent.color] || "#60a5fa",
-        html: () => escapeHtml(agent.icon || "🤖"),
-      };
+    function fmtNum(n) {
+      const x = Number(n) || 0;
+      if (x >= 1_000_000) return `${(x / 1_000_000).toFixed(2)}M`;
+      if (x >= 1_000) return `${(x / 1_000).toFixed(1)}k`;
+      return String(Math.round(x));
     }
 
-    function sortedAgentEntries() {
-      const rank = (name, a) => (name === architectName || a.role === "architect" ? 0 : a.role === "reviewer" || a.isCoLead ? 1 : 2);
-      return Object.entries(registeredAgentsMap).sort(([aName, a], [bName, b]) => {
-        return rank(aName, a) - rank(bName, b) || aName.localeCompare(bName);
+    function fmtDuration(ms) {
+      if (ms == null || !Number.isFinite(ms)) return "—";
+      const sec = Math.round(ms / 1000);
+      if (sec < 60) return `${sec}s`;
+      const min = Math.floor(sec / 60);
+      const rem = sec % 60;
+      if (min < 60) return `${min}m ${rem}s`;
+      return `${Math.floor(min / 60)}h ${min % 60}m`;
+    }
+
+    function brandVisual(name, cfg = {}) {
+      const k = `${name} ${cfg.title || ""}`.toLowerCase();
+      if (k.includes("claude")) return { accent: "#fb923c", img: "/claude.png", fallback: "✦" };
+      if (k.includes("antigravity")) return { accent: "#38bdf8", img: "/antigravity.png", fallback: "🛸" };
+      if (k.includes("codex")) return { accent: "#34d399", img: "/codex.svg", fallback: "⚡" };
+      if (k.includes("deepseek")) return { accent: "#60a5fa", img: "/deepseek.svg", fallback: "🐋" };
+      if (k.includes("cursor")) return { accent: "#e2e8f0", img: "/cursor.png", fallback: "⌘" };
+      if (k.includes("grok")) return { accent: "#e2e8f0", img: "/grok.png", fallback: "𝕏" };
+      return { accent: "#60a5fa", img: null, fallback: cfg.icon || "🤖" };
+    }
+
+    function avatarHtml(name, cfg = {}, ledClass = "") {
+      const v = brandVisual(name, cfg);
+      const inner = v.img
+        ? `<img src="${v.img}" alt="${esc(name)}" onerror="this.replaceWith(document.createTextNode('${v.fallback}'))" />`
+        : `<span>${esc(v.fallback)}</span>`;
+      const led = ledClass !== null ? `<span class="led-dot ${ledClass}"></span>` : "";
+      return `<div class="squircle">${inner}${led}</div>`;
+    }
+
+    function sortedAgents() {
+      const rank = (n, a) => (n === architect || a.role === "architect" ? 0 : a.role === "reviewer" || a.isCoLead ? 1 : 2);
+      return Object.entries(agentsMap).sort(([an, a], [bn, b]) => rank(an, a) - rank(bn, b) || an.localeCompare(bn));
+    }
+
+    function sparklineSvg(buckets = [], color = "#34d399") {
+      const arr = Array.isArray(buckets) && buckets.length ? buckets : new Array(30).fill(0);
+      const max = Math.max(1, ...arr);
+      const w = 130, h = 32;
+      const pts = arr.map((v, i) => {
+        const x = (i / Math.max(1, arr.length - 1)) * w;
+        const y = h - 3 - (v / max) * (h - 7);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
       });
+      const poly = pts.join(" ");
+      const area = `0,${h} ${poly} ${w},${h}`;
+      return `<svg class="spark-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+        <polygon points="${area}" fill="${color}" fill-opacity="0.15"/>
+        <polyline points="${poly}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>`;
     }
 
-    // ── HEADER & POPUP CONTROLS ──
-    document.getElementById("btn-toggle-strip").addEventListener("click", (e) => {
-      commandStrip.classList.toggle("collapsed");
-      e.currentTarget.classList.toggle("active", !commandStrip.classList.contains("collapsed"));
-    });
-    document.getElementById("btn-win-minimize").addEventListener("click", () => {
-      leftSidebar.classList.toggle("collapsed");
-    });
-    document.getElementById("btn-win-toggle-panel").addEventListener("click", (e) => {
-      rightPanel.classList.toggle("hidden");
-      e.currentTarget.classList.toggle("active", !rightPanel.classList.contains("hidden"));
-    });
-    document.getElementById("btn-add").addEventListener("click", (e) => {
-      e.stopPropagation();
-      dropdownMenu.style.display = dropdownMenu.style.display === "flex" ? "none" : "flex";
-    });
-    document.getElementById("btn-input-plus").addEventListener("click", (e) => {
-      e.stopPropagation();
-      actionsPopup.style.display = actionsPopup.style.display === "flex" ? "none" : "flex";
-    });
-    document.addEventListener("click", () => {
-      dropdownMenu.style.display = "none";
-      contextMenu.style.display = "none";
-      actionsPopup.style.display = "none";
-    });
-    document.getElementById("menu-new-bot").addEventListener("click", () => openModal("add-modal"));
-    document.getElementById("menu-clear-chat").addEventListener("click", async () => {
-      if (!confirm("Clear all persisted messages in .delegator/messages?")) return;
-      await fetch("/api/clear", { method: "POST" });
-      allMessages = [];
-      renderedIds.clear();
-      renderMessages();
-      await loadBoard();
-    });
-    document.getElementById("menu-reset-workspace").addEventListener("click", async () => {
-      if (!confirm("Reset agents manifest?")) return;
-      await fetch("/api/agents/reset", { method: "POST" });
-      selectAgent("warroom");
-      await refreshAll();
+    // ── NAVIGATION & CONTROLS ──
+    document.querySelectorAll(".view-tab").forEach((btn) => {
+      btn.addEventListener("click", () => switchMainView(btn.dataset.view));
     });
 
-    // Filter bar events
-    document.querySelectorAll(".filter-pill").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".filter-pill").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        activeTypeFilter = btn.dataset.type;
+    function switchMainView(view) {
+      activeView = view;
+      document.querySelectorAll(".view-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+      document.getElementById("pane-stream").classList.toggle("hidden", view !== "stream");
+      document.getElementById("pane-pipeline").classList.toggle("hidden", view !== "pipeline");
+      document.getElementById("pane-telemetry").classList.toggle("hidden", view !== "telemetry");
+      if (splitMode && view === "telemetry") {
+        splitMode = false;
+        els.stage.classList.remove("split-mode");
+        document.getElementById("btn-split-mode").classList.remove("active");
+      }
+    }
+
+    document.getElementById("btn-split-mode").addEventListener("click", (e) => {
+      splitMode = !splitMode;
+      els.stage.classList.toggle("split-mode", splitMode);
+      e.currentTarget.classList.toggle("active", splitMode);
+      if (splitMode && activeView !== "stream") switchMainView("stream");
+    });
+
+    document.getElementById("btn-toggle-sidebar").addEventListener("click", () => els.sidebar.classList.toggle("collapsed"));
+    document.getElementById("btn-toggle-drawer").addEventListener("click", () => toggleDrawer());
+    document.getElementById("btn-menu").addEventListener("click", (e) => {
+      e.stopPropagation();
+      els.dropdown.style.display = els.dropdown.style.display === "flex" ? "none" : "flex";
+    });
+    document.addEventListener("click", () => { els.dropdown.style.display = "none"; });
+
+    function toggleDrawer(force) {
+      const show = force !== undefined ? force : els.drawer.classList.contains("hidden");
+      els.drawer.classList.toggle("hidden", !show);
+      document.getElementById("btn-toggle-drawer").classList.toggle("active", show);
+      if (show) loadDiff();
+    }
+
+    document.querySelectorAll(".drawer-tab").forEach((btn) => {
+      btn.addEventListener("click", () => switchDrawerTab(btn.dataset.drawer));
+    });
+
+    async function switchDrawerTab(tab) {
+      document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b.dataset.drawer === tab));
+      document.getElementById("drawer-diff").classList.toggle("hidden", tab !== "diff");
+      document.getElementById("drawer-protocol").classList.toggle("hidden", tab !== "protocol");
+      document.getElementById("drawer-settings").classList.toggle("hidden", tab !== "settings");
+      if (tab === "diff") await loadDiff();
+      if (tab === "protocol") {
+        const res = await fetch("/api/taskplan");
+        const data = await res.json();
+        document.getElementById("protocol-viewport").textContent = data.content || "No team protocol file found.";
+      }
+    }
+
+    document.querySelectorAll(".filter-pill").forEach((b) => {
+      b.addEventListener("click", () => {
+        document.querySelectorAll(".filter-pill").forEach((x) => x.classList.remove("active"));
+        b.classList.add("active");
+        activeFilter = b.dataset.type;
         renderMessages();
       });
     });
-    document.getElementById("msg-search-input").addEventListener("input", () => renderMessages());
-    document.getElementById("agent-search-input").addEventListener("input", () => renderSidebar());
+    document.getElementById("msg-search").addEventListener("input", () => renderMessages());
+    document.getElementById("roster-search").addEventListener("input", () => renderRoster());
 
-    // Context menu actions
-    document.getElementById("ctx-diff").addEventListener("click", () => {
-      if (contextAgentTarget) openAgentDiff(contextAgentTarget);
-    });
-    document.getElementById("ctx-mark-read").addEventListener("click", () => {
-      if (contextAgentTarget) markInboxRead(contextAgentTarget);
-    });
-    document.getElementById("ctx-settings").addEventListener("click", () => {
-      if (contextAgentTarget) {
-        selectAgent(contextAgentTarget);
-        rightPanel.classList.remove("hidden");
-        switchScreenTab("settings");
-      }
-    });
-    document.getElementById("ctx-copy-id").addEventListener("click", () => {
-      if (contextAgentTarget) navigator.clipboard.writeText(contextAgentTarget);
-    });
-    document.getElementById("ctx-delete").addEventListener("click", async () => {
-      if (contextAgentTarget) await deleteAgent(contextAgentTarget);
-    });
+    function openModal(id) { const m = document.getElementById(id); if (m) m.style.display = "flex"; }
+    function closeModal(id) { const m = document.getElementById(id); if (m) m.style.display = "none"; }
 
-    function openModal(id) { const el = document.getElementById(id); if (el) el.style.display = "flex"; }
-    function closeModal(id) { const el = document.getElementById(id); if (el) el.style.display = "none"; }
-
-    document.querySelectorAll(".color-dot").forEach((dot) => {
-      dot.addEventListener("click", () => {
-        document.querySelectorAll(".color-dot").forEach((d) => d.classList.remove("selected"));
-        dot.classList.add("selected");
-        selectedColor = dot.dataset.color;
-      });
-    });
-
-    // Client-side lifecycle fallback if an older server process is still bound to :4141
-    function deriveClientBoardFallback(agentsResp, msgs) {
-      const shared = agentsResp.shared || { owner: "antigravity", paths: [] };
-      const rawAgents = agentsResp.agents || {};
-      const arch = shared.owner || Object.entries(rawAgents).find(([, a]) => a.role === "architect")?.[0] || "antigravity";
-      const openRevs = [];
-      const lcMap = {};
-      for (const name of Object.keys(rawAgents)) {
-        lcMap[name] = { status: name === arch ? "lead" : "idle", statusLabel: name === arch ? "Boss / Integrator" : "Idle", openReviews: [] };
-      }
-      for (const m of msgs) {
-        const s = String(m.sender || "").toLowerCase();
-        const r = String(m.receiver || "").toLowerCase();
-        const tp = m.type || "progress_report";
-        const taskId = detectTaskInMessage(m);
-        const commit = detectCommitInMessage(m);
-        if (tp === "task_claim" && lcMap[s] && s !== arch) {
-          lcMap[s].status = "working";
-          lcMap[s].statusLabel = taskId ? `Working on ${taskId}` : "Working";
-        } else if (tp === "review_request") {
-          const item = { id: m.id, sender: s, receiver: r, taskId, commit, timestamp: m.timestamp };
-          openRevs.push(item);
-          if (lcMap[s]) {
-            lcMap[s].openReviews.push(item);
-            if (s !== arch) {
-              lcMap[s].status = "needs_review";
-              lcMap[s].statusLabel = `Review pending${taskId ? ": " + taskId : ""}`;
-            }
-          }
-        } else if (tp === "review_decision") {
-          const txt = String(m.content || "").toLowerCase();
-          for (let i = openRevs.length - 1; i >= 0; i--) {
-            const rev = openRevs[i];
-            if (s !== rev.sender && (r === rev.sender || txt.includes(rev.sender) || (rev.taskId && txt.includes(rev.taskId.toLowerCase())) || (rev.commit && txt.includes(rev.commit.toLowerCase())))) {
-              openRevs.splice(i, 1);
-              if (lcMap[rev.sender]) {
-                lcMap[rev.sender].openReviews = lcMap[rev.sender].openReviews.filter((x) => x.id !== rev.id);
-                if (!lcMap[rev.sender].openReviews.length && rev.sender !== arch) {
-                  const hasApproval = /\b(aprobad[oa]s?|fusionad[oa]s?|approved|merged)\b/i.test(txt);
-                  const hardRework = /\b(cambios solicitados|changes requested|rechazad[oa]?|falso verde)\b/i.test(txt);
-                  const softRework = /\b(rework|falta|reentrega|corrige|ajusta)\b/i.test(txt);
-                  const asked = hardRework || (!hasApproval && softRework);
-                  lcMap[rev.sender].status = asked ? "working" : "idle";
-                  lcMap[rev.sender].statusLabel = (asked ? "Rework requested" : "Approved") + (rev.taskId ? " (" + rev.taskId + ")" : "");
-                }
-              }
-            }
-          }
-        }
-      }
-      if (lcMap[arch]) {
-        lcMap[arch].status = openRevs.length ? "reviews_waiting" : "lead";
-        lcMap[arch].statusLabel = openRevs.length ? `Boss · ${openRevs.length} review(s) waiting` : "Boss · All clear";
-      }
+    // ── FALLBACK FOR LEGACY SERVER BEFORE RESTART ──
+    function legacyFallbackBoard(agData, msgs) {
+      const rawAgents = agData.agents || {};
+      const arch = agData.shared?.owner || Object.entries(rawAgents).find(([, a]) => a.role === "architect")?.[0] || "claude";
       const agents = {};
       for (const [name, cfg] of Object.entries(rawAgents)) {
         agents[name] = {
           name,
           ...cfg,
           isArchitect: name === arch || cfg.role === "architect",
-          git: { isGit: false, branch: cfg.branch || null, headSha: "—", aheadCount: 0, dirtyCount: 0, unmergedCommits: [] },
-          inbox: { unreadCount: 0, unreadItems: [] },
-          lifecycle: lcMap[name],
+          isCoLead: name !== arch && cfg.role === "reviewer",
+          git: { isGit: false, branch: cfg.branch || null, headSha: null, aheadCount: 0, dirtyCount: 0, velocity: { commits24h: 0, insertions: 0, deletions: 0 } },
+          inbox: { unreadCount: 0 },
+          lifecycle: { status: name === arch ? "lead" : "idle", statusLabel: name === arch ? "Lead · Ready" : cfg.title || "Ready", openReviews: [] },
+          quality: { totalTasks: 0, mergedCount: 0, reworkCount: 0, firstPassRate: null, avgCycleTimeMs: null },
+          telemetry: { hasTokenData: false, liveTokPerSec: 0, lastBurstTokPerSec: 0, tokPerMin5m: 0, sparkline30m: new Array(30).fill(0), totals: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, totalTokens: 0, turns: 0 }, sources: [], presence: { state: "idle", active: false } },
         };
       }
       return {
-        project: "Workspace (restart hub for live Git/cursors)",
+        version: 1,
+        legacyMode: true,
+        project: "StrudelAI (legacy hub)",
         architect: arch,
         integrationBranch: "codex/claude-integration",
         agents,
-        pendingReviews: openRevs,
-        totals: { totalMessages: msgs.length, pendingReviewCount: openRevs.length },
+        pendingReviews: [],
+        tasks: { assigned: [], working: [], needs_review: [], rework: [], merged: [] },
+        telemetry: { team: { activeAgents: 0, totalAgents: Object.keys(agents).length, liveTokPerSec: 0, tokPerMin5m: 0 } },
+        activityTimeline: [],
+        totals: { totalMessages: msgs.length, pendingReviewCount: 0, mergedTasksCount: 0 },
       };
     }
 
-    // ── LOAD BOARD & AGENTS ──
     async function loadBoard() {
       try {
         const res = await fetch("/api/board");
         if (res.ok) {
-          boardData = await res.json();
+          board = await res.json();
+          els.upgradeBanner.classList.toggle("visible", !board.version || board.version < 2);
         } else {
           const [agRes, histRes] = await Promise.all([fetch("/api/agents"), fetch("/api/history")]);
           const agData = agRes.ok ? await agRes.json() : { agents: {} };
-          const histData = histRes.ok ? await histRes.json() : [];
-          if (histData.length && !allMessages.length) allMessages = histData;
-          boardData = deriveClientBoardFallback(agData, allMessages.length ? allMessages : histData);
+          const hist = histRes.ok ? await histRes.json() : [];
+          if (!allMessages.length && hist.length) allMessages = hist;
+          board = legacyFallbackBoard(agData, allMessages);
+          els.upgradeBanner.classList.add("visible");
         }
-        architectName = boardData.architect || "antigravity";
-        registeredAgentsMap = boardData.agents || {};
 
-        document.getElementById("project-subtitle").textContent =
-          `${boardData.project} · base: ${boardData.integrationBranch}`;
+        architect = board.architect || "claude";
+        agentsMap = board.agents || {};
+        document.getElementById("project-subtitle").textContent = `${board.project} · ${board.integrationBranch}`;
 
-        syncComposerSelectors();
-        renderSidebar();
-        renderCommandStrip();
-        renderBoardPanel();
+        syncSelectors();
+        renderTopBar();
+        renderRoster();
+        renderPendingBar();
+        renderKanban();
+        renderTelemetryDeck();
       } catch (err) {
-        console.error("Failed loading board:", err);
+        console.error("loadBoard error:", err);
       }
     }
 
-    function syncComposerSelectors() {
-      const prevSender = composerSender.value;
-      const prevReceiver = composerReceiver.value;
-      const entries = sortedAgentEntries();
+    function syncSelectors() {
+      const entries = sortedAgents();
+      const prevS = els.sender.value;
+      const prevR = els.receiver.value;
 
-      composerSender.innerHTML = "";
-      const bossOpt = document.createElement("option");
-      bossOpt.value = architectName;
-      bossOpt.textContent = `${architectName} (Boss / Lead)`;
-      composerSender.appendChild(bossOpt);
-
-      const humanOpt = document.createElement("option");
-      humanOpt.value = "human";
-      humanOpt.textContent = "human (Supervisor)";
-      composerSender.appendChild(humanOpt);
-
-      for (const [name] of entries) {
-        if (name === architectName) continue;
-        const opt = document.createElement("option");
-        opt.value = name;
-        opt.textContent = name;
-        composerSender.appendChild(opt);
-      }
-      if (prevSender && [...composerSender.options].some((o) => o.value === prevSender)) {
-        composerSender.value = prevSender;
-      }
-
-      composerReceiver.innerHTML = `<option value="all">all (War Room)</option>`;
+      els.sender.innerHTML = "";
       for (const [name, a] of entries) {
-        const opt = document.createElement("option");
-        opt.value = name;
-        opt.textContent = `${name}${a.isArchitect ? " (Boss)" : ""}`;
-        composerReceiver.appendChild(opt);
+        const o = document.createElement("option");
+        o.value = name;
+        o.textContent = name + (a.isArchitect ? " (Lead)" : a.isCoLead ? " (2nd)" : "");
+        els.sender.appendChild(o);
       }
-      if (currentAgent !== "warroom") {
-        composerReceiver.value = currentAgent;
-      } else if (prevReceiver && [...composerReceiver.options].some((o) => o.value === prevReceiver)) {
-        composerReceiver.value = prevReceiver;
-      }
+      const h = document.createElement("option");
+      h.value = "human";
+      h.textContent = "human (Supervisor)";
+      els.sender.appendChild(h);
+      if (prevS && [...els.sender.options].some((o) => o.value === prevS)) els.sender.value = prevS;
 
-      // Sync Diff agent selector
-      const diffSelect = document.getElementById("diff-agent-select");
-      const prevDiff = diffSelect.value;
-      diffSelect.innerHTML = `<option value="">All Worktrees Overview</option>`;
-      for (const [name, a] of entries) {
-        const opt = document.createElement("option");
-        opt.value = name;
-        opt.textContent = `${name} (${a.git?.branch || a.branch || "worktree"})`;
-        diffSelect.appendChild(opt);
-      }
-      if (prevDiff && [...diffSelect.options].some((o) => o.value === prevDiff)) {
-        diffSelect.value = prevDiff;
-      }
-
-      // Quick chips
-      mentionChips.innerHTML = "";
-      const quickTemplates = [
-        { label: "🚀 Assign Task", fn: () => applyQuickTemplate("assign") },
-        { label: "✓ Approve Review", fn: () => applyQuickTemplate("approve") },
-        { label: "↺ Request Changes", fn: () => applyQuickTemplate("rework") },
-        { label: "📐 Spec", fn: () => applyQuickTemplate("spec") },
-      ];
-      for (const t of quickTemplates) {
-        const chip = document.createElement("span");
-        chip.className = "chip";
-        chip.textContent = t.label;
-        chip.onclick = t.fn;
-        mentionChips.appendChild(chip);
-      }
+      els.receiver.innerHTML = `<option value="all">all (War Room)</option>`;
       for (const [name] of entries) {
-        const chip = document.createElement("span");
-        chip.className = "chip";
-        chip.textContent = `→ ${name}`;
-        chip.onclick = () => { composerReceiver.value = name; chatInput.focus(); };
-        mentionChips.appendChild(chip);
+        const o = document.createElement("option");
+        o.value = name;
+        o.textContent = name;
+        els.receiver.appendChild(o);
       }
+      if (currentChannel !== "warroom") els.receiver.value = currentChannel;
+      else if (prevR && [...els.receiver.options].some((o) => o.value === prevR)) els.receiver.value = prevR;
+
+      // Sync Diff & New Task owner selects
+      const diffSel = document.getElementById("diff-agent-select");
+      const prevD = diffSel.value;
+      diffSel.innerHTML = `<option value="">All Worktrees Overview</option>`;
+      const ntOwner = document.getElementById("nt-owner");
+      ntOwner.innerHTML = "";
+      for (const [name, a] of entries) {
+        const o1 = document.createElement("option");
+        o1.value = name;
+        o1.textContent = `${name} (${a.git?.branch || a.branch || "worktree"})`;
+        diffSel.appendChild(o1);
+        const o2 = document.createElement("option");
+        o2.value = name;
+        o2.textContent = name;
+        ntOwner.appendChild(o2);
+      }
+      if (prevD && [...diffSel.options].some((o) => o.value === prevD)) diffSel.value = prevD;
     }
 
-    function renderSidebar() {
-      const q = document.getElementById("agent-search-input").value.trim().toLowerCase();
-      agentsList.innerHTML = "";
+    function renderTopBar() {
+      const team = board?.telemetry?.team || { activeAgents: 0, totalAgents: Object.keys(agentsMap).length, liveTokPerSec: 0, tokPerMin5m: 0 };
+      const pending = board?.totals?.pendingReviewCount || 0;
+      const merged = board?.totals?.mergedTasksCount || 0;
 
-      const pendingCount = boardData?.totals?.pendingReviewCount || 0;
-      const totalMsgs = boardData?.totals?.totalMessages ?? allMessages.length;
+      document.getElementById("tm-active").textContent = `${team.activeAgents}/${team.totalAgents}`;
+      document.getElementById("tm-tps").textContent = `${team.liveTokPerSec || 0} tok/s`;
+      document.getElementById("tm-tpm").textContent = `${fmtNum(team.tokPerMin5m || 0)} tok/m`;
+      document.getElementById("tm-reviews").textContent = String(pending);
+      document.getElementById("tm-merged").textContent = String(merged);
+      document.getElementById("tm-reviews-box").className = `led-meter ${pending > 0 ? "coral" : ""}`;
+    }
 
-      const warroomRow = document.createElement("div");
-      warroomRow.className = `agent-row ${currentAgent === "warroom" ? "active" : ""}`;
-      warroomRow.innerHTML = `
-        <div class="agent-squircle squircle-warroom">🏛️</div>
-        <div class="agent-info">
-          <div class="agent-header-line">
-            <span class="agent-name">War Room</span>
-            ${pendingCount > 0 ? `<span class="badge-review-dot">${pendingCount} review</span>` : `<span style="font-size:11px;color:var(--text-muted);">${totalMsgs} msgs</span>`}
+    function renderRoster() {
+      const q = document.getElementById("roster-search").value.trim().toLowerCase();
+      els.roster.innerHTML = "";
+
+      const pending = board?.totals?.pendingReviewCount || 0;
+      const totalMsgs = board?.totals?.totalMessages ?? allMessages.length;
+
+      const wr = document.createElement("div");
+      wr.className = `agent-row ${currentChannel === "warroom" ? "active" : ""}`;
+      wr.innerHTML = `
+        <div class="squircle squircle-warroom">🏛️</div>
+        <div class="agent-meta">
+          <div class="agent-top">
+            <span class="agent-title">War Room</span>
+            ${pending > 0 ? `<span class="badge-pill bp-review">${pending} rev</span>` : `<span class="mono" style="font-size:10px;color:var(--txt-dim);">${totalMsgs}</span>`}
           </div>
-          <div class="agent-preview">All 4 agents · unified timeline</div>
+          <div class="agent-subline">All agents · unified room</div>
         </div>
       `;
-      warroomRow.onclick = () => selectAgent("warroom");
-      agentsList.appendChild(warroomRow);
+      wr.onclick = () => selectChannel("warroom");
+      els.roster.appendChild(wr);
 
-      for (const [name, agent] of sortedAgentEntries()) {
-        if (q && !`${name} ${agent.title || ""} ${agent.branch || ""}`.toLowerCase().includes(q)) continue;
-        const vis = agentVisual(name, agent);
-        const unread = agent.inbox?.unreadCount || 0;
-        const openRevs = agent.lifecycle?.openReviews?.length || 0;
-        const git = agent.git || {};
-        const gitLine = git.isGit
-          ? `${git.branch} @ ${git.headSha}${git.aheadCount > 0 ? ` (+${git.aheadCount})` : ""}`
-          : agent.branch || "";
+      const lbl = document.createElement("div");
+      lbl.className = "roster-section-label";
+      lbl.textContent = "Agents";
+      els.roster.appendChild(lbl);
+
+      for (const [name, a] of sortedAgents()) {
+        if (q && !`${name} ${a.title || ""} ${a.branch || ""}`.toLowerCase().includes(q)) continue;
+        const pres = a.telemetry?.presence || { state: "idle", active: false };
+        const openRevs = a.lifecycle?.openReviews?.length || 0;
+        const unread = a.inbox?.unreadCount || 0;
+        const ledCls = openRevs > 0 ? "review" : pres.active ? "active" : a.lifecycle?.status === "blocked" ? "blocked" : "";
+        const roleHtml = a.isArchitect
+          ? `<span class="role-tag role-lead">LEAD</span>`
+          : a.isCoLead
+            ? `<span class="role-tag role-2nd">2ND</span>`
+            : `<span class="role-tag role-exec">EXEC</span>`;
+
+        const speedText = a.telemetry?.hasTokenData
+          ? `<span class="speed-live mono">${a.telemetry.liveTokPerSec || a.telemetry.lastBurstTokPerSec} tok/s</span>`
+          : `<span class="mono">${esc(a.git?.headSha || a.branch || "")}</span>`;
+
+        const syncText = a.git?.isGit
+          ? a.git.aheadCount > 0
+            ? `<span class="mono" style="color:var(--amber-hi);">+${a.git.aheadCount}</span>`
+            : `<span class="mono" style="color:var(--emerald-hi);">✓</span>`
+          : "";
 
         const row = document.createElement("div");
-        row.className = `agent-row ${currentAgent === name ? "active" : ""}`;
+        row.className = `agent-row ${currentChannel === name ? "active" : ""}`;
         row.innerHTML = `
-          <div class="agent-squircle ${vis.cls}">${vis.html(26)}</div>
-          <div class="agent-info">
-            <div class="agent-header-line">
-              <span class="agent-name">
-                ${escapeHtml(name)}
-                ${agent.isArchitect ? `<span class="badge-boss">BOSS</span>` : agent.isCoLead ? `<span class="badge-boss">2ND</span>` : ""}
-              </span>
-              ${openRevs > 0 ? `<span class="badge-review-dot">review</span>` : unread > 0 ? `<span class="badge-unread">${unread} new</span>` : ""}
+          ${avatarHtml(name, a, ledCls)}
+          <div class="agent-meta">
+            <div class="agent-top">
+              <span class="agent-title">${esc(name)} ${roleHtml}</span>
+              ${openRevs > 0 ? `<span class="badge-pill bp-review">review</span>` : unread > 0 ? `<span class="badge-pill bp-unread">${unread}</span>` : ""}
             </div>
-            <div class="agent-preview">${escapeHtml(agent.lifecycle?.statusLabel || agent.title || "Ready")}</div>
-            <div class="agent-git-sub">${escapeHtml(gitLine)}</div>
+            <div class="agent-subline">${esc(a.lifecycle?.statusLabel || a.title || "Ready")}</div>
+            <div class="agent-micro">${speedText}${syncText}</div>
           </div>
         `;
-        row.onclick = () => selectAgent(name);
-        row.addEventListener("contextmenu", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          contextAgentTarget = name;
-          contextMenu.style.top = `${e.clientY}px`;
-          contextMenu.style.left = `${e.clientX}px`;
-          contextMenu.style.display = "flex";
-        });
-        agentsList.appendChild(row);
+        row.onclick = () => selectChannel(name);
+        els.roster.appendChild(row);
       }
     }
 
-    function renderCommandStrip() {
-      stripCards.innerHTML = "";
-      if (!boardData) return;
-
-      for (const [name, agent] of sortedAgentEntries()) {
-        const lc = agent.lifecycle || {};
-        const git = agent.git || {};
-        const unread = agent.inbox?.unreadCount || 0;
-        const card = document.createElement("div");
-        card.className = `mini-agent-card ${lc.status === "needs_review" ? "needs-review" : ""} ${agent.isArchitect ? "is-boss" : ""}`;
-
-        const syncHtml = !git.isGit
-          ? `<span>no git</span>`
-          : git.aheadCount > 0
-            ? `<span class="ahead-tag">+${git.aheadCount} unmerged</span>`
-            : `<span class="synced-tag">✓ synced</span>`;
-
-        card.innerHTML = `
-          <div class="mini-card-top">
-            <span class="mini-card-name">
-              ${escapeHtml(name)}
-              ${agent.isArchitect ? `<span class="badge-boss">BOSS</span>` : agent.isCoLead ? `<span class="badge-boss">2ND</span>` : ""}
-            </span>
-            <span class="status-pill st-${escapeHtml(lc.status || "idle")}">${escapeHtml(lc.status === "lead" ? "BOSS" : lc.status === "colead" ? "2ND" : (lc.status || "idle").replace("_", " "))}</span>
-          </div>
-          <div class="mini-card-mid" title="${escapeHtml(lc.statusLabel || "")}">
-            ${escapeHtml(lc.statusLabel || agent.title || "Idle")}
-          </div>
-          <div class="mini-card-foot">
-            <span title="${escapeHtml(git.headSubject || "")}">${git.isGit ? `${escapeHtml(git.headSha)}` : "—"} · ${syncHtml}</span>
-            ${
-              unread > 0
-                ? `<button class="btn-mini-read" data-read-agent="${escapeHtml(name)}" title="Mark ${escapeHtml(name)}'s cursor read">${unread} unread ✓</button>`
-                : `<span>0 unread</span>`
-            }
-          </div>
-        `;
-        card.addEventListener("click", (e) => {
-          const readBtn = e.target.closest("[data-read-agent]");
-          if (readBtn) {
-            e.stopPropagation();
-            markInboxRead(readBtn.dataset.readAgent);
-            return;
-          }
-          selectAgent(name);
-        });
-        stripCards.appendChild(card);
-      }
-
-      const prs = boardData.pendingReviews || [];
-      if (prs.length > 0) {
-        pendingReviewsBar.classList.add("visible");
-        pendingReviewsBar.innerHTML = `<strong style="color:#fb923c;">⏳ Pending Reviews (${prs.length}):</strong>`;
-        for (const r of prs) {
-          const item = document.createElement("span");
-          item.className = "pr-item";
-          item.innerHTML = `
-            <strong>${escapeHtml(r.sender)}</strong>
-            ${r.taskId ? `<span class="pill-gray">${escapeHtml(r.taskId)}</span>` : ""}
-            ${r.commit ? `<span class="commit-pill" data-sha="${escapeHtml(r.commit)}" data-agent="${escapeHtml(r.sender)}">@${escapeHtml(r.commit)}</span>` : ""}
-            <button class="btn-xs" data-diff-agent="${escapeHtml(r.sender)}" data-diff-sha="${escapeHtml(r.commit || "")}">Diff</button>
-            <button class="btn-xs approve" data-approve-agent="${escapeHtml(r.sender)}" data-approve-task="${escapeHtml(r.taskId || "")}" data-approve-sha="${escapeHtml(r.commit || "")}">Approve</button>
-          `;
-          pendingReviewsBar.appendChild(item);
-        }
+    function selectChannel(name) {
+      currentChannel = name;
+      if (name !== "warroom") {
+        els.receiver.value = name;
+        const a = agentsMap[name] || {};
+        document.getElementById("set-id").value = name;
+        document.getElementById("set-title").value = a.title || name;
+        document.getElementById("set-role").value = a.role || "builder";
+        document.getElementById("set-branch").value = a.branch || "";
+        document.getElementById("set-worktree").value = a.worktree || "";
+        document.getElementById("set-owns").value = (a.owns || []).join(", ");
       } else {
-        pendingReviewsBar.classList.remove("visible");
-        pendingReviewsBar.innerHTML = "";
+        els.receiver.value = "all";
       }
-    }
-
-    pendingReviewsBar.addEventListener("click", (e) => {
-      const shaPill = e.target.closest("[data-sha]");
-      if (shaPill) {
-        openCommitDiff(shaPill.dataset.sha, shaPill.dataset.agent);
-        return;
-      }
-      const diffBtn = e.target.closest("[data-diff-agent]");
-      if (diffBtn) {
-        if (diffBtn.dataset.diffSha) openCommitDiff(diffBtn.dataset.diffSha, diffBtn.dataset.diffAgent);
-        else openAgentDiff(diffBtn.dataset.diffAgent);
-        return;
-      }
-      const appBtn = e.target.closest("[data-approve-agent]");
-      if (appBtn) {
-        prefillReviewDecision(appBtn.dataset.approveAgent, appBtn.dataset.approveTask, appBtn.dataset.approveSha, true);
-      }
-    });
-
-    function renderBoardPanel() {
-      const container = document.getElementById("view-board");
-      if (!boardData) {
-        container.innerHTML = `<div class="chat-empty">Loading board state...</div>`;
-        return;
-      }
-
-      const cards = [];
-      for (const [name, a] of sortedAgentEntries()) {
-        const git = a.git || {};
-        const lc = a.lifecycle || {};
-        const unread = a.inbox?.unreadCount || 0;
-        const unmergedList = (git.unmergedCommits || [])
-          .map(
-            (c) =>
-              `<div style="margin-top:3px;"><span class="commit-pill" onclick="openCommitDiff('${escapeHtml(c.sha)}','${escapeHtml(name)}')">${escapeHtml(c.sha)}</span> <span style="color:#cbd5e1;font-size:11px;">${escapeHtml(c.subject)}</span></div>`,
-          )
-          .join("");
-
-        cards.push(`
-          <div class="board-detail-card">
-            <h4>
-              <span>${escapeHtml(name.toUpperCase())} ${a.isArchitect ? '<span class="badge-boss">BOSS</span>' : ""}</span>
-              <span class="status-pill st-${escapeHtml(lc.status || "idle")}">${escapeHtml(lc.statusLabel || "Idle")}</span>
-            </h4>
-            <div style="color:var(--text-sub);">${escapeHtml(a.title || "")}</div>
-            ${
-              git.isGit
-                ? `<div class="mono-line">🌿 ${escapeHtml(git.branch)} @ <span class="commit-pill" onclick="openCommitDiff('${escapeHtml(git.headSha)}','${escapeHtml(name)}')">${escapeHtml(git.headSha)}</span> (${git.aheadCount > 0 ? `+${git.aheadCount} ahead` : "synced"}${git.dirtyCount > 0 ? `, ${git.dirtyCount} dirty` : ""})</div>
-                   <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(git.headSubject || "")}</div>
-                   ${unmergedList}`
-                : `<div class="mono-line" style="color:#f87171;">Worktree not found: ${escapeHtml(git.path || "")}</div>`
-            }
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;padding-top:6px;border-top:1px solid var(--border-color);">
-              <span style="font-size:11px;color:var(--text-muted);">Inbox: <strong style="color:${unread > 0 ? "#facc15" : "#9ca3af"};">${unread} unread</strong></span>
-              <div style="display:flex;gap:5px;">
-                ${unread > 0 ? `<button class="btn-xs" onclick="markInboxRead('${escapeHtml(name)}')">Mark Read</button>` : ""}
-                <button class="btn-xs" onclick="openAgentDiff('${escapeHtml(name)}')">Git Diff</button>
-                <button class="btn-xs" onclick="selectAgent('${escapeHtml(name)}'); composerType.value='task_assign'; chatInput.focus();">Assign</button>
-              </div>
-            </div>
-          </div>
-        `);
-      }
-      container.innerHTML = cards.join("");
-    }
-
-    async function markInboxRead(agentName) {
-      await fetch("/api/cursors/read", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ agent: agentName }),
-      });
-      await loadBoard();
-    }
-
-    function selectAgent(name) {
-      currentAgent = name;
-      if (name === "warroom") {
-        activeIcon.innerHTML = "🏛️";
-        activeIcon.className = "active-icon squircle-warroom";
-        activeName.textContent = "War Room (All Agents)";
-        activeSub.textContent = `${boardData?.totals?.totalMessages ?? allMessages.length} messages · local-only hub`;
-        composerReceiver.value = "all";
-      } else {
-        const agent = registeredAgentsMap[name] || {};
-        const vis = agentVisual(name, agent);
-        activeIcon.innerHTML = vis.html(22);
-        activeIcon.className = `active-icon ${vis.cls}`;
-        activeName.textContent = `${name} — ${agent.title || agent.role || "Agent"}`;
-        activeSub.textContent = agent.git?.isGit ? `${agent.git.branch} @ ${agent.git.headSha}` : agent.branch || "";
-        if ([...composerReceiver.options].some((o) => o.value === name)) {
-          composerReceiver.value = name;
-        }
-
-        // Populate settings form
-        document.getElementById("settings-avatar-icon").innerHTML = vis.html(40);
-        document.getElementById("settings-avatar-icon").className = `settings-avatar ${vis.cls}`;
-        document.getElementById("settings-agent-name").value = agent.title || name;
-        document.getElementById("settings-agent-role").value = agent.role || "builder";
-        document.getElementById("settings-agent-branch").value = agent.branch || "";
-        document.getElementById("settings-agent-worktree").value = agent.worktree || "";
-        document.getElementById("settings-agent-lanes").value = (agent.owns || []).join(", ");
-      }
-
-      document.getElementById("btn-delete-from-settings").style.display = name === "warroom" ? "none" : "block";
-      document.getElementById("btn-save-settings").style.display = name === "warroom" ? "none" : "block";
-
-      renderSidebar();
+      renderRoster();
       renderMessages();
-      if (currentScreenTab === "diff" && name !== "warroom") {
-        document.getElementById("diff-agent-select").value = name;
-        loadDiffView();
+    }
+
+    function renderPendingBar() {
+      const prs = board?.pendingReviews || [];
+      if (!prs.length) {
+        els.pendingBar.classList.remove("visible");
+        els.pendingBar.innerHTML = "";
+        return;
+      }
+      els.pendingBar.classList.add("visible");
+      els.pendingBar.innerHTML = `<strong style="color:var(--amber-hi);">⏳ Pending Reviews (${prs.length}):</strong>`;
+      for (const r of prs) {
+        const mergeBadge = r.mergeability?.checked
+          ? r.mergeability.mergeable
+            ? `<span class="merge-ok">✓ Clean Merge</span>`
+            : `<span class="merge-bad" title="${esc((r.mergeability.conflicts || []).join(", "))}">⚠ Conflict</span>`
+          : "";
+        const chip = document.createElement("span");
+        chip.className = "pr-chip";
+        chip.innerHTML = `
+          <strong>${esc(r.sender)}</strong>
+          ${r.taskId ? `<span class="code-inline mono">${esc(r.taskId)}</span>` : ""}
+          ${r.commit ? `<span class="sha-pill mono" onclick="inspectCommit('${esc(r.commit)}','${esc(r.sender)}')">@${esc(r.commit)}</span>` : ""}
+          ${mergeBadge}
+          <button class="btn-xs ok" onclick="prefillDecision('${esc(r.sender)}','${esc(r.taskId || "")}','${esc(r.commit || "")}',true)">Approve</button>
+          <button class="btn-xs warn" onclick="prefillDecision('${esc(r.sender)}','${esc(r.taskId || "")}','${esc(r.commit || "")}',false)">Rework</button>
+        `;
+        els.pendingBar.appendChild(chip);
       }
     }
 
-    // ── MESSAGE RENDERING & FILTERING ──
-    function belongsToChannel(msg) {
-      if (currentAgent === "warroom") return true;
-      const me = currentAgent.toLowerCase();
-      const from = String(msg.sender || "").toLowerCase();
-      const to = String(msg.receiver || "").toLowerCase();
-      return from === me || to === me || to === "all";
-    }
-
-    function matchesActiveFilters(msg) {
-      if (!belongsToChannel(msg)) return false;
-      if (activeTypeFilter === "pending_reviews") {
-        const openIds = new Set((boardData?.pendingReviews || []).map((r) => r.id));
-        if (!openIds.has(msg.id)) return false;
-      } else if (activeTypeFilter !== "all") {
-        if ((msg.type || "progress_report") !== activeTypeFilter) return false;
+    // ── VIEW 1: STREAM RENDERER ──
+    function matchesFilter(m) {
+      if (currentChannel !== "warroom") {
+        const me = currentChannel.toLowerCase();
+        const f = String(m.sender || "").toLowerCase();
+        const t = String(m.receiver || "").toLowerCase();
+        if (f !== me && t !== me && t !== "all") return false;
       }
-      const q = document.getElementById("msg-search-input").value.trim().toLowerCase();
+      if (activeFilter === "pending_reviews") {
+        const ids = new Set((board?.pendingReviews || []).map((r) => r.id));
+        if (!ids.has(m.id)) return false;
+      } else if (activeFilter !== "all") {
+        if ((m.type || "progress_report") !== activeFilter) return false;
+      }
+      const q = document.getElementById("msg-search").value.trim().toLowerCase();
       if (q) {
-        const hay = `${msg.sender} ${msg.receiver} ${msg.type} ${msg.metadata?.branch || ""} ${msg.metadata?.commit || ""} ${msg.content}`.toLowerCase();
+        const hay = `${m.sender} ${m.receiver} ${m.type} ${m.metadata?.branch || ""} ${m.metadata?.commit || ""} ${m.content}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     }
 
-    function renderMessages() {
-      chatMessages.innerHTML = "";
-      renderedIds.clear();
-      const shown = allMessages.filter(matchesActiveFilters);
-      if (!shown.length) {
-        const empty = document.createElement("div");
-        empty.className = "chat-empty";
-        empty.innerHTML = "<strong>No matching messages</strong><br>Adjust the channel or type filter above.";
-        chatMessages.appendChild(empty);
-        return;
-      }
-      for (const msg of shown) appendBubble(msg, false);
-      chatMessages.scrollTop = chatMessages.scrollHeight;
+    function detectSha(m) {
+      if (m.metadata?.commit) return m.metadata.commit.slice(0, 7);
+      const hit = /(?:commit|@|rework|C\d+|CL\d+|D\d+|A\d+)\s+`?([0-9a-f]{7,12})`?/i.exec(String(m.content || "").slice(0, 420));
+      return hit ? hit[1].slice(0, 7) : null;
     }
 
-    function detectCommitInMessage(msg) {
-      if (msg.metadata?.commit) return msg.metadata.commit.slice(0, 7);
-      const m = /(?:commit|@|rework|C\d+|CL\d+|D\d+|A\d+)\s+`?([0-9a-f]{7,12})`?/i.exec(String(msg.content || "").slice(0, 420));
-      return m ? m[1].slice(0, 7) : null;
+    function detectTask(m) {
+      if (m.metadata?.taskId) return m.metadata.taskId;
+      const hit = /\b([A-Z]{1,2}\d+[a-z]?)\b/.exec(String(m.content || "").slice(0, 220));
+      return hit ? hit[1] : "";
     }
 
-    function detectTaskInMessage(msg) {
-      const m = /\b([A-Z]{1,2}\d+[a-z]?)\b/.exec(String(msg.content || "").slice(0, 200));
-      return m ? m[1] : "";
-    }
-
-    function appendBubble(msg, scroll = true) {
-      if (msg.id && renderedIds.has(msg.id)) return;
-      if (msg.id) renderedIds.add(msg.id);
-
-      const empty = chatMessages.querySelector(".chat-empty");
-      if (empty) empty.remove();
-
-      const bubble = document.createElement("div");
-      const sender = String(msg.sender || "").toLowerCase();
-      const receiver = String(msg.receiver || "all").toLowerCase();
-      const type = msg.type || "progress_report";
-
-      if (sender === "human" || sender === "user") bubble.className = "chat-bubble user-msg";
-      else if (sender === "system") bubble.className = "chat-bubble system-msg";
-      else bubble.className = "chat-bubble agent-msg";
-
-      const agentCfg = registeredAgentsMap[sender];
-      const vis = agentVisual(sender, agentCfg || {});
-      bubble.style.setProperty("--accent", sender === "human" ? "#38bdf8" : vis.accent);
-
-      const time = msg.timestamp
-        ? new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-        : "";
-      const commitSha = detectCommitInMessage(msg);
-      const branchName = msg.metadata?.branch || "";
-      const commitLabel = [branchName, commitSha].filter(Boolean).join(" @ ");
-
-      const headerHtml = `
-        <div class="msg-from">
-          <span class="msg-name">${escapeHtml(sender.toUpperCase())}</span>
-          <span class="msg-arrow">→</span>
-          <span class="msg-target">${escapeHtml(receiver.toUpperCase())}</span>
-          <span class="msg-type-badge tp-${escapeHtml(type)}">${escapeHtml(type)}</span>
-          ${
-            commitSha
-              ? `<span class="commit-pill" data-bubble-sha="${escapeHtml(commitSha)}" data-bubble-agent="${escapeHtml(sender)}">${escapeHtml(commitLabel || commitSha)}</span>`
-              : branchName
-                ? `<span class="pill-gray">${escapeHtml(branchName)}</span>`
-                : ""
-          }
-          <span class="msg-time">${escapeHtml(time)}</span>
-        </div>
-      `;
-
-      let actionsHtml = "";
-      if (type === "review_request") {
-        const taskId = detectTaskInMessage(msg);
-        actionsHtml = `
-          <div class="bubble-actions">
-            ${commitSha ? `<button class="btn-xs" data-bubble-sha="${escapeHtml(commitSha)}" data-bubble-agent="${escapeHtml(sender)}">🔍 Inspect Commit ${escapeHtml(commitSha)}</button>` : `<button class="btn-xs" data-bubble-worktree="${escapeHtml(sender)}">🔍 Inspect Worktree</button>`}
-            <button class="btn-xs approve" data-reply-approve="${escapeHtml(sender)}" data-reply-task="${escapeHtml(taskId)}" data-reply-sha="${escapeHtml(commitSha || "")}">✓ Approve & Merge Decision</button>
-            <button class="btn-xs" data-reply-rework="${escapeHtml(sender)}" data-reply-task="${escapeHtml(taskId)}" data-reply-sha="${escapeHtml(commitSha || "")}">↺ Request Changes</button>
-          </div>
-        `;
-      }
-
-      bubble.innerHTML = headerHtml + formatContent(msg.content) + actionsHtml;
-      bubble.addEventListener("click", (e) => {
-        const shaEl = e.target.closest("[data-bubble-sha]");
-        if (shaEl) {
-          openCommitDiff(shaEl.dataset.bubbleSha, shaEl.dataset.bubbleAgent);
-          return;
-        }
-        const wtEl = e.target.closest("[data-bubble-worktree]");
-        if (wtEl) {
-          openAgentDiff(wtEl.dataset.bubbleWorktree);
-          return;
-        }
-        const appEl = e.target.closest("[data-reply-approve]");
-        if (appEl) {
-          prefillReviewDecision(appEl.dataset.replyApprove, appEl.dataset.replyTask, appEl.dataset.replySha, true);
-          return;
-        }
-        const rewEl = e.target.closest("[data-reply-rework]");
-        if (rewEl) {
-          prefillReviewDecision(rewEl.dataset.replyRework, rewEl.dataset.replyTask, rewEl.dataset.replySha, false);
-        }
-      });
-
-      chatMessages.appendChild(bubble);
-      if (scroll) chatMessages.scrollTop = chatMessages.scrollHeight;
-    }
-
-    function formatContent(text) {
-      if (!text) return "";
-      let out = escapeHtml(text);
-
-      // 1. Lift fenced code blocks
+    function formatMd(text) {
+      let out = esc(text || "");
       const blocks = [];
-      out = out.replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g, (_, _lang, body) => {
-        blocks.push(`<pre><code>${body.replace(/\r?\n$/, "")}</code></pre>`);
-        return `@@BLOCK${blocks.length - 1}@@`;
+      out = out.replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g, (_, _l, body) => {
+        blocks.push(`<pre class="mono"><code>${body.replace(/\r?\n$/, "")}</code></pre>`);
+        return `@@BLK${blocks.length - 1}@@`;
       });
-
-      // 2. Lift inline code
       const codes = [];
       out = out.replace(/`([^`\r\n]+)`/g, (_, c) => {
         codes.push(c);
-        return `@@CODE${codes.length - 1}@@`;
+        return `@@COD${codes.length - 1}@@`;
       });
-
-      // 3. Bold (safe around globs)
       out = out.replace(/(^|[^\/\w*])\*\*(?!\s)([^*\r\n]+?)(?<!\s)\*\*(?![\/\w*])/g, "$1<strong>$2</strong>");
 
-      // 4. Line-by-line structure (headings, markdown tables, lists)
       const lines = out.split(/\r?\n/);
       const html = [];
-      let inList = false;
-      let inTable = false;
-
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const trimmed = line.trim();
-
-        if (/^@@BLOCK\d+@@$/.test(trimmed)) {
-          if (inList) { html.push("</ul>"); inList = false; }
-          if (inTable) { html.push("</tbody></table>"); inTable = false; }
-          html.push(trimmed);
+      let inUl = false, inTbl = false;
+      for (const line of lines) {
+        const tr = line.trim();
+        if (/^@@BLK\d+@@$/.test(tr)) {
+          if (inUl) { html.push("</ul>"); inUl = false; }
+          if (inTbl) { html.push("</tbody></table>"); inTbl = false; }
+          html.push(tr);
           continue;
         }
-
-        // Markdown table rows
-        if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
-          if (inList) { html.push("</ul>"); inList = false; }
-          const cells = trimmed.slice(1, -1).split("|").map((c) => c.trim());
-          if (cells.every((c) => /^[-:]+$/.test(c))) continue; // separator row
-          if (!inTable) {
+        if (tr.startsWith("|") && tr.endsWith("|")) {
+          if (inUl) { html.push("</ul>"); inUl = false; }
+          const cells = tr.slice(1, -1).split("|").map((c) => c.trim());
+          if (cells.every((c) => /^[-:]+$/.test(c))) continue;
+          if (!inTbl) {
             html.push("<table><thead><tr>" + cells.map((c) => `<th>${c}</th>`).join("") + "</tr></thead><tbody>");
-            inTable = true;
+            inTbl = true;
           } else {
             html.push("<tr>" + cells.map((c) => `<td>${c}</td>`).join("") + "</tr>");
           }
           continue;
         }
-        if (inTable) { html.push("</tbody></table>"); inTable = false; }
-
-        // Headings
-        const h = /^(#{1,3})\s+(.*)$/.exec(trimmed);
+        if (inTbl) { html.push("</tbody></table>"); inTbl = false; }
+        const h = /^(#{1,3})\s+(.*)$/.exec(tr);
         if (h) {
-          if (inList) { html.push("</ul>"); inList = false; }
-          const tag = h[1].length === 1 ? "h1" : h[1].length === 2 ? "h2" : "h3";
-          html.push(`<${tag}>${h[2]}</${tag}>`);
+          if (inUl) { html.push("</ul>"); inUl = false; }
+          html.push(`<h3>${h[2]}</h3>`);
           continue;
         }
-
-        // Bullet list
-        const item = /^\s*[-•]\s+(.*)$/.exec(line);
-        if (item) {
-          if (!inList) { html.push("<ul>"); inList = true; }
-          html.push(`<li>${item[1]}</li>`);
+        const li = /^\s*[-•]\s+(.*)$/.exec(line);
+        if (li) {
+          if (!inUl) { html.push("<ul>"); inUl = true; }
+          html.push(`<li>${li[1]}</li>`);
           continue;
         }
-        if (inList) { html.push("</ul>"); inList = false; }
-
-        if (trimmed === "") html.push('<span class="msg-gap"></span>');
+        if (inUl) { html.push("</ul>"); inUl = false; }
+        if (tr === "") html.push("<div style='height:5px;'></div>");
         else html.push(line + "<br>");
       }
-      if (inList) html.push("</ul>");
-      if (inTable) html.push("</tbody></table>");
+      if (inUl) html.push("</ul>");
+      if (inTbl) html.push("</tbody></table>");
 
-      out = html.join("");
-      out = out.replace(/@@CODE(\d+)@@/g, (_, n) => `<span class="pill-gray">${codes[Number(n)]}</span>`);
-      out = out.replace(/@@BLOCK(\d+)@@/g, (_, n) => blocks[Number(n)]);
-      return out;
+      return html
+        .join("")
+        .replace(/@@COD(\d+)@@/g, (_, i) => `<span class="code-inline mono">${codes[Number(i)]}</span>`)
+        .replace(/@@BLK(\d+)@@/g, (_, i) => blocks[Number(i)]);
     }
 
-    // ── BOSS ACTIONS & COMPOSER ──
-    function prefillReviewDecision(agent, taskId, sha, approved) {
-      composerSender.value = architectName;
-      composerReceiver.value = agent;
-      composerType.value = "review_decision";
-      composerCommit.value = sha || "";
-      const ref = [taskId, sha].filter(Boolean).join(" ");
-      chatInput.value = approved
-        ? `${ref ? ref + " " : ""}aprobado y verificado. Fusionado en ${boardData?.integrationBranch || "integración"}.`
-        : `${ref ? ref + ": " : ""}cambios solicitados — `;
-      chatInput.focus();
+    function appendMessage(m, scroll = true) {
+      if (m.id && renderedIds.has(m.id)) return;
+      if (m.id) renderedIds.add(m.id);
+
+      const s = String(m.sender || "").toLowerCase();
+      const r = String(m.receiver || "all").toLowerCase();
+      const tp = m.type || "progress_report";
+      const v = brandVisual(s, agentsMap[s] || {});
+      const sha = detectSha(m);
+      const taskId = detectTask(m);
+      const time = m.timestamp ? new Date(m.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+
+      const isLong = String(m.content || "").length > 780 || String(m.content || "").split(/\r?\n/).length > 12;
+      const lineCount = String(m.content || "").split(/\r?\n/).length;
+
+      const card = document.createElement("article");
+      card.className = `msg-card ${s === "human" ? "user-msg" : s === "system" ? "system-msg" : ""}`;
+      card.style.setProperty("--accent", s === "human" ? "#60a5fa" : v.accent);
+
+      const shaLabel = [m.metadata?.branch, sha].filter(Boolean).join(" @ ");
+      const actions =
+        tp === "review_request"
+          ? `<div class="msg-actions">
+               ${sha ? `<button class="btn-xs" onclick="inspectCommit('${esc(sha)}','${esc(s)}')">🔍 Diff ${esc(sha)}</button>` : ""}
+               <button class="btn-xs ok" onclick="prefillDecision('${esc(s)}','${esc(taskId)}','${esc(sha || "")}',true)">✓ Approve</button>
+               <button class="btn-xs warn" onclick="prefillDecision('${esc(s)}','${esc(taskId)}','${esc(sha || "")}',false)">↺ Request Changes</button>
+             </div>`
+          : "";
+
+      card.innerHTML = `
+        <div class="msg-head">
+          <span class="msg-sender">${esc(s.toUpperCase())}</span>
+          <span style="color:var(--txt-dim);">→</span>
+          <span class="msg-target">${esc(r.toUpperCase())}</span>
+          <span class="type-badge mono tp-${esc(tp)}">${esc(tp)}</span>
+          ${taskId ? `<span class="code-inline mono">${esc(taskId)}</span>` : ""}
+          ${sha ? `<span class="sha-pill mono" onclick="inspectCommit('${esc(sha)}','${esc(s)}')">${esc(shaLabel || sha)}</span>` : ""}
+          <span class="msg-time mono">${esc(time)}</span>
+        </div>
+        <div class="msg-body ${isLong ? "clamped" : ""}">${formatMd(m.content)}</div>
+        ${isLong ? `<button class="btn-expand" onclick="toggleExpand(this)">Expand full report (${lineCount} lines)</button>` : ""}
+        ${actions}
+      `;
+      els.messages.appendChild(card);
+      if (scroll) els.messages.scrollTop = els.messages.scrollHeight;
     }
 
-    function applyQuickTemplate(kind) {
-      actionsPopup.style.display = "none";
-      composerSender.value = architectName;
-      if (kind === "assign") {
-        composerType.value = "task_assign";
-        const target = composerReceiver.value === "all" ? "codex" : composerReceiver.value;
-        composerReceiver.value = target;
-        chatInput.value = `Tarea para ${target}:\n- Alcance / archivos permitidos: \n- Criterio de aceptación y tests: \n- Entrega con task_claim al empezar y review_request al terminar (sin push).`;
-      } else if (kind === "approve") {
-        composerType.value = "review_decision";
-        chatInput.value = `Aprobado y fusionado tras re-ejecutar tests, lint y build en verde.`;
-      } else if (kind === "rework") {
-        composerType.value = "review_decision";
-        chatInput.value = `Cambios solicitados antes de fusionar:\n1. `;
-      } else if (kind === "spec") {
-        composerType.value = "spec";
-        composerReceiver.value = "all";
-        chatInput.value = `Contrato / regla actualizada para todo el equipo:\n- `;
+    function toggleExpand(btn) {
+      const body = btn.previousElementSibling;
+      const clamped = body.classList.toggle("clamped");
+      btn.textContent = clamped ? "Expand full report" : "Collapse report";
+    }
+
+    function renderMessages() {
+      els.messages.innerHTML = "";
+      renderedIds.clear();
+      const shown = allMessages.filter(matchesFilter);
+      if (!shown.length) {
+        els.messages.innerHTML = `<div style="color:var(--txt-dim); font-size:13px; padding:18px;">No messages match the current channel or filter.</div>`;
+        return;
       }
-      chatInput.focus();
+      for (const m of shown) appendMessage(m, false);
+      els.messages.scrollTop = els.messages.scrollHeight;
+    }
+
+    // ── VIEW 2: KANBAN PIPELINE ──
+    function renderKanban() {
+      const t = board?.tasks || { assigned: [], working: [], needs_review: [], rework: [], merged: [] };
+      const cols = [
+        { key: "assigned", title: "Assigned", items: t.assigned || [], color: "var(--cobalt-hi)" },
+        { key: "working", title: "Working / Rework", items: [...(t.working || []), ...(t.rework || [])], color: "var(--violet)" },
+        { key: "needs_review", title: "Needs Review", items: t.needs_review || [], color: "var(--amber-hi)" },
+        { key: "merged", title: "Merged", items: (t.merged || []).slice(0, 18), color: "var(--emerald-hi)" },
+      ];
+      els.kanbanGrid.innerHTML = cols
+        .map((c) => {
+          const cards = c.items.length
+            ? c.items
+                .map((item) => {
+                  const isRework = item.status === "rework";
+                  return `
+                    <div class="task-card">
+                      <div class="task-top">
+                        <span class="task-id mono">${esc(item.id)}</span>
+                        ${
+                          isRework
+                            ? `<span class="merge-bad">rework ×${item.reworkCount || 1}</span>`
+                            : item.firstPassApproved
+                              ? `<span class="merge-ok">1st pass ✓</span>`
+                              : `<span style="font-size:10.5px; color:var(--txt-sub);">${esc(item.owner || "unassigned")}</span>`
+                        }
+                      </div>
+                      <div class="task-title">${esc(item.title || item.id)}</div>
+                      <div class="task-foot mono">
+                        <span>${esc(item.owner || "—")}${item.cycleTimeMs ? ` · ${fmtDuration(item.cycleTimeMs)}` : ""}</span>
+                        ${item.commit ? `<span class="sha-pill" onclick="inspectCommit('${esc(item.commit)}','${esc(item.owner || "")}')">${esc(item.commit)}</span>` : ""}
+                      </div>
+                    </div>`;
+                })
+                .join("")
+            : `<div style="font-size:11.5px; color:var(--txt-dim); padding:8px 2px;">Empty</div>`;
+          return `
+            <div class="kanban-col">
+              <div class="kanban-col-title">
+                <span style="color:${c.color};">${c.title}</span>
+                <span class="mono">${c.items.length}</span>
+              </div>
+              ${cards}
+            </div>`;
+        })
+        .join("");
+    }
+
+    // ── VIEW 3: PERFORMANCE & TELEMETRY DECK ──
+    function renderTelemetryDeck() {
+      if (!board) return;
+      els.perfGrid.innerHTML = sortedAgents()
+        .map(([name, a]) => {
+          const tel = a.telemetry || {
+            hasTokenData: false,
+            liveTokPerSec: 0,
+            lastBurstTokPerSec: 0,
+            tokPerMin5m: 0,
+            sparkline30m: new Array(30).fill(0),
+            totals: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, totalTokens: 0, turns: 0 },
+            sources: [],
+            presence: { state: "idle", active: false },
+          };
+          const q = a.quality || { mergedCount: 0, reworkCount: 0, firstPassRate: null, avgCycleTimeMs: null };
+          const git = a.git || { isGit: false, velocity: { commits24h: 0, insertions: 0, deletions: 0 } };
+          const v = brandVisual(name, a);
+          const pres = tel.presence || { state: "idle", active: false };
+          const tpsDisplay = tel.hasTokenData ? (tel.liveTokPerSec || tel.lastBurstTokPerSec || 0).toFixed(1) : "—";
+          const tpmDisplay = tel.hasTokenData ? fmtNum(tel.tokPerMin5m || tel.tokPerMin1m || 0) : "—";
+          const fp = q.firstPassRate;
+          const srcLabel = tel.sources?.length ? tel.sources.join(" + ") : "git only";
+          const unread = a.inbox?.unreadCount || 0;
+
+          const roleBadge = a.isArchitect
+            ? `<span class="role-tag role-lead">LEAD</span>`
+            : a.isCoLead
+              ? `<span class="role-tag role-2nd">2ND</span>`
+              : `<span class="role-tag role-exec">EXEC</span>`;
+
+          return `
+            <div class="perf-card ${pres.active ? "is-active" : ""}">
+              <div class="perf-head">
+                <div class="perf-identity">
+                  ${avatarHtml(name, a, pres.active ? "active" : "")}
+                  <div style="min-width:0;">
+                    <div class="perf-name">${esc(name)} ${roleBadge}</div>
+                    <div class="perf-model mono">${esc(tel.model || a.title || a.role)}</div>
+                  </div>
+                </div>
+                <span class="thinking-pill ${pres.active ? "active" : ""}">
+                  <span class="thinking-orb"></span>${esc(pres.state)}
+                </span>
+              </div>
+
+              <div class="gauge-row">
+                <div class="gauge">
+                  <span class="gauge-lbl">Output Speed</span>
+                  <span class="gauge-val mono ${tel.hasTokenData ? "emerald" : ""}">${tpsDisplay}</span>
+                  <span class="gauge-sub mono">tok/sec</span>
+                </div>
+                <div class="gauge">
+                  <span class="gauge-lbl">Throughput</span>
+                  <span class="gauge-val mono ${tel.hasTokenData ? "amber" : ""}">${tpmDisplay}</span>
+                  <span class="gauge-sub mono">tok/min (5m)</span>
+                </div>
+                <div class="spark-box">
+                  ${sparklineSvg(tel.sparkline30m, v.accent)}
+                  <span class="gauge-sub mono">30m curve · ${fmtNum(tel.totals?.totalTokens || 0)} tot</span>
+                </div>
+              </div>
+
+              <div class="stats-grid">
+                <div class="stat-well">
+                  <div class="k">Tokens In / Out</div>
+                  <div class="v mono">${tel.hasTokenData ? `${fmtNum(tel.totals.inputTokens)} / ${fmtNum(tel.totals.outputTokens)}` : "—"}</div>
+                </div>
+                <div class="stat-well">
+                  <div class="k">Avg Cycle Time</div>
+                  <div class="v mono">${fmtDuration(q.avgCycleTimeMs)}</div>
+                </div>
+                <div class="stat-well">
+                  <div class="k">Git 24h / Diff</div>
+                  <div class="v mono">${git.isGit ? `${git.velocity?.commits24h || 0}c · +${git.velocity?.insertions || 0}/-${git.velocity?.deletions || 0}` : "—"}</div>
+                </div>
+              </div>
+
+              <div class="meter-row">
+                <div class="meter-labels">
+                  <span>First-Pass Approval (${q.mergedCount || 0} merged · ${q.reworkCount || 0} rework)</span>
+                  <strong class="mono" style="color:${fp == null ? "var(--txt-dim)" : fp >= 80 ? "var(--emerald-hi)" : "var(--amber-hi)"};">${fp == null ? "—" : `${fp}%`}</strong>
+                </div>
+                <div class="meter-track"><div class="meter-fill" style="width:${fp ?? 0}%;"></div></div>
+              </div>
+
+              <div class="perf-foot">
+                <span class="src-tag mono">src: ${esc(srcLabel)}</span>
+                <div style="display:flex; gap:5px; align-items:center;">
+                  ${git.isGit && git.headSha ? `<span class="sha-pill mono" onclick="inspectCommit('${esc(git.headSha)}','${esc(name)}')">${esc(git.headSha)}</span>` : ""}
+                  ${unread > 0 ? `<button class="btn-xs warn" onclick="markRead('${esc(name)}')">${unread} unread ✓</button>` : ""}
+                  <button class="btn-xs" onclick="openAgentDiff('${esc(name)}')">Diff</button>
+                </div>
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      // Swimlane
+      const events = board.activityTimeline || [];
+      els.swimlaneBody.innerHTML = sortedAgents()
+        .map(([name]) => {
+          const mine = events.filter((e) => e.agent === name).slice(-14);
+          const pips = mine.length
+            ? mine
+                .map(
+                  (e) =>
+                    `<span class="event-pip mono" title="${esc(e.preview)}" onclick="${e.commit ? `inspectCommit('${esc(e.commit)}','${esc(name)}')` : `selectChannel('${esc(name)}'); switchMainView('stream')`}">${esc(e.taskId || e.type.replace("_", " "))} ${new Date(e.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>`,
+                )
+                .join("")
+            : `<span style="font-size:11px; color:var(--txt-dim);">No events in window</span>`;
+          return `<div class="swimlane-row"><strong class="mono">${esc(name)}</strong><div class="swimlane-track">${pips}</div></div>`;
+        })
+        .join("");
+    }
+
+    // ── COMPOSER & ACTIONS ──
+    function insertQuick(kind) {
+      if (kind === "assign") {
+        els.type.value = "task_assign";
+        els.chatInput.value = "Tarea acotada:\n- Archivos permitidos:\n- Criterio de aceptación y tests:\n- Entrega con task_claim y review_request (sin push).";
+      } else if (kind === "approve") {
+        els.type.value = "review_decision";
+        els.chatInput.value = "Aprobado, verificado y fusionado en " + (board?.integrationBranch || "integración") + ".";
+      } else if (kind === "rework") {
+        els.type.value = "review_decision";
+        els.chatInput.value = "Cambios solicitados antes de fusionar:\n1. ";
+      }
+      els.chatInput.focus();
+    }
+
+    function prefillDecision(agent, taskId, sha, ok) {
+      els.sender.value = architect;
+      els.receiver.value = agent;
+      els.type.value = "review_decision";
+      els.task.value = taskId || "";
+      els.commit.value = sha || "";
+      const ref = [taskId, sha].filter(Boolean).join(" ");
+      els.chatInput.value = ok
+        ? `${ref ? ref + " " : ""}aprobado, verificado y fusionado en ${board?.integrationBranch || "integración"}.`
+        : `${ref ? ref + ": " : ""}cambios solicitados — `;
+      switchMainView("stream");
+      els.chatInput.focus();
     }
 
     async function sendMessage() {
-      const content = chatInput.value.trim();
+      const content = els.chatInput.value.trim();
       if (!content) return;
-
-      const payload = {
-        sender: composerSender.value || architectName,
-        receiver: composerReceiver.value || "all",
-        type: composerType.value || "task_assign",
-        content,
-        branch: composerBranch.value.trim() || undefined,
-        commit: composerCommit.value.trim() || undefined,
-      };
-
       const res = await fetch("/api/message", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          sender: els.sender.value,
+          receiver: els.receiver.value,
+          type: els.type.value,
+          taskId: els.task.value.trim() || undefined,
+          commit: els.commit.value.trim() || undefined,
+          content,
+        }),
       });
-
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        alert(err.error || `Error sending message (HTTP ${res.status})`);
+        alert(err.error || `Error sending (HTTP ${res.status})`);
         return;
       }
-
       const data = await res.json();
-      chatInput.value = "";
-      composerCommit.value = "";
-      chatInput.style.height = "auto";
-
+      els.chatInput.value = "";
+      els.commit.value = "";
+      els.chatInput.style.height = "auto";
       if (data.message && !allMessages.some((m) => m.id === data.message.id)) {
         allMessages.push(data.message);
-        if (matchesActiveFilters(data.message)) appendBubble(data.message, true);
+        if (matchesFilter(data.message)) appendMessage(data.message, true);
       }
       await loadBoard();
     }
 
     document.getElementById("btn-send").addEventListener("click", sendMessage);
-    chatInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        sendMessage();
-      }
+    els.chatInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
     });
-    chatInput.addEventListener("input", () => {
-      chatInput.style.height = "auto";
-      chatInput.style.height = `${Math.min(chatInput.scrollHeight, 140)}px`;
+    els.chatInput.addEventListener("input", () => {
+      els.chatInput.style.height = "auto";
+      els.chatInput.style.height = `${Math.min(els.chatInput.scrollHeight, 130)}px`;
     });
 
-    // ── RIGHT INSPECTOR TABS ──
-    async function switchScreenTab(tab) {
-      currentScreenTab = tab;
-      document.querySelectorAll(".screen-tab").forEach((t) => t.classList.remove("active"));
-      document.getElementById(`tab-${tab}`)?.classList.add("active");
-
-      document.getElementById("view-board").style.display = tab === "board" ? "flex" : "none";
-      document.getElementById("view-diff").style.display = tab === "diff" ? "flex" : "none";
-      document.getElementById("view-taskplan").style.display = tab === "taskplan" ? "flex" : "none";
-      document.getElementById("view-settings").style.display = tab === "settings" ? "flex" : "none";
-
-      if (tab === "diff") await loadDiffView();
-      if (tab === "taskplan") {
-        const res = await fetch("/api/taskplan");
-        const data = await res.json();
-        document.getElementById("taskplan-viewport").textContent = data.content || "No protocol/taskplan file found.";
-      }
+    async function markRead(agent) {
+      await fetch("/api/cursors/read", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ agent }),
+      });
+      await loadBoard();
     }
 
-    async function loadDiffView() {
+    async function loadDiff() {
       const agent = document.getElementById("diff-agent-select").value;
       const commit = document.getElementById("diff-commit-input").value.trim();
       const qs = new URLSearchParams();
       if (agent) qs.set("agent", agent);
       if (commit) qs.set("commit", commit);
-
-      const viewport = document.getElementById("diff-viewport");
-      viewport.textContent = "Inspecting git repository...";
+      const vp = document.getElementById("diff-viewport");
+      vp.textContent = "Inspecting Git worktree...";
       const res = await fetch(`/api/diff?${qs.toString()}`);
-      const data = await res.json();
-      viewport.textContent = `[Status]\n${data.status || ""}\n\n[Stat]\n${data.stat || ""}\n\n[Patch]\n${data.diff || ""}`;
+      const d = await res.json();
+      vp.textContent = `[Status]\n${d.status || ""}\n\n[Stat]\n${d.stat || ""}\n\n[Patch]\n${d.diff || ""}`;
     }
 
-    function openCommitDiff(sha, agent = "") {
-      rightPanel.classList.remove("hidden");
-      document.getElementById("btn-win-toggle-panel").classList.add("active");
-      if (agent && [...document.getElementById("diff-agent-select").options].some((o) => o.value === agent)) {
-        document.getElementById("diff-agent-select").value = agent;
-      }
+    function inspectCommit(sha, agent = "") {
+      toggleDrawer(true);
+      if (agent) document.getElementById("diff-agent-select").value = agent;
       document.getElementById("diff-commit-input").value = sha;
-      switchScreenTab("diff");
+      switchDrawerTab("diff");
     }
 
     function openAgentDiff(agent) {
-      rightPanel.classList.remove("hidden");
-      document.getElementById("btn-win-toggle-panel").classList.add("active");
+      toggleDrawer(true);
       document.getElementById("diff-agent-select").value = agent;
       document.getElementById("diff-commit-input").value = "";
-      switchScreenTab("diff");
+      switchDrawerTab("diff");
     }
 
-    // ── AGENT CRUD ──
-    async function submitAgentForm() {
-      const name = document.getElementById("modal-agent-name").value.trim();
-      const role = document.getElementById("modal-agent-role").value;
-      const branch = document.getElementById("modal-agent-branch").value.trim();
-      const owns = document.getElementById("modal-agent-owns").value.trim();
+    async function submitNewTask() {
+      const id = document.getElementById("nt-id").value.trim();
+      const title = document.getElementById("nt-title").value.trim();
+      const owner = document.getElementById("nt-owner").value;
+      const status = document.getElementById("nt-status").value;
+      if (!id) return;
+      const res = await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id, title: title || id, owner, status }),
+      });
+      if (!res.ok) { alert((await res.json().catch(() => ({}))).error || "Failed"); return; }
+      closeModal("task-modal");
+      document.getElementById("nt-id").value = "";
+      document.getElementById("nt-title").value = "";
+      await loadBoard();
+    }
+
+    async function submitNewAgent() {
+      const name = document.getElementById("na-name").value.trim();
+      const role = document.getElementById("na-role").value;
+      const branch = document.getElementById("na-branch").value.trim();
+      const owns = document.getElementById("na-owns").value.trim();
       if (!name) return;
-
       const res = await fetch("/api/agents", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name, role, color: selectedColor, branch, owns }),
+        body: JSON.stringify({ name, role, branch, owns }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        alert(data.error || "Could not register agent");
-        return;
-      }
-      closeModal("add-modal");
+      if (!res.ok) { alert((await res.json().catch(() => ({}))).error || "Failed"); return; }
+      closeModal("add-agent-modal");
       await refreshAll();
     }
 
-    async function saveAgentSettings() {
-      if (currentAgent === "warroom") return;
-      const title = document.getElementById("settings-agent-name").value.trim();
-      const role = document.getElementById("settings-agent-role").value;
-      const branch = document.getElementById("settings-agent-branch").value.trim();
-      const worktree = document.getElementById("settings-agent-worktree").value.trim();
-      const owns = document.getElementById("settings-agent-lanes").value.trim();
-
+    async function saveSettings() {
+      const name = document.getElementById("set-id").value;
+      if (!name) return;
       const res = await fetch("/api/agents", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: currentAgent, title, role, branch, worktree: worktree || undefined, owns }),
+        body: JSON.stringify({
+          name,
+          title: document.getElementById("set-title").value.trim(),
+          role: document.getElementById("set-role").value,
+          branch: document.getElementById("set-branch").value.trim(),
+          worktree: document.getElementById("set-worktree").value.trim() || undefined,
+          owns: document.getElementById("set-owns").value.trim(),
+        }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        alert(data.error || "Could not save settings");
-        return;
-      }
+      if (!res.ok) { alert((await res.json().catch(() => ({}))).error || "Failed"); return; }
       await refreshAll();
     }
 
-    async function deleteAgent(name) {
-      if (!confirm(`Remove "${name}" from agents.manifest.json?`)) return;
+    async function removeSelectedAgent() {
+      const name = document.getElementById("set-id").value;
+      if (!name || !confirm(`Remove "${name}"?`)) return;
       await fetch(`/api/agents?name=${encodeURIComponent(name)}`, { method: "DELETE" });
-      if (currentAgent === name) selectAgent("warroom");
+      selectChannel("warroom");
       await refreshAll();
     }
 
-    async function deleteCurrentAgent() {
-      if (currentAgent !== "warroom") await deleteAgent(currentAgent);
+    async function clearChatLog() {
+      if (!confirm("Clear all persisted messages in .delegator/messages?")) return;
+      await fetch("/api/clear", { method: "POST" });
+      allMessages = [];
+      renderedIds.clear();
+      renderMessages();
+      await loadBoard();
     }
 
-    async function fetchChatHistory() {
-      try {
-        const res = await fetch("/api/history?limit=1000");
+    async function fetchHistory() {
+      const res = await fetch("/api/history?limit=1000");
+      if (res.ok) {
         allMessages = await res.json();
         renderMessages();
-      } catch (err) {
-        console.error("Failed fetching history:", err);
       }
     }
 
     async function refreshAll() {
-      await Promise.all([loadBoard(), fetchChatHistory()]);
+      await Promise.all([loadBoard(), fetchHistory()]);
     }
 
     // ── LIVE SSE STREAM ──
-    const evtSource = new EventSource("/api/events");
-    evtSource.onmessage = (event) => {
+    const evt = new EventSource("/api/events");
+    evt.onmessage = (e) => {
       try {
-        const data = JSON.parse(event.data);
-        if (data.type === "message" && data.payload) {
-          if (!allMessages.some((m) => m.id === data.payload.id)) {
-            allMessages.push(data.payload);
-          }
-          if (matchesActiveFilters(data.payload)) {
-            appendBubble(data.payload, true);
-          }
+        const d = JSON.parse(e.data);
+        if (d.type === "message" && d.payload) {
+          if (!allMessages.some((m) => m.id === d.payload.id)) allMessages.push(d.payload);
+          if (matchesFilter(d.payload)) appendMessage(d.payload, true);
           loadBoard();
-        } else if (data.type === "agent_added" || data.type === "cursors_updated") {
+        } else if (["agent_added", "manifest_updated", "cursors_updated", "telemetry_updated", "heartbeat", "tasks_updated"].includes(d.type)) {
           loadBoard();
-        } else if (data.type === "cleared") {
+        } else if (d.type === "cleared") {
           allMessages = [];
           renderedIds.clear();
           renderMessages();
@@ -2255,11 +2248,7 @@ node C:/Users/carlos/PROYECTOS/thedelegator/bin/delegator.mjs board</pre>
       } catch {}
     };
 
-    // Periodic lightweight board refresh (git worktree commits & CLI inbox cursors)
-    setInterval(() => {
-      if (!document.hidden) loadBoard();
-    }, 6000);
-
+    setInterval(() => { if (!document.hidden) loadBoard(); }, 5000);
     refreshAll();
   </script>
 </body>

@@ -233,7 +233,11 @@ Now an agent writing outside its lane fails the pull request. The ownership map 
 
 | Command | What it does | Exit code |
 | --- | --- | --- |
-| `chat` | Starts the multi-agent live chat server and spectator web console at `http://127.0.0.1:4141`, this machine only. `--allow-turns` lets it run agent turns | `0` |
+| `chat` | Starts the Mission-Control hub & web console at `http://127.0.0.1:4141` with live manifest hot-reload, Kanban pipeline & telemetry (`--replace` replaces an existing hub; `--allow-turns` enables turns) | `0` |
+| `mcp` | Native JSON-RPC 2.0 MCP `stdio` server (9 tools including reactive `delegator_wait`, `delegator_heartbeat`, `delegator_board`); pass `--http` for the legacy local HTTP server | `0` |
+| `board` | Live multi-agent snapshot (Git branches, `merge-tree` conflict check, inbox cursors, Kanban tasks, telemetry); supports `--json` | `0` |
+| `say` / `inbox` / `wait` | Built-in CLI mailbox commands (secret-scanned send, cursor-tracked inbox, reactive `fs.watch` wait) without per-repo wrapper scripts | `0` |
+| `telemetry` | Shows live per-agent `tok/s`, `tok/min`, and active status, or records a turn via `telemetry report --agent=...` | `0` |
 | `loop` | Runs autonomous turn loop between Architect (Claude) and Builders until milestone completion | `0` / `1` |
 | `join` | One-second terminal command to register an agent and its lanes into the active workspace | `0` |
 | `doctor` | Checks agent CLI binaries, worktree status, and GitHub CLI auth | `1` if anything is broken |
@@ -308,7 +312,7 @@ Every rule here has a scar. None of it is theory.
 npm test
 ```
 
-56 automated unit and regression tests verifying lane isolation, overlap prevention, claim resolution, status extraction, manifest validation, and that the hub and MCP server refuse other origins, foreign hosts and unrequested agent turns.
+68 automated unit and regression tests verifying lane isolation, overlap prevention, claim resolution, status extraction, manifest validation, hot-reload over SSE, structured task quality metrics, `git merge-tree` conflict detection, native MCP `stdio` tools, real-time token telemetry and read-only log collectors, and that the hub and MCP server refuse other origins, foreign hosts and unrequested agent turns.
 
 ---
 

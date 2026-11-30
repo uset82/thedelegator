@@ -38,6 +38,11 @@ test("UI avatars load from TheDelegator's templates even when repoRoot is an ext
     assert.equal(res.status, 200, `${asset} should return 200`);
     assert.equal(res.headers.get("content-type"), "image/png");
   }
+  for (const svg of ["/codex.svg", "/deepseek.svg"]) {
+    const res = await fetch(`${url}${svg}`);
+    assert.equal(res.status, 200, `${svg} should return 200`);
+    assert.equal(res.headers.get("content-type"), "image/svg+xml");
+  }
 });
 
 test("board tracks 4-agent lifecycle, inbox cursors, structured Boss messages, and secret blocking", async (t) => {

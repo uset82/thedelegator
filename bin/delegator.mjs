@@ -12,16 +12,19 @@
  */
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findViolations, assertDisjoint } from "../lib/lanes.mjs";
 import { probeAgents } from "../lib/tools.mjs";
-import { buildBoardSnapshot, resolveArchitectName } from "../lib/board.mjs";
+import { buildBoardSnapshot, containsSecret, resolveArchitectName } from "../lib/board.mjs";
 import { createAutoOrchestrator } from "../lib/orchestrator.mjs";
 import { createBridgeServer } from "../lib/server.mjs";
 import { joinChatRoom } from "../lib/client.mjs";
 import { createMcpServer } from "../lib/mcp.mjs";
+import { createMcpStdioHandler, startMcpStdio } from "../lib/mcp-stdio.mjs";
+import { createLocalLogCollector } from "../lib/collectors.mjs";
+import { buildTelemetrySnapshot, recordHeartbeat, recordTelemetrySample } from "../lib/telemetry.mjs";
 import { DEFAULT_HOST, exposureWarning, isLoopback } from "../lib/security.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -483,12 +486,52 @@ Next:
 `);
 }
 
+async function replaceExistingHub(root, port) {
+  const pidFile = join(root, ".delegator", "hub.pid");
+  if (!existsSync(pidFile)) return;
+  try {
+    const info = JSON.parse(readFileSync(pidFile, "utf8"));
+    if (info?.pid && Number.isInteger(info.pid) && info.pid !== process.pid && info.port === port) {
+      try {
+        process.kill(info.pid, "SIGTERM");
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+          try {
+            process.kill(info.pid, 0);
+          } catch {
+            break;
+          }
+        }
+      } catch {}
+    }
+  } catch {}
+}
+
+function writeHubPid(root, port) {
+  const pidFile = join(root, ".delegator", "hub.pid");
+  try {
+    mkdirSync(dirname(pidFile), { recursive: true });
+    writeFileSync(pidFile, JSON.stringify({ pid: process.pid, port, startedAt: new Date().toISOString() }, null, 2), "utf8");
+    const cleanup = () => {
+      try {
+        const cur = existsSync(pidFile) ? JSON.parse(readFileSync(pidFile, "utf8")) : null;
+        if (cur?.pid === process.pid) rmSync(pidFile, { force: true });
+      } catch {}
+    };
+    process.once("exit", cleanup);
+    process.once("SIGINT", () => { cleanup(); process.exit(0); });
+    process.once("SIGTERM", () => { cleanup(); process.exit(0); });
+  } catch {}
+}
+
 async function cmdChat(argv) {
   const { manifest: m, root } = loadManifest(false);
   const portArg = argv.find((a) => a.startsWith("--port="))?.split("=")[1];
   const port = portArg ? parseInt(portArg, 10) : 4141;
   const host = hostFlag(argv);
   const allowTurns = argv.includes("--allow-turns");
+  const replace = argv.includes("--replace");
+  const telemetryLogs = !argv.includes("--no-telemetry-logs");
   const goalArg = argv.find((a) => a.startsWith("--goal="))?.split("=").slice(1).join("=");
 
   // A goal is a turn, and chat runs turns only when asked to.
@@ -499,23 +542,28 @@ async function cmdChat(argv) {
     process.exit(2);
   }
 
+  if (replace) await replaceExistingHub(root, port);
+
   const storageDir = join(root, ".delegator", "messages");
   // Watch the folder, so messages other processes write appear live.
   const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir, watch: true });
-  const bridge = createBridgeServer({ orchestrator, port, host, allowTurns });
+  const logCollector = createLocalLogCollector({ enabled: telemetryLogs });
+  const bridge = createBridgeServer({ orchestrator, port, host, allowTurns, logCollector });
 
   const url = await listenOrExit(bridge, port, host);
+  writeHubPid(root, bridge.server.address().port);
 
-  console.log(`\n${C.bold("⚡ TheDelegator — Multi-Agent Live Chat Hub")}`);
+  console.log(`\n${C.bold("⚡ TheDelegator — Multi-Agent Mission Control")}`);
   console.log(`${"═".repeat(60)}`);
   console.log(`Web Spectator Console: ${C.cyan(url)}`);
   console.log(`Listening On:          ${isLoopback(host) ? C.green(`${host} (this machine only)`) : C.yellow(host)}`);
   console.log(
     `Agent Turns:           ${allowTurns ? C.yellow("ON (--allow-turns)") : `${C.green("OFF")} ${C.dim("(--allow-turns lets the console start them)")}`}`,
   );
+  console.log(`Telemetry Logs:        ${telemetryLogs ? C.green("ON (read-only numeric usage)") : C.dim("OFF (--no-telemetry-logs)")}`);
   console.log(`Architect:             ${C.yellow(resolveArchitectName(m))}`);
   console.log(`Active Agents:         ${C.green(Object.keys(m.agents || {}).join(", "))}`);
-  console.log(`Auto-Verification:     ${C.green("ENABLED")} (lanes enforced on every turn)`);
+  console.log(`Hot-Reload & Lanes:    ${C.green("ENABLED")} (manifest, cursors, telemetry & messages watched)`);
   console.log(`${"═".repeat(60)}`);
   warnIfExposed(bridge, { host, what: "read the chat and post to it", allowTurns });
   console.log(`${C.dim("Watching conversation... Press Ctrl+C to stop.")}\n`);
@@ -660,19 +708,162 @@ async function cmdJoin(argv) {
 
 async function cmdMcp(argv) {
   const { manifest: m, root } = loadManifest(false);
+  const storageDir = join(root, ".delegator", "messages");
+
+  // Default to standard MCP JSON-RPC 2.0 over stdio so Cursor, Claude Code, VS Code,
+  // Codex, and Antigravity connect natively. Pass --http for the local HTTP bridge.
+  if (!argv.includes("--http")) {
+    startMcpStdio({ repoRoot: root, manifest: m, storageDir });
+    return;
+  }
+
   const portArg = argv.find((a) => a.startsWith("--port="))?.split("=")[1];
   const port = portArg ? parseInt(portArg, 10) : 4142;
   const host = hostFlag(argv);
 
-  const storageDir = join(root, ".delegator", "messages");
-  // Watch the folder, so delegator_get_messages sees what the hub and other
-  // processes post after this server started.
   const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir, watch: true });
   const mcp = createMcpServer({ orchestrator, port, host });
 
   const url = await listenOrExit(mcp, port, host);
-  console.log(`TheDelegator MCP server running at ${url}`);
+  console.log(`TheDelegator MCP HTTP server running at ${url}`);
   warnIfExposed(mcp, { host, what: "read the messages, post as any agent and register lanes" });
+}
+
+function parseKv(argv) {
+  return Object.fromEntries(
+    argv
+      .map((arg) => {
+        const m = arg.match(/^--([a-zA-Z0-9_-]+)(?:=([\s\S]*))?$/);
+        return m ? [m[1], m[2] ?? true] : null;
+      })
+      .filter(Boolean),
+  );
+}
+
+async function cmdSay(argv) {
+  const { manifest: m, root } = loadManifest(false);
+  const kv = parseKv(argv);
+  const storageDir = join(root, ".delegator", "messages");
+  const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
+
+  let content = typeof kv.text === "string" ? kv.text : kv.file ? readFileSync(kv.file, "utf8") : "";
+  if (!content && !process.stdin.isTTY) content = readFileSync(0, "utf8");
+  content = content.replace(/^\uFEFF/, "").trim();
+  if (!content) {
+    console.error(C.red("say: empty content. Pass --text=\"...\", --file=<path>, or stdin."));
+    process.exit(2);
+  }
+  if (containsSecret(content)) {
+    console.error(C.red("say: refused — content appears to contain a secret."));
+    process.exit(2);
+  }
+  const res = await handler.callTool("delegator_send", {
+    sender: kv.from || "human",
+    receiver: kv.to || resolveArchitectName(m),
+    type: kv.type || "progress_report",
+    content,
+    taskId: typeof kv.task === "string" ? kv.task : undefined,
+    branch: typeof kv.branch === "string" ? kv.branch : undefined,
+    commit: typeof kv.commit === "string" ? kv.commit : undefined,
+    verdict: typeof kv.verdict === "string" ? kv.verdict : undefined,
+  });
+  console.log(`sent ${res.id}  ${res.sender} -> ${res.receiver}  (${res.type})`);
+}
+
+async function cmdInbox(argv) {
+  const { manifest: m, root } = loadManifest(false);
+  const kv = parseKv(argv);
+  const storageDir = join(root, ".delegator", "messages");
+  const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
+  const agent = String(kv.for || kv.agent || resolveArchitectName(m)).toLowerCase();
+  const res = await handler.callTool("delegator_inbox", { agent, peek: Boolean(kv.peek), limit: Number(kv.limit) || 25 });
+  if (!res.messages.length) {
+    console.log(C.dim(`(no unread messages for ${agent})`));
+    return;
+  }
+  for (const msg of res.messages) {
+    const meta = [msg.metadata?.branch, msg.metadata?.commit].filter(Boolean).join(" @ ");
+    console.log(`${C.cyan("---")} ${msg.timestamp}  ${C.bold(msg.sender)} -> ${msg.receiver}  (${msg.type})${meta ? `  [${meta}]` : ""}`);
+    console.log(msg.content);
+  }
+}
+
+async function cmdWait(argv) {
+  const { manifest: m, root } = loadManifest(false);
+  const kv = parseKv(argv);
+  const storageDir = join(root, ".delegator", "messages");
+  const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
+  const agent = String(kv.for || kv.agent || resolveArchitectName(m)).toLowerCase();
+  const types = typeof kv.types === "string" ? kv.types.split(",").filter(Boolean) : undefined;
+  const res = await handler.callTool("delegator_wait", {
+    agent,
+    timeoutSec: Number(kv.timeout) || 30,
+    types,
+    peek: Boolean(kv.peek),
+  });
+  if (kv.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (res.timedOut) {
+    console.log(C.dim(`(timed out waiting for ${agent})`));
+    return;
+  }
+  for (const msg of res.messages) {
+    console.log(`--- ${msg.timestamp}  ${msg.sender} -> ${msg.receiver}  (${msg.type})`);
+    console.log(msg.content);
+  }
+}
+
+async function cmdTelemetry(argv) {
+  const { manifest: m, root } = loadManifest(false);
+  const kv = parseKv(argv);
+  const storageDir = join(root, ".delegator", "messages");
+
+  if (argv[0] === "report") {
+    const agent = String(kv.agent || "").toLowerCase();
+    if (!agent) {
+      console.error(C.red("telemetry report: missing --agent=<name>"));
+      process.exit(2);
+    }
+    const rec = recordTelemetrySample({
+      repoRoot: root,
+      storageDir,
+      sample: {
+        agent,
+        source: kv.source || "wrapper",
+        model: kv.model,
+        inputTokens: Number(kv.in || kv.input || 0),
+        outputTokens: Number(kv.out || kv.output || 0),
+        cachedTokens: Number(kv.cached || 0),
+        durationMs: Number(kv.ms || kv.duration || 0),
+        taskId: kv.task,
+      },
+    });
+    if (kv.state) {
+      recordHeartbeat({ repoRoot: root, storageDir, heartbeat: { agent, state: kv.state, taskId: kv.task, model: kv.model } });
+    }
+    console.log(`recorded ${rec.id}  ${agent}: ${rec.outputTokens} out / ${rec.totalTokens} tot (${rec.tokensPerSec} tok/s)`);
+    return;
+  }
+
+  const collector = createLocalLogCollector({ enabled: !argv.includes("--no-logs") });
+  const snap = buildTelemetrySnapshot({
+    repoRoot: root,
+    storageDir,
+    agentNames: Object.keys(m.agents || {}),
+    extraSamplesByAgent: collector.collect(),
+  });
+  if (argv.includes("--json")) {
+    console.log(JSON.stringify(snap, null, 2));
+    return;
+  }
+  console.log(`\n${C.bold("⚡ TheDelegator — Live Agent Telemetry")} (${snap.team.activeAgents}/${snap.team.totalAgents} active · ${snap.team.liveTokPerSec} tok/s · ${snap.team.tokPerMin5m} tok/min)\n`);
+  for (const [name, a] of Object.entries(snap.agents)) {
+    const speed = a.hasTokenData ? `${a.liveTokPerSec || a.lastBurstTokPerSec} tok/s · ${a.tokPerMin5m} tok/min (${a.totals.totalTokens} tot)` : "no token stream yet";
+    console.log(`  ${C.bold(name.padEnd(13))} [${a.presence.state.padEnd(8)}] ${speed}${a.model ? C.dim(` · ${a.model}`) : ""}`);
+  }
+  console.log("");
 }
 
 /* ── entry ────────────────────────────────────────────────────────────────── */
@@ -690,6 +881,10 @@ const commands = {
   bridge: cmdBridge,
   join: cmdJoin,
   mcp: cmdMcp,
+  say: cmdSay,
+  inbox: cmdInbox,
+  wait: cmdWait,
+  telemetry: cmdTelemetry,
 };
 
 if (!cmd || cmd === "--help" || cmd === "-h") {
@@ -699,20 +894,27 @@ if (!cmd || cmd === "--help" || cmd === "-h") {
   ${C.cyan("delegator doctor")}     is every agent actually able to work?
   ${C.cyan("delegator check")}      did this branch write outside its lane?  ${C.dim("(CI gate)")}
   ${C.cyan("delegator status")}     what moved, what is stuck
+  ${C.cyan("delegator board")}      4-agent mission-control snapshot (git + inbox + tasks + telemetry)
   ${C.cyan("delegator prompts")}    generate each agent's prompt from the manifest
-  ${C.cyan("delegator chat")}       start real-time multi-agent live chat & spectator console
+  ${C.cyan("delegator chat")}       start real-time multi-agent mission-control hub & web console
   ${C.cyan("delegator loop")}       run autonomous agent execution loop until goal completion
   ${C.cyan("delegator join")}       auto-join IDE terminal session to the live chat
-  ${C.cyan("delegator mcp")}        launch Model Context Protocol (MCP) server for Cursor/Claude
+  ${C.cyan("delegator mcp")}        native MCP stdio server for Cursor/Claude/Codex/Antigravity (${C.dim("--http for legacy HTTP")})
+  ${C.cyan("delegator say")}        post a typed message to the team mailbox (secret-scanned)
+  ${C.cyan("delegator inbox")}      read unread messages for an agent (${C.dim("--for=<agent> --peek")})
+  ${C.cyan("delegator wait")}       wait reactively (fs.watch) until a new unread message arrives
+  ${C.cyan("delegator telemetry")}  view live tok/s & tok/min or report a turn (${C.dim("telemetry report --agent=...")})
 
-  ${C.dim("--goal=<text>    specify objective for chat / loop (chat also needs --allow-turns)")}
-  ${C.dim("--port=<num>     web console port (default: 4141; mcp: 4142)")}
-  ${C.dim("--host=<addr>    interface chat / mcp listen on (default: 127.0.0.1, this machine only)")}
-  ${C.dim("--allow-turns    let chat run agent turns: spawns agent CLIs, spends API keys (default: off)")}
-  ${C.dim("--max-turns=<n>  safety turn limit for autonomous loop (default: 20)")}
-  ${C.dim("--agent=<name>   override branch→agent detection")}
-  ${C.dim("--base=<ref>     compare against something other than origin/<default>")}
-  ${C.dim("--out=<dir>      write prompts to files instead of stdout")}
+  ${C.dim("--goal=<text>        specify objective for chat / loop (chat also needs --allow-turns)")}
+  ${C.dim("--port=<num>         web console port (default: 4141; mcp --http: 4142)")}
+  ${C.dim("--host=<addr>        interface chat / mcp listen on (default: 127.0.0.1, this machine only)")}
+  ${C.dim("--replace            gracefully replace an existing hub recorded in .delegator/hub.pid")}
+  ${C.dim("--no-telemetry-logs  disable read-only local Claude/Codex JSONL token log scanning")}
+  ${C.dim("--allow-turns        let chat run agent turns: spawns agent CLIs, spends API keys (default: off)")}
+  ${C.dim("--max-turns=<n>      safety turn limit for autonomous loop (default: 20)")}
+  ${C.dim("--agent=<name>       override branch→agent detection")}
+  ${C.dim("--base=<ref>         compare against something other than origin/<default>")}
+  ${C.dim("--out=<dir>          write prompts to files instead of stdout")}
 `);
   process.exit(0);
 }
