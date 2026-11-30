@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MessageBus } from "../lib/bus.mjs";
+import { eventually, postFromAnotherProcess } from "./helpers.mjs";
+
+const removeDir = (dir) => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
 test("bus publishes and routes targeted messages", () => {
   const bus = new MessageBus({ persist: false });
@@ -52,5 +55,83 @@ test("bus persists and reloads message history from disk", () => {
     assert.equal(history[1].content, "Persisted message 2");
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("a watching bus picks up message files another process writes, and announces each once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "delegator-bus-watch-"));
+  const bus = new MessageBus({ storageDir: dir, persist: true, watch: true });
+  try {
+    const announced = [];
+    bus.on("message", (msg) => announced.push(msg.content));
+
+    bus.publish({ sender: "claude", receiver: "codex", content: "published here" });
+    postFromAnotherProcess(dir, { sender: "codex", receiver: "claude", type: "review_request", content: "written elsewhere" });
+
+    await eventually(() => announced.includes("written elsewhere"));
+    // A further scan, and time for the watcher to fire again, must not repeat
+    // either message: not ours (we wrote it) and not theirs (already read).
+    bus.syncFromDisk();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    assert.deepEqual(announced, ["published here", "written elsewhere"]);
+    assert.deepEqual(
+      bus.getHistory().map((m) => m.content),
+      ["published here", "written elsewhere"],
+    );
+  } finally {
+    bus.close();
+    removeDir(dir);
+  }
+});
+
+test("a message file still being written is read once it is complete, in time order", () => {
+  const dir = mkdtempSync(join(tmpdir(), "delegator-bus-partial-"));
+  // No watcher: scans are driven by hand so the test does not race one.
+  const bus = new MessageBus({ storageDir: dir, persist: true });
+  try {
+    bus.publish({ sender: "claude", receiver: "codex", content: "already here" });
+
+    const late = {
+      id: "msg_946684800000_late0001",
+      timestamp: "2000-01-01T00:00:00.000Z",
+      sender: "codex",
+      receiver: "claude",
+      role: "builder",
+      type: "progress_report",
+      content: "older, arrived late",
+      metadata: {},
+    };
+    const file = join(dir, "2000-01-01T00-00-00-000Z_msg_946684800000_late0001.json");
+    const whole = JSON.stringify(late, null, 2);
+
+    writeFileSync(file, whole.slice(0, 40));
+    assert.deepEqual(bus.syncFromDisk(), [], "half a file is not a message yet");
+
+    writeFileSync(file, whole);
+    assert.deepEqual(bus.syncFromDisk().map((m) => m.content), ["older, arrived late"]);
+    assert.deepEqual(bus.syncFromDisk(), [], "read once, not on every scan");
+
+    // History is ordered by when a message was written, not when it was seen.
+    assert.deepEqual(bus.getHistory().map((m) => m.content), ["older, arrived late", "already here"]);
+  } finally {
+    removeDir(dir);
+  }
+});
+
+test("REGRESSION: messages published in the same millisecond reload in the order they were sent", () => {
+  // Ties on timestamp fell to the random tail of the id, so a reload put a
+  // burst of messages back in random order. That made the persistence test
+  // above fail about one run in three.
+  const dir = mkdtempSync(join(tmpdir(), "delegator-bus-burst-"));
+  try {
+    const bus = new MessageBus({ storageDir: dir, persist: true });
+    const sent = Array.from({ length: 50 }, (_, i) => `burst ${i}`);
+    for (const content of sent) bus.publish({ sender: "codex", receiver: "claude", content });
+
+    const reloaded = new MessageBus({ storageDir: dir, persist: true });
+    assert.deepEqual(reloaded.getHistory().map((m) => m.content), sent);
+  } finally {
+    removeDir(dir);
   }
 });

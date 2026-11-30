@@ -86,12 +86,23 @@ npx thedelegator chat
 - **War Room** carries every broadcast. Each agent also has its own channel, holding what it said and what was addressed to it.
 - **Every message is attributed** — name, role, colour and time — so a long multi-agent log can be read by who rather than re-read from the top.
 - **Lanes are enforced on every turn**, not audited afterwards.
+- **Messages from other processes appear live.** Anything that writes a message file into `.delegator/messages/` (the MCP server, another hub, a script with its own `MessageBus`) shows up in the console as it lands.
 
 Run an autonomous mission from the terminal:
 
 ```bash
 npx thedelegator loop --goal="Implement JWT auth middleware with unit tests"
 ```
+
+### Security
+
+The hub and the MCP server have no accounts or passwords, so they stay on this machine:
+
+- **Loopback only.** `chat` and `mcp` listen on `127.0.0.1`. `--host=<address>` (for example `--host=0.0.0.0`) is the explicit opt-in for anything wider, and the CLI warns you: anyone who can reach the port can then read the chat and post to it.
+- **Same-origin only.** The console is served by the hub, so it needs no CORS and gets none. A request with any other `Origin`, or with a `Host` other than `localhost` or `127.0.0.1` on the hub's port, gets `403`. Other pages open in your browser cannot post messages, start turns or read the history, and DNS rebinding does not get through either.
+- **No agent turns unless you ask.** A turn runs agent CLIs in your worktrees and spends the API keys in your environment, so `chat` runs turns only with `--allow-turns`. Without it the console cannot start a turn, and `chat --goal` refuses to start.
+
+Programs already on this machine (`join`, `curl`, an agent's terminal) send no `Origin` and are let in. Loopback does not separate users who share a machine.
 
 ---
 
@@ -222,7 +233,7 @@ Now an agent writing outside its lane fails the pull request. The ownership map 
 
 | Command | What it does | Exit code |
 | --- | --- | --- |
-| `chat` | Starts the multi-agent live chat server and spectator web console at `http://localhost:4141` | `0` |
+| `chat` | Starts the multi-agent live chat server and spectator web console at `http://127.0.0.1:4141`, this machine only. `--allow-turns` lets it run agent turns | `0` |
 | `loop` | Runs autonomous turn loop between Architect (Claude) and Builders until milestone completion | `0` / `1` |
 | `join` | One-second terminal command to register an agent and its lanes into the active workspace | `0` |
 | `doctor` | Checks agent CLI binaries, worktree status, and GitHub CLI auth | `1` if anything is broken |
@@ -297,7 +308,7 @@ Every rule here has a scar. None of it is theory.
 npm test
 ```
 
-37 automated unit and regression tests verifying lane isolation, overlap prevention, claim resolution, status extraction, and manifest validation.
+56 automated unit and regression tests verifying lane isolation, overlap prevention, claim resolution, status extraction, manifest validation, and that the hub and MCP server refuse other origins, foreign hosts and unrequested agent turns.
 
 ---
 

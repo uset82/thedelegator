@@ -21,6 +21,7 @@ import { createAutoOrchestrator } from "../lib/orchestrator.mjs";
 import { createBridgeServer } from "../lib/server.mjs";
 import { joinChatRoom } from "../lib/client.mjs";
 import { createMcpServer } from "../lib/mcp.mjs";
+import { DEFAULT_HOST, exposureWarning, isLoopback } from "../lib/security.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANIFEST = "agents.manifest.json";
@@ -51,6 +52,43 @@ const gh = (args) => {
     return "";
   }
 };
+
+/* ── where the servers listen ─────────────────────────────────────────────── */
+
+/**
+ * The `--host=` value, or loopback. chat and mcp have no authentication, so
+ * this machine only is the default and anything wider is asked for by name.
+ */
+function hostFlag(argv) {
+  if (argv.includes("--host")) {
+    console.error(C.red("--host needs a value: --host=<address>, for example --host=0.0.0.0"));
+    process.exit(2);
+  }
+  const arg = argv.find((a) => a.startsWith("--host="));
+  if (arg === undefined) return DEFAULT_HOST;
+  const host = arg.slice("--host=".length).trim();
+  if (!host) {
+    // An empty host would make Node listen on every interface.
+    console.error(C.red(`--host= is empty. Leave it out to stay on ${DEFAULT_HOST}, or name an address.`));
+    process.exit(2);
+  }
+  return host;
+}
+
+/** Listen, or say why not and exit, rather than die on an unhandled rejection. */
+async function listenOrExit(server, port, host) {
+  try {
+    return await server.listen(port, host);
+  } catch (err) {
+    console.error(C.red(`Could not listen on ${host}:${port}: ${err.message}`));
+    process.exit(1);
+  }
+}
+
+function warnIfExposed(server, { host, what, allowTurns = false }) {
+  const warning = exposureWarning({ host, port: server.server.address().port, what, allowTurns });
+  if (warning) console.warn(C.yellow(`\n⚠  ${warning.split("\n").join("\n   ")}\n`));
+}
 
 /* ── manifest ─────────────────────────────────────────────────────────────── */
 
@@ -376,20 +414,37 @@ async function cmdChat(argv) {
   const { manifest: m, root } = loadManifest(false);
   const portArg = argv.find((a) => a.startsWith("--port="))?.split("=")[1];
   const port = portArg ? parseInt(portArg, 10) : 4141;
+  const host = hostFlag(argv);
+  const allowTurns = argv.includes("--allow-turns");
+  const goalArg = argv.find((a) => a.startsWith("--goal="))?.split("=").slice(1).join("=");
+
+  // A goal is a turn, and chat runs turns only when asked to.
+  if (goalArg && !allowTurns) {
+    console.error(C.red("--goal starts agent turns, and chat only runs them with --allow-turns."));
+    console.error("A turn runs agent CLIs in your worktrees and spends the API keys in your environment.");
+    console.error(`Run: ${C.cyan('delegator chat --allow-turns --goal="…"')}`);
+    process.exit(2);
+  }
 
   const storageDir = join(root, ".delegator", "messages");
-  const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir });
-  const bridge = createBridgeServer({ orchestrator, port });
+  // Watch the folder, so messages other processes write appear live.
+  const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir, watch: true });
+  const bridge = createBridgeServer({ orchestrator, port, host, allowTurns });
 
-  const url = await bridge.listen(port);
+  const url = await listenOrExit(bridge, port, host);
 
   console.log(`\n${C.bold("⚡ TheDelegator — Multi-Agent Live Chat Hub")}`);
   console.log(`${"═".repeat(60)}`);
   console.log(`Web Spectator Console: ${C.cyan(url)}`);
+  console.log(`Listening On:          ${isLoopback(host) ? C.green(`${host} (this machine only)`) : C.yellow(host)}`);
+  console.log(
+    `Agent Turns:           ${allowTurns ? C.yellow("ON (--allow-turns)") : `${C.green("OFF")} ${C.dim("(--allow-turns lets the console start them)")}`}`,
+  );
   console.log(`Architect:             ${C.yellow(m.shared?.owner || "claude")}`);
   console.log(`Active Agents:         ${C.green(Object.keys(m.agents || {}).join(", "))}`);
   console.log(`Auto-Verification:     ${C.green("ENABLED")} (lanes enforced on every turn)`);
   console.log(`${"═".repeat(60)}`);
+  warnIfExposed(bridge, { host, what: "read the chat and post to it", allowTurns });
   console.log(`${C.dim("Watching conversation... Press Ctrl+C to stop.")}\n`);
 
   orchestrator.bus.on("message", (msg) => {
@@ -408,7 +463,6 @@ async function cmdChat(argv) {
     }
   });
 
-  const goalArg = argv.find((a) => a.startsWith("--goal="))?.split("=").slice(1).join("=");
   if (goalArg) {
     console.log(`${C.bold("Starting Mission:")} ${goalArg}`);
     orchestrator.start({ goal: goalArg }).catch((err) => {
@@ -456,13 +510,16 @@ async function cmdBridge(argv) {
   const { manifest: m, root } = loadManifest();
   const portArg = argv.find((a) => a.startsWith("--port="))?.split("=")[1];
   const port = portArg ? parseInt(portArg, 10) : 4141;
+  const host = hostFlag(argv);
+  const allowTurns = argv.includes("--allow-turns");
 
   const storageDir = join(root, ".delegator", "messages");
-  const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir });
-  const bridge = createBridgeServer({ orchestrator, port });
+  const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir, watch: true });
+  const bridge = createBridgeServer({ orchestrator, port, host, allowTurns });
 
-  const url = await bridge.listen(port);
-  console.log(`TheDelegator bridge daemon running at ${url}`);
+  const url = await listenOrExit(bridge, port, host);
+  console.log(`TheDelegator bridge daemon running at ${url}${allowTurns ? " (agent turns ON)" : ""}`);
+  warnIfExposed(bridge, { host, what: "read the chat and post to it", allowTurns });
 }
 
 /**
@@ -494,6 +551,7 @@ async function ensureHub(url) {
 
   const port = Number(new URL(url).port || 4141);
   console.log(C.dim(`No hub on ${port} yet — starting one.`));
+  // The hub it starts is the default one: this machine only, no agent turns.
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "chat", `--port=${port}`], {
     detached: true,
     stdio: "ignore",
@@ -519,7 +577,9 @@ async function cmdJoin(argv) {
   // whatever the manifest already said.
   const branch = argv.find((a) => a.startsWith("--branch="))?.split("=")[1];
   const owns = argv.find((a) => a.startsWith("--owns=") || a.startsWith("--lane="))?.split("=")[1] || `src/${agentName}/**`;
-  const url = argv.find((a) => a.startsWith("--url="))?.split("=")[1] || "http://localhost:4141";
+  // 127.0.0.1, not localhost: the hub binds IPv4 loopback, and localhost can
+  // resolve to ::1 first, which Node 18's fetch does not fall back from.
+  const url = argv.find((a) => a.startsWith("--url="))?.split("=")[1] || "http://127.0.0.1:4141";
 
   if (!(await ensureHub(url))) process.exit(1);
   await joinChatRoom({ agentName, role, branch, owns, serverUrl: url });
@@ -529,13 +589,17 @@ async function cmdMcp(argv) {
   const { manifest: m, root } = loadManifest(false);
   const portArg = argv.find((a) => a.startsWith("--port="))?.split("=")[1];
   const port = portArg ? parseInt(portArg, 10) : 4142;
+  const host = hostFlag(argv);
 
   const storageDir = join(root, ".delegator", "messages");
-  const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir });
-  const mcp = createMcpServer({ orchestrator, port });
+  // Watch the folder, so delegator_get_messages sees what the hub and other
+  // processes post after this server started.
+  const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir, watch: true });
+  const mcp = createMcpServer({ orchestrator, port, host });
 
-  const url = await mcp.listen(port);
+  const url = await listenOrExit(mcp, port, host);
   console.log(`TheDelegator MCP server running at ${url}`);
+  warnIfExposed(mcp, { host, what: "read the messages, post as any agent and register lanes" });
 }
 
 /* ── entry ────────────────────────────────────────────────────────────────── */
@@ -567,8 +631,10 @@ if (!cmd || cmd === "--help" || cmd === "-h") {
   ${C.cyan("delegator join")}       auto-join IDE terminal session to the live chat
   ${C.cyan("delegator mcp")}        launch Model Context Protocol (MCP) server for Cursor/Claude
 
-  ${C.dim("--goal=<text>    specify objective for chat / loop")}
-  ${C.dim("--port=<num>     web console port (default: 4141)")}
+  ${C.dim("--goal=<text>    specify objective for chat / loop (chat also needs --allow-turns)")}
+  ${C.dim("--port=<num>     web console port (default: 4141; mcp: 4142)")}
+  ${C.dim("--host=<addr>    interface chat / mcp listen on (default: 127.0.0.1, this machine only)")}
+  ${C.dim("--allow-turns    let chat run agent turns: spawns agent CLIs, spends API keys (default: off)")}
   ${C.dim("--max-turns=<n>  safety turn limit for autonomous loop (default: 20)")}
   ${C.dim("--agent=<name>   override branch→agent detection")}
   ${C.dim("--base=<ref>     compare against something other than origin/<default>")}

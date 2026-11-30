@@ -5,6 +5,54 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **The chat hub and the MCP server listened on every network interface and
+  answered any web page.** They bound no host, so the local network could
+  reach them. Every route also sent `Access-Control-Allow-Origin: *`, and
+  there was no authentication behind it. Any page open in your browser could
+  post to the chat as the human supervisor, start agent turns (which spawn
+  agent CLIs and spend API keys), clear the history, rewrite the manifest, and
+  read the history and the diff. With no `Host` check, DNS rebinding reached
+  them as well.
+
+  - `chat`, `bridge` and `mcp` listen on `127.0.0.1`. `--host=<address>` opts
+    in to anything else, and the CLI warns that the server has no
+    authentication.
+  - There is no CORS. A request is refused with `403` before any route runs
+    when its `Origin` is not the hub's own, or when its `Host` is not
+    `localhost`, `127.0.0.1` or the `--host` address on the hub's port.
+    Cross-site `<img>` and `<script>` requests are refused too, and the console
+    cannot be framed by another page.
+  - `chat` runs agent turns only with `--allow-turns`. Without it
+    `/api/trigger-turn` answers `403`, and `chat --goal` refuses to start.
+
+### Changed
+
+- **Breaking:** `chat --goal=…` needs `--allow-turns`.
+- `join` and `joinChatRoom` default to `http://127.0.0.1:4141`. `localhost`
+  can resolve to `::1` first, and Node 18's `fetch` does not fall back to IPv4.
+- The console URL printed and returned by `listen()` is the address actually
+  bound. `listen()` rejects when the port is taken instead of never settling.
+
+### Added
+
+- The running hub picks up message files that other processes write into
+  `.delegator/messages/` and shows them in the console live (`MessageBus`
+  `watch` option, on for `chat`, `bridge` and `mcp`).
+- `/api/status` reports `turnsAllowed`, and the console says why a routine was
+  refused.
+
+### Fixed
+
+- The console's event stream connected only when the first message arrived,
+  because the hub held the stream's headers back until then.
+- Two messages from one process in the same millisecond could reload in either
+  order, which failed `bus.test.mjs` about one run in three. Timestamps now
+  strictly increase within a process.
+
 ## [0.3.0] — 2026-08-02
 
 Ships everything in 0.2.0 as well — see below — because 0.2.0 was tagged in the
@@ -97,6 +145,7 @@ Anyone on 0.1.0 should upgrade: that version reports overlapping lanes as
 Initial release. `init`, `doctor`, `check`, `status` and `prompts`, disjoint
 lanes enforced in CI, and status derived from git rather than self-reported.
 
+[Unreleased]: https://github.com/uset82/thedelegator/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/uset82/thedelegator/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/uset82/thedelegator/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/uset82/thedelegator/releases/tag/v0.1.0

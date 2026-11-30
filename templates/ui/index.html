@@ -1521,11 +1521,17 @@ Ready. Waiting for first IDE / Agent to connect.
       const goal = document.getElementById("routine-goal").value.trim();
       if (!goal) return;
       closeModal("routine-modal");
-      await fetch("/api/trigger-turn", {
+      const res = await fetch("/api/trigger-turn", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ goal: `[Routine for ${activeName.textContent}] ${goal}` }),
       });
+      // Turns are off unless the hub was started with --allow-turns. Say so,
+      // rather than closing the dialog on a routine that never ran.
+      if (!res.ok) {
+        const detail = await res.json().catch(() => null);
+        alert(detail?.error || `The hub refused the routine (HTTP ${res.status}).`);
+      }
     }
 
     // Context Menu Actions

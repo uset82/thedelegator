@@ -1,0 +1,36 @@
+/**
+ * Shared by the hub and bus tests. Not a test file itself: npm test runs
+ * test/*.test.mjs only.
+ */
+
+import { execFileSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const BUS = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "bus.mjs")).href;
+
+/** Environment for child processes: no API keys, no test-runner context. */
+export function childEnv() {
+  const env = { ...process.env, ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "", GEMINI_API_KEY: "" };
+  delete env.NODE_TEST_CONTEXT;
+  return env;
+}
+
+/** Publish one message as a separate script would: its own process, its own MessageBus. */
+export function postFromAnotherProcess(storageDir, message) {
+  const script =
+    `const { MessageBus } = await import(${JSON.stringify(BUS)});\n` +
+    `new MessageBus({ storageDir: ${JSON.stringify(storageDir)}, persist: true }).publish(${JSON.stringify(message)});`;
+  execFileSync(process.execPath, ["--input-type=module", "-e", script], { stdio: "pipe", env: childEnv() });
+}
+
+/** Poll until `predicate` returns something truthy, and return it. */
+export async function eventually(predicate, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = predicate();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`condition not met within ${timeoutMs}ms`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
