@@ -1384,12 +1384,90 @@ node C:/Users/carlos/PROYECTOS/thedelegator/bin/delegator.mjs board</pre>
       });
     });
 
+    // Client-side lifecycle fallback if an older server process is still bound to :4141
+    function deriveClientBoardFallback(agentsResp, msgs) {
+      const shared = agentsResp.shared || { owner: "antigravity", paths: [] };
+      const rawAgents = agentsResp.agents || {};
+      const arch = shared.owner || Object.entries(rawAgents).find(([, a]) => a.role === "architect")?.[0] || "antigravity";
+      const openRevs = [];
+      const lcMap = {};
+      for (const name of Object.keys(rawAgents)) {
+        lcMap[name] = { status: name === arch ? "lead" : "idle", statusLabel: name === arch ? "Boss / Integrator" : "Idle", openReviews: [] };
+      }
+      for (const m of msgs) {
+        const s = String(m.sender || "").toLowerCase();
+        const r = String(m.receiver || "").toLowerCase();
+        const tp = m.type || "progress_report";
+        const taskId = detectTaskInMessage(m);
+        const commit = detectCommitInMessage(m);
+        if (tp === "task_claim" && lcMap[s] && s !== arch) {
+          lcMap[s].status = "working";
+          lcMap[s].statusLabel = taskId ? `Working on ${taskId}` : "Working";
+        } else if (tp === "review_request") {
+          const item = { id: m.id, sender: s, receiver: r, taskId, commit, timestamp: m.timestamp };
+          openRevs.push(item);
+          if (lcMap[s]) {
+            lcMap[s].openReviews.push(item);
+            if (s !== arch) {
+              lcMap[s].status = "needs_review";
+              lcMap[s].statusLabel = `Review pending${taskId ? ": " + taskId : ""}`;
+            }
+          }
+        } else if (tp === "review_decision") {
+          const txt = String(m.content || "").toLowerCase();
+          for (let i = openRevs.length - 1; i >= 0; i--) {
+            const rev = openRevs[i];
+            if (s !== rev.sender && (r === rev.sender || txt.includes(rev.sender) || (rev.taskId && txt.includes(rev.taskId.toLowerCase())) || (rev.commit && txt.includes(rev.commit.toLowerCase())))) {
+              openRevs.splice(i, 1);
+              if (lcMap[rev.sender]) {
+                lcMap[rev.sender].openReviews = lcMap[rev.sender].openReviews.filter((x) => x.id !== rev.id);
+                if (!lcMap[rev.sender].openReviews.length && rev.sender !== arch) {
+                  lcMap[rev.sender].status = "idle";
+                  lcMap[rev.sender].statusLabel = `Approved${rev.taskId ? " (" + rev.taskId + ")" : ""}`;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (lcMap[arch]) {
+        lcMap[arch].status = openRevs.length ? "reviews_waiting" : "lead";
+        lcMap[arch].statusLabel = openRevs.length ? `Boss · ${openRevs.length} review(s) waiting` : "Boss · All clear";
+      }
+      const agents = {};
+      for (const [name, cfg] of Object.entries(rawAgents)) {
+        agents[name] = {
+          name,
+          ...cfg,
+          isArchitect: name === arch || cfg.role === "architect",
+          git: { isGit: false, branch: cfg.branch || null, headSha: "—", aheadCount: 0, dirtyCount: 0, unmergedCommits: [] },
+          inbox: { unreadCount: 0, unreadItems: [] },
+          lifecycle: lcMap[name],
+        };
+      }
+      return {
+        project: "Workspace (restart hub for live Git/cursors)",
+        architect: arch,
+        integrationBranch: "codex/claude-integration",
+        agents,
+        pendingReviews: openRevs,
+        totals: { totalMessages: msgs.length, pendingReviewCount: openRevs.length },
+      };
+    }
+
     // ── LOAD BOARD & AGENTS ──
     async function loadBoard() {
       try {
         const res = await fetch("/api/board");
-        if (!res.ok) return;
-        boardData = await res.json();
+        if (res.ok) {
+          boardData = await res.json();
+        } else {
+          const [agRes, histRes] = await Promise.all([fetch("/api/agents"), fetch("/api/history")]);
+          const agData = agRes.ok ? await agRes.json() : { agents: {} };
+          const histData = histRes.ok ? await histRes.json() : [];
+          if (histData.length && !allMessages.length) allMessages = histData;
+          boardData = deriveClientBoardFallback(agData, allMessages.length ? allMessages : histData);
+        }
         architectName = boardData.architect || "antigravity";
         registeredAgentsMap = boardData.agents || {};
 
