@@ -1422,7 +1422,10 @@ node C:/Users/carlos/PROYECTOS/thedelegator/bin/delegator.mjs board</pre>
               if (lcMap[rev.sender]) {
                 lcMap[rev.sender].openReviews = lcMap[rev.sender].openReviews.filter((x) => x.id !== rev.id);
                 if (!lcMap[rev.sender].openReviews.length && rev.sender !== arch) {
-                  const asked = /\b(cambios solicitados|changes requested|rework|falta|rechazad|falso verde|reentrega|corrige|ajusta)/i.test(txt);
+                  const hasApproval = /\b(aprobad[oa]s?|fusionad[oa]s?|approved|merged)\b/i.test(txt);
+                  const hardRework = /\b(cambios solicitados|changes requested|rechazad[oa]?|falso verde)\b/i.test(txt);
+                  const softRework = /\b(rework|falta|reentrega|corrige|ajusta)\b/i.test(txt);
+                  const asked = hardRework || (!hasApproval && softRework);
                   lcMap[rev.sender].status = asked ? "working" : "idle";
                   lcMap[rev.sender].statusLabel = (asked ? "Rework requested" : "Approved") + (rev.taskId ? " (" + rev.taskId + ")" : "");
                 }

@@ -141,7 +141,25 @@ test("board tracks 4-agent lifecycle, inbox cursors, structured Boss messages, a
   assert.equal(board.agents.codex.lifecycle.status, "idle");
   assert.equal(board.agents.antigravity.lifecycle.status, "lead");
 
-  // 5. Secret guard refuses accidental API keys / DB URLs
+  // 5. Broadcast approval mentioning another task's pending re-delivery still classifies approved agent as Approved
+  bus.publish({
+    sender: "claude",
+    receiver: "antigravity",
+    type: "review_request",
+    content: "CL4 ad085ed ready.",
+    metadata: { commit: "ad085ed" },
+  });
+  bus.publish({
+    sender: "antigravity",
+    receiver: "all",
+    type: "review_decision",
+    content: "CL4 (ad085ed) aprobada y fusionada. Quedo atento a la reentrega de D7.",
+  });
+  board = await (await fetch(`${url}/api/board`)).json();
+  assert.equal(board.agents.claude.lifecycle.status, "idle");
+  assert.match(board.agents.claude.lifecycle.statusLabel, /Approved/);
+
+  // 6. Secret guard refuses accidental API keys / DB URLs
   const secretRes = await fetch(`${url}/api/message`, {
     method: "POST",
     headers: { "content-type": "application/json" },
