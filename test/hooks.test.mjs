@@ -13,91 +13,8 @@ import { join } from "node:path";
 import { postMessage } from "../lib/chat.mjs";
 import { readInput } from "../lib/hooks/dialects.mjs";
 import { loadTeam, rememberTeam } from "../lib/team.mjs";
-import { childEnv } from "./helpers.mjs";
+import { SPEAKS, hook } from "./ide-helpers.mjs";
 import { HOOK, TEAM, atEnd, makeProject, removeDir } from "./team-helpers.mjs";
-
-/** An IDE's window without the marks of the shell the tests run in. */
-const cleanEnv = () => Object.fromEntries(Object.entries(childEnv()).filter(([k]) => !/^(?:CLAUDE|CODEX|CURSOR|GEMINI|ANTIGRAVITY|ZCODE|CODEBUDDY|AI_AGENT|DELEGATOR)/.test(k)));
-
-export function hook({ ide, event, root, input, env = {}, file = HOOK, agent = null }) {
-  return new Promise((done, fail) => {
-    const child = spawn(process.execPath, [file, `--ide=${ide}`, `--event=${event}`, `--root=${root}`, ...(agent ? [`--agent=${agent}`] : [])], { env: { ...cleanEnv(), CLAUDE_CODE_SESSION_ATTENDED: "0", DELEGATOR_LISTEN: "0", ...env }, windowsHide: true });
-    let out = "";
-    let err = "";
-    child.stdout.setEncoding("utf8").on("data", (d) => (out += d));
-    child.stderr.setEncoding("utf8").on("data", (d) => (err += d));
-    child.on("error", fail);
-    child.on("close", (code) => done({ code, out, err, json: out ? JSON.parse(out) : null }));
-    child.stdin.end(typeof input === "string" ? input : JSON.stringify(input));
-  });
-}
-
-/** What each IDE sends, and where each one reads our answer. */
-const SPEAKS = {
-  claude_code: {
-    base: (root) => ({ session_id: "s1", transcript_path: join(root, "none.jsonl"), cwd: root, permission_mode: "default" }),
-    edit: (path) => ({ tool_name: "Edit", tool_input: { file_path: path, old_string: "a", new_string: "b" }, tool_use_id: "t1" }),
-    prompt: (text) => ({ prompt: text }),
-    end: { stop_hook_active: false, last_assistant_message: "Done." },
-    text: (j) => j?.hookSpecificOutput?.additionalContext,
-    denied: (j) => j?.hookSpecificOutput?.permissionDecision === "deny" && j.hookSpecificOutput.permissionDecisionReason,
-    again: (j) => j?.decision === "block" && j.reason,
-    refused: (j) => j?.decision === "block" && j.reason,
-  },
-  codex: {
-    base: (root) => ({ session_id: "s1", transcript_path: null, cwd: root, model: "gpt-6-sol", turn_id: "u1" }),
-    edit: (path) => ({ tool_name: "apply_patch", tool_input: { command: `*** Begin Patch\n*** Update File: ${path}\n@@\n-a\n+b\n*** End Patch` } }),
-    prompt: (text) => ({ prompt: text }),
-    end: { stop_hook_active: false, last_assistant_message: "Done." },
-    text: (j) => j?.hookSpecificOutput?.additionalContext,
-    denied: (j) => j?.hookSpecificOutput?.permissionDecision === "deny" && j.hookSpecificOutput.permissionDecisionReason,
-    again: (j) => j?.decision === "block" && j.reason,
-    refused: (j) => j?.decision === "block" && j.reason,
-  },
-  antigravity: {
-    promptEvent: "turn",
-    quiet: {},
-    base: (root) => ({ conversationId: "s1", workspacePaths: [root], modelName: "gemini-4-pro", cwd: root }),
-    edit: (path) => ({ toolCall: { id: "t1", name: "write_file", args: { Path: path, Content: "b" } } }),
-    prompt: (text) => ({ lastUserInput: text, invocationNum: 0 }),
-    end: { terminationReason: "completed", fullyIdle: true },
-    text: (j) => j?.injectSteps?.[0]?.systemMessage?.systemMessage,
-    denied: (j) => j?.decision === "deny" && j.reason,
-    again: (j) => j?.decision === "continue" && j.reason,
-    refused: (j) => j?.terminationBehavior === "terminate" && j.injectSteps[0].errorMessage.userMessage,
-  },
-  cursor: {
-    quiet: {},
-    base: (root) => ({ conversation_id: "s1", generation_id: "g1", model: "composer-3", cursor_version: "3.35.11", workspace_roots: [root], user_email: "somebody@example.test" }),
-    edit: (path) => ({ tool_name: "Write", tool_input: { file_path: path, contents: "b" } }),
-    prompt: (text) => ({ prompt: text, attachments: [] }),
-    end: { status: "completed", loop_count: 0 },
-    text: (j) => j?.additional_context,
-    denied: (j) => j?.permission === "deny" && j.agent_message,
-    again: (j) => j?.followup_message,
-    refused: (j) => j?.continue === false && j.user_message,
-  },
-  zcode: {
-    base: (root) => ({ session_id: "s1", transcript_path: "", cwd: root, permission_mode: "default" }),
-    edit: (path) => ({ tool_name: "Write", tool_input: { file_path: path, content: "b" } }),
-    prompt: (text) => ({ prompt: text }),
-    end: { stop_hook_active: false, last_assistant_message: "Done." },
-    text: (j) => j?.hookSpecificOutput?.additionalContext,
-    denied: (j) => j?.hookSpecificOutput?.permissionDecision === "deny" && j.hookSpecificOutput.permissionDecisionReason,
-    again: (j) => j?.decision === "block" && j.reason,
-    refused: (j) => j?.continue === false && j.stopReason,
-  },
-  workbuddy: {
-    base: (root) => ({ session_id: "s1", transcript_path: "", cwd: root, permission_mode: "default", generation_id: "g1" }),
-    edit: (path) => ({ tool_name: "Edit", tool_input: { file_path: path, old_string: "a", new_string: "b" } }),
-    prompt: (text) => ({ prompt: text }),
-    end: { stop_hook_active: false },
-    text: (j) => j?.hookSpecificOutput?.additionalContext,
-    denied: (j) => j?.hookSpecificOutput?.permissionDecision === "deny" && j.hookSpecificOutput.permissionDecisionReason,
-    again: (j) => j?.continue === false && j.reason,
-    refused: (j) => j?.continue === false && j.stopReason,
-  },
-};
 
 /** Ada runs in the IDE under test, Linus leads. */
 function project(t, ide, { mode = "block" } = {}) {
@@ -257,12 +174,21 @@ test("the answer survives a shell that breaks accents", async (t) => {
 test("before an edit it takes less than 300 ms", async (t) => {
   const p = project(t, "claude_code");
   for (let i = 0; i < 40; i++) p.say("linus", `Note ${i} for everybody`);
-  const times = [];
-  for (let i = 0; i < 6; i++) {
+  const edit = SPEAKS.claude_code.edit(join(p.root, "pages", "a.html"));
+  const bare = () => new Promise((done) => spawn(process.execPath, ["-e", "0"], { windowsHide: true }).on("close", done));
+  const took = async (fn) => {
     const from = performance.now();
-    await p.call("before", SPEAKS.claude_code.edit(join(p.root, "pages", "a.html")));
-    times.push(performance.now() - from);
+    await fn();
+    return performance.now() - from;
+  };
+  const node = [];
+  const ours = [];
+  for (let i = 0; i < 6; i++) {
+    node.push(await took(bare));
+    ours.push(await took(() => p.call("before", edit)));
   }
-  // The best one: the others share the PC with the rest of the tests.
-  assert.ok(Math.min(...times) < 300, `took ${times.map(Math.round).join(", ")} ms`);
+  // The rest of the tests runs at the same time and slows everything down.
+  // How long Node itself needs to start right now says by how much.
+  const limit = Math.max(300, 5 * Math.min(...node));
+  assert.ok(Math.min(...ours) < limit, `took ${ours.map(Math.round).join(", ")} ms, and Node alone ${node.map(Math.round).join(", ")} ms`);
 });
