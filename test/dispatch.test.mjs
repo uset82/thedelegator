@@ -206,8 +206,9 @@ test("the connect loop: one turn at a time, usage per turn, then delivery and re
     allow(r);
     const g1 = r.assign("G1");
     const g2 = r.assign("G2", {});
-    loop = startConnectLoop({ repoRoot: r.root, storageDir: r.storageDir, agent: "codex", connector: r.connector({ turnMs: 400 }), pollMs: 100 });
+    loop = startConnectLoop({ repoRoot: r.root, storageDir: r.storageDir, agent: "codex", connector: r.connector({ turnMs: 1500 }), pollMs: 100 });
 
+    // Long enough to catch G2 waiting, even when the whole suite runs at once.
     // G1 starts; G2 waits for the conversation to be free.
     await eventually(() => r.snap().assignments.find((s) => s.assignmentId === g1.id).state === "working", 8000);
     const queued = await eventually(() => {

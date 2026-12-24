@@ -28,6 +28,10 @@ import { buildTelemetrySnapshot, recordHeartbeat, recordTelemetrySample } from "
 import { DEFAULT_HOST, exposureWarning, isLoopback } from "../lib/security.mjs";
 import { buildAttention } from "../lib/assignments.mjs";
 import { createContractCommands, renderAttention } from "../lib/contract-cli.mjs";
+import { findProject, noProjectMessage, rootFlag } from "../lib/project-root.mjs";
+import { buildPrompt } from "../lib/prompts.mjs";
+import { HUMAN, applyApproved, displayName, isYourTerminal } from "../lib/team.mjs";
+import { askForTeam, createTeamCommands, writeEmptyTeam } from "../lib/team-cli.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANIFEST = "agents.manifest.json";
@@ -103,44 +107,29 @@ function findRepoRoot(start = process.cwd()) {
   return top || start;
 }
 
-function loadManifest(required = true) {
-  const cwd = process.cwd();
-  const gitRoot = findRepoRoot(cwd);
-  // Support multi-worktree workspace hubs where agents.manifest.json and
-  // .delegator/ live in the parent folder of each agent's worktree.
-  const candidates = [
-    ...new Set([
-      join(cwd, MANIFEST),
-      join(gitRoot, MANIFEST),
-      join(gitRoot, "thedelegator", MANIFEST),
-      join(dirname(cwd), MANIFEST),
-      join(dirname(gitRoot), MANIFEST),
-    ]),
-  ];
-  const found = candidates.find(existsSync);
-  if (!found) {
-    if (!required) {
-      const templatePath = join(HERE, "..", "templates", "manifest.starter.json");
-      if (existsSync(templatePath)) {
-        const m = JSON.parse(readFileSync(templatePath, "utf8"));
-        return { manifest: m, manifestPath: templatePath, root: gitRoot };
-      }
+/**
+ * The team file and the project folder. Everybody in a project must read the
+ * same mailbox, so without a team file this refuses: the old fallback to the
+ * starter team gave a lost process a private mailbox nobody else reads.
+ * Only `chat` may start a new team, and says so.
+ */
+function loadManifest({ create = false } = {}) {
+  const project = findProject({ root: rootFlag(process.argv.slice(2)) });
+  if (!project.root) {
+    if (!create) {
+      console.error(C.red(noProjectMessage(project)));
+      process.exit(2);
     }
-    console.error(C.red(`No ${MANIFEST} found.`));
-    console.error(`Looked in:\n  ${candidates.join("\n  ")}`);
-    console.error(`\nRun ${C.cyan("delegator init")} to create one.`);
-    process.exit(2);
+    const root = resolve(rootFlag(process.argv.slice(2)) ?? findRepoRoot());
+    const m = writeEmptyTeam(root, { defaultBranch: git(["symbolic-ref", "--short", "HEAD"], root) || "main" });
+    console.log(`${C.green("✓")} New team in ${join(root, MANIFEST)}. Add your IDEs on the Team screen.`);
+    console.log(C.dim(`  Wrong folder? Stop this, delete that file, and add --root=<project folder>.`));
+    return { manifest: m, manifestPath: join(root, MANIFEST), root, folder: root };
   }
-  const m = JSON.parse(readFileSync(found, "utf8"));
-  validate(m, found);
-  const manifestDir = dirname(found);
-  const root = basenameOrThedelegator(manifestDir, gitRoot);
-  return { manifest: m, manifestPath: found, root };
-}
-
-function basenameOrThedelegator(manifestDir, gitRoot) {
-  if (manifestDir === join(gitRoot, "thedelegator")) return gitRoot;
-  return manifestDir;
+  const { root, manifestPath, folder } = project;
+  const m = JSON.parse(readFileSync(manifestPath, "utf8"));
+  validate(m, manifestPath);
+  return { manifest: applyApproved(m, { repoRoot: root }), manifestPath, root, folder };
 }
 
 function validate(m, path) {
@@ -159,11 +148,12 @@ function validate(m, path) {
 /* ── commands ─────────────────────────────────────────────────────────────── */
 
 function cmdCheck(argv) {
-  const { manifest: m, root } = loadManifest();
+  // Compare the checkout this runs in, not the main folder the team file is in.
+  const { manifest: m, folder: checkDir } = loadManifest();
   const agentArg = argv.find((a) => a.startsWith("--agent="))?.split("=")[1];
   const base = argv.find((a) => a.startsWith("--base="))?.split("=")[1] ?? `origin/${m.defaultBranch}`;
 
-  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], root);
+  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], checkDir);
   const agent = agentArg ?? Object.entries(m.agents).find(([, a]) => a.branch === branch)?.[0];
 
   if (!agent) {
@@ -176,8 +166,8 @@ function cmdCheck(argv) {
     process.exit(2);
   }
 
-  const mergeBase = git(["merge-base", base, "HEAD"], root) || base;
-  const changed = git(["diff", "--name-only", `${mergeBase}...HEAD`], root)
+  const mergeBase = git(["merge-base", base, "HEAD"], checkDir) || base;
+  const changed = git(["diff", "--name-only", `${mergeBase}...HEAD`], checkDir)
     .split("\n")
     .filter(Boolean);
 
@@ -210,7 +200,7 @@ function cmdCheck(argv) {
     const why = v.reserved
       ? `${v.agent}'s claim slot — you may only write your own`
       : v.shared
-        ? `SHARED, owned by ${v.agent}`
+        ? `SHARED, ${v.agent ? `owned by ${v.agent}` : "nobody was chosen to edit it: ask the user"}`
         : `owned by ${v.agent}`;
     console.log(`    ${C.red("✗")} ${v.path}`);
     console.log(`      ${C.dim(why)}`);
@@ -303,7 +293,7 @@ function cmdStatus() {
 }
 
 function cmdBoard(argv) {
-  const { manifest: m, root } = loadManifest(false);
+  const { manifest: m, root } = loadManifest();
   const storageDir = join(root, ".delegator", "messages");
   const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir, watch: false });
   const snap = buildBoardSnapshot({ orchestrator });
@@ -404,7 +394,7 @@ function cmdDoctor() {
 
   console.log(`\n${C.bold("lanes")}`);
   ok(`${Object.keys(m.agents).length} agents, lanes verified disjoint`);
-  if (m.shared?.paths?.length) ok(`${m.shared.paths.length} shared path rule(s) owned by ${m.shared.owner}`);
+  if (m.shared?.paths?.length) ok(`${m.shared.paths.length} shared path rule(s), ${m.shared.owner ? `owned by ${m.shared.owner}` : "nobody chosen to edit them"}`);
 
   console.log("");
   if (problems === 0) console.log(C.green(C.bold("Ready. Every agent can work.")));
@@ -419,47 +409,10 @@ function cmdPrompts(argv) {
   const only = argv.find((a) => !a.startsWith("-"));
   const outDir = argv.find((a) => a.startsWith("--out="))?.split("=")[1];
 
-  const chain = readFileSync(join(HERE, "..", "templates", "chain-of-command.md"), "utf8");
-  const architect = Object.entries(m.agents).find(([, a]) => a.role === "architect")?.[0] ?? "claude";
-
-  for (const [name, a] of Object.entries(m.agents)) {
+  // Everybody gets one, the delegator too: it used to be skipped.
+  for (const name of Object.keys(m.agents)) {
     if (only && only !== name) continue;
-    if (name === architect) continue;
-
-    const lane = (a.owns ?? []).map((p) => `  ${p}`).join("\n");
-    const forbidden = Object.entries(m.agents)
-      .filter(([n]) => n !== name)
-      .map(([n, o]) => `  ${(o.owns ?? []).join(", ")}  → ${n}`)
-      .join("\n");
-
-    const body = [
-      chain.replaceAll("${architect}", architect).trim(),
-      "",
-      `You are ${name} — ${a.title}.`,
-      // A team can share one checkout and rely on lanes instead of worktrees.
-      // Printing "work in ../. and never in the main checkout" told them to go
-      // to the directory they were already standing in, and then not to.
-      a.worktree && a.worktree !== "."
-        ? `Work in ${join(m.worktreeRoot ?? "..", a.worktree)} on branch ${a.branch}. Never in the main checkout.`
-        : `Work in the checkout on branch ${a.branch}. Your lane, not a worktree, is what keeps you out of everyone else's way.`,
-      "",
-      "YOU OWN (write freely):",
-      lane,
-      "",
-      "YOU MUST NOT EDIT:",
-      forbidden,
-      `  ${(m.shared?.paths ?? []).join(", ")}  → SHARED, ${m.shared?.owner} only`,
-      "",
-      "EVERY TASK:",
-      `1. git fetch origin && git rebase origin/${m.defaultBranch}`,
-      "2. Build only that task. One task per PR.",
-      `3. Run: ${m.checks?.verify ?? "<the project check command>"} — must be green.`,
-      `4. Run: npx delegator check --agent=${name} — must pass. This proves you stayed in your lane.`,
-      `5. Open a PR TARGETING ${m.defaultBranch}. Never target another agent's branch.`,
-      "6. PR body: acceptance criteria met, commands run with output, shared-file requests,",
-      "   and any new task you discovered.",
-      `7. Stop. Wait for ${architect} to merge.`,
-    ].join("\n");
+    const body = buildPrompt(name, m, { repoRoot: root });
 
     if (outDir) {
       mkdirSync(outDir, { recursive: true });
@@ -472,22 +425,26 @@ function cmdPrompts(argv) {
   }
 }
 
-function cmdInit() {
-  const root = findRepoRoot();
+async function cmdInit() {
   const target = join(process.cwd(), MANIFEST);
   if (existsSync(target)) {
     console.log(C.yellow(`${MANIFEST} already exists. Nothing written.`));
     return;
   }
   const example = readFileSync(join(HERE, "..", "templates", "manifest.starter.json"), "utf8");
-  writeFileSync(target, example);
+  const defaultBranch = git(["symbolic-ref", "--short", "HEAD"], process.cwd()) || "main";
+  const asked = isYourTerminal() ? await askForTeam({ root: process.cwd(), defaultBranch, starter: JSON.parse(example) }) : null;
+  writeFileSync(target, asked ? `${JSON.stringify(asked, null, 2)}\n` : example);
   console.log(`${C.green("✓")} wrote ${target}`);
+  const lead = asked?.leadership.lead;
   console.log(`
 Next:
-  1. Edit ${MANIFEST} — set your agents' owned paths. ${C.bold("They must not overlap.")}
-  2. ${C.cyan("npx delegator prompts --out=./prompts")}   generate each agent's prompt
-  3. ${C.cyan("npx delegator doctor")}                     verify every agent can work
-  4. Copy ${C.cyan("templates/lane-check.yml")} into .github/workflows/ to enforce lanes in CI
+  1. ${C.cyan("npx delegator chat")}                       open the team chat, and see or change the team there
+     ${lead ? `${displayName(lead, asked)} leads.` : `Nobody leads yet: questions and reviews come to you. Choose with ${C.cyan("npx delegator team lead <name>")}`}
+  2. Give each agent its own files, there or in ${MANIFEST}. ${C.bold("They must not overlap.")}
+  3. ${C.cyan("npx delegator prompts --out=./prompts")}    generate each agent's prompt
+  4. ${C.cyan("npx delegator doctor")}                     verify every agent can work
+  5. Copy ${C.cyan("templates/lane-check.yml")} into .github/workflows/ to enforce lanes in CI
 `);
 }
 
@@ -530,7 +487,7 @@ function writeHubPid(root, port) {
 }
 
 async function cmdChat(argv) {
-  const { manifest: m, root } = loadManifest(false);
+  const { manifest: m, root } = loadManifest({ create: true });
   const portArg = argv.find((a) => a.startsWith("--port="))?.split("=")[1];
   const port = portArg ? parseInt(portArg, 10) : 4141;
   const host = hostFlag(argv);
@@ -675,10 +632,17 @@ async function ensureHub(url) {
     return false;
   }
 
+  // A hub started in the wrong folder would be a chat room nobody else is in.
+  const project = findProject({ root: rootFlag(process.argv.slice(2)) });
+  if (!project.root && !git(["rev-parse", "--show-toplevel"], process.cwd())) {
+    console.error(C.red(noProjectMessage(project)));
+    return false;
+  }
+
   const port = Number(new URL(url).port || 4141);
   console.log(C.dim(`No hub on ${port} yet — starting one.`));
   // The hub it starts is the default one: this machine only, no agent turns.
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "chat", `--port=${port}`], {
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "chat", `--port=${port}`, ...(project.root ? [`--root=${project.root}`] : [])], {
     detached: true,
     stdio: "ignore",
   });
@@ -696,13 +660,17 @@ async function ensureHub(url) {
 }
 
 async function cmdJoin(argv) {
-  const agentName = argv.find((a) => a.startsWith("--agent=") || a.startsWith("--name="))?.split("=")[1] || "cursor";
-  const role = argv.find((a) => a.startsWith("--role="))?.split("=")[1] || "builder";
-  // Only pass a branch when one was actually asked for. Sending a made-up
-  // default made every re-join look like a deliberate change and clobbered
-  // whatever the manifest already said.
+  const agentName = argv.find((a) => a.startsWith("--agent=") || a.startsWith("--name="))?.split("=")[1];
+  if (!agentName) {
+    console.error(C.red("Say who is joining: --agent=<name>"));
+    process.exit(2);
+  }
+  // Pass on only what was actually asked for. Sending made-up defaults made
+  // every re-join look like a deliberate change: it turned a lead into a
+  // builder and replaced its files.
+  const role = argv.find((a) => a.startsWith("--role="))?.split("=")[1];
   const branch = argv.find((a) => a.startsWith("--branch="))?.split("=")[1];
-  const owns = argv.find((a) => a.startsWith("--owns=") || a.startsWith("--lane="))?.split("=")[1] || `src/${agentName}/**`;
+  const owns = argv.find((a) => a.startsWith("--owns=") || a.startsWith("--lane="))?.split("=")[1];
   // 127.0.0.1, not localhost: the hub binds IPv4 loopback, and localhost can
   // resolve to ::1 first, which Node 18's fetch does not fall back from.
   const url = argv.find((a) => a.startsWith("--url="))?.split("=")[1] || "http://127.0.0.1:4141";
@@ -712,7 +680,7 @@ async function cmdJoin(argv) {
 }
 
 async function cmdMcp(argv) {
-  const { manifest: m, root } = loadManifest(false);
+  const { manifest: m, root } = loadManifest();
   const storageDir = join(root, ".delegator", "messages");
 
   // Default to standard MCP JSON-RPC 2.0 over stdio so Cursor, Claude Code, VS Code,
@@ -746,7 +714,7 @@ function parseKv(argv) {
 }
 
 async function cmdSay(argv) {
-  const { manifest: m, root } = loadManifest(false);
+  const { manifest: m, root } = loadManifest();
   const kv = parseKv(argv);
   const storageDir = join(root, ".delegator", "messages");
   const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
@@ -776,7 +744,7 @@ async function cmdSay(argv) {
 }
 
 async function cmdInbox(argv) {
-  const { manifest: m, root } = loadManifest(false);
+  const { manifest: m, root } = loadManifest();
   const kv = parseKv(argv);
   const storageDir = join(root, ".delegator", "messages");
   const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
@@ -794,7 +762,7 @@ async function cmdInbox(argv) {
 }
 
 async function cmdWait(argv) {
-  const { manifest: m, root } = loadManifest(false);
+  const { manifest: m, root } = loadManifest();
   const kv = parseKv(argv);
   const storageDir = join(root, ".delegator", "messages");
   const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
@@ -821,7 +789,7 @@ async function cmdWait(argv) {
 }
 
 async function cmdTelemetry(argv) {
-  const { manifest: m, root } = loadManifest(false);
+  const { manifest: m, root } = loadManifest();
   const kv = parseKv(argv);
   const storageDir = join(root, ".delegator", "messages");
 
@@ -874,10 +842,12 @@ async function cmdTelemetry(argv) {
 /* ── entry ────────────────────────────────────────────────────────────────── */
 
 const [, , cmd, ...argv] = process.argv;
-const contract = createContractCommands({ loadManifest: () => loadManifest(false), C });
+const contract = createContractCommands({ loadManifest: () => loadManifest(), C });
+const team = createTeamCommands({ loadManifest: () => loadManifest(), C });
 
 const commands = {
   ...contract,
+  ...team,
   check: cmdCheck,
   status: cmdStatus,
   board: cmdBoard,

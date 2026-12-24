@@ -1,0 +1,342 @@
+/**
+ * The person at the PC chooses who leads, and nobody else does. Every name in
+ * these teams is made up, so a pass proves no agent is built in as the boss.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildBoardSnapshot, deriveAgentLifecycle, resolveArchitectName } from "../lib/board.mjs";
+import { createMcpServer } from "../lib/mcp.mjs";
+import { Orchestrator, createAutoOrchestrator } from "../lib/orchestrator.mjs";
+import { buildTaskLedger } from "../lib/tasks.mjs";
+import {
+  activeLead,
+  applyApproved,
+  changeTeam,
+  displayName,
+  findMember,
+  isYourTerminal,
+  leadershipOf,
+  loadTeam,
+  modelMatches,
+  openProposals,
+  proposeTeamChange,
+  rememberTeam,
+  sessionFile,
+  setStandIn,
+  settleProposal,
+  supervisionOf,
+  teamFileNotice,
+  undoTeamChange,
+} from "../lib/team.mjs";
+import { writeJson } from "../lib/store.mjs";
+import { childEnv, eventually } from "./helpers.mjs";
+import { CLI, TEAM, atEnd, cli, makeProject, startHub, stop } from "./team-helpers.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const led = (extra = {}) => ({
+  ...structuredClone(TEAM),
+  shared: { owner: "ada", paths: ["package.json"] },
+  ...extra,
+});
+
+test("joining as architect adds a plain member and changes nobody else", async (t) => {
+  const project = makeProject(t, { manifest: led() });
+  const hub = await startHub(t, project);
+
+  const joined = await hub.call("POST", "/api/agents", { name: "mallory", role: "architect", owns: ["tools/**"] });
+  assert.equal(joined.status, 200);
+  const saved = project.manifest();
+  assert.equal(saved.agents.mallory.role, "builder");
+  assert.equal(saved.shared.owner, "ada", "the shared files stay with whoever you chose");
+  assert.equal(resolveArchitectName(saved), "ada");
+  assert.equal(hub.orchestrator.architectName, "ada");
+});
+
+test("joining again keeps the role and the files you set", async (t) => {
+  const manifest = led();
+  manifest.agents.ada.role = "architect";
+  const project = makeProject(t, { manifest });
+  const hub = await startHub(t, project);
+
+  // The published client always sent these two, whatever the team file said.
+  const again = await hub.call("POST", "/api/agents", { name: "ada", role: "builder", owns: ["src/ada/**"] });
+  assert.equal(again.status, 200);
+  assert.equal(project.manifest().agents.ada.role, "architect");
+  assert.deepEqual(project.manifest().agents.ada.owns, ["pages/**"]);
+
+  // The real command, against the same hub.
+  const child = spawn(process.execPath, [CLI, "join", "--agent=ada", `--url=${hub.url}`], {
+    cwd: project.root,
+    env: childEnv(),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  child.stderr.on("data", (d) => (out += d));
+  try {
+    await eventually(() => /Registered|Joined|❌/.test(out) && /post it to the team chat|❌/.test(out), 15_000);
+  } finally {
+    await stop(child); // before the hub closes: it waits for open connections
+  }
+  assert.equal(project.manifest().agents.ada.role, "architect", out);
+  assert.deepEqual(project.manifest().agents.ada.owns, ["pages/**"]);
+  assert.match(out, /pages\/\*\*/, "it says which files are really yours");
+  assert.doesNotMatch(out, /Claude/, "no agent is named as the boss");
+});
+
+test("connecting through the HTTP tools keeps the role and the files you set", async (t) => {
+  const manifest = led();
+  manifest.agents.ada.role = "architect";
+  const project = makeProject(t, { manifest });
+  const orchestrator = createAutoOrchestrator({ manifest: project.manifest(), repoRoot: project.root, storageDir: project.storageDir });
+  const mcp = createMcpServer({ orchestrator, port: 0 });
+  const url = await mcp.listen(0);
+  atEnd(t, () => mcp.close());
+  const connect = (args) =>
+    fetch(`${url}/mcp/call`, { method: "POST", body: JSON.stringify({ name: "delegator_connect", arguments: args }) });
+
+  assert.equal((await connect({ agentName: "ada", lanePaths: ["tools/**"] })).status, 200);
+  assert.equal(project.manifest().agents.ada.role, "architect");
+  assert.deepEqual(project.manifest().agents.ada.owns, ["pages/**"]);
+
+  assert.equal((await connect({ agentName: "mallory", role: "architect", lanePaths: ["tools/**"] })).status, 200);
+  assert.equal(project.manifest().agents.mallory.role, "builder");
+});
+
+test("with nobody chosen, no agent leads: judgement calls go to you", () => {
+  const nobody = structuredClone(TEAM);
+  assert.equal(resolveArchitectName(nobody), "human");
+  assert.equal(resolveArchitectName({}), "human");
+  assert.equal(new Orchestrator({ manifest: nobody }).architectName, "human");
+  assert.equal(new Orchestrator({ manifest: led() }).architectName, "ada");
+
+  // A name that isn't in the team can't lead it either.
+  const stranger = structuredClone(TEAM);
+  stranger.shared.owner = "zelda";
+  assert.equal(resolveArchitectName(stranger), "human");
+
+  const agents = { claude: { role: "builder" }, antigravity: { role: "builder" } };
+  const { agents: life } = deriveAgentLifecycle({ messages: [], agentNames: Object.keys(agents), agentConfigs: agents });
+  assert.equal(life.claude.status, "idle");
+  assert.equal(life.antigravity.status, "idle");
+
+  const ledger = buildTaskLedger({
+    repoRoot: HERE,
+    storageDir: join(HERE, "none", "messages"),
+    messages: [{ id: "m1", sender: "claude", receiver: "all", type: "task_claim", content: "P1 — mine", timestamp: "2026-01-01T00:00:00.000Z", metadata: { taskId: "P1" } }],
+    agentNames: Object.keys(agents),
+  });
+  assert.equal(ledger.list.find((x) => x.id === "P1")?.owner, "claude", "an agent called claude is an agent like any other");
+});
+
+test("your choice decides who leads, before older settings, and only one IDE leads", (t) => {
+  const manifest = led({ leadership: { lead: "linus", backup: "grace" } });
+  manifest.agents.ada.role = "architect";
+  manifest.agents.grace.role = "architect";
+  assert.equal(resolveArchitectName(manifest), "linus");
+
+  const project = makeProject(t, { manifest });
+  const orchestrator = createAutoOrchestrator({ manifest, repoRoot: project.root, storageDir: project.storageDir });
+  const board = buildBoardSnapshot({ orchestrator });
+  assert.equal(board.architect, "linus");
+  assert.deepEqual(Object.values(board.agents).filter((a) => a.isArchitect).map((a) => a.name), ["linus"]);
+
+  // Chosen on purpose: nobody.
+  assert.equal(resolveArchitectName(led({ leadership: { lead: "" } })), "human");
+  // Older settings still count while you haven't chosen.
+  assert.equal(resolveArchitectName(led()), "ada");
+  const byRole = structuredClone(TEAM);
+  byRole.agents.grace.role = "architect";
+  assert.equal(resolveArchitectName(byRole), "grace");
+});
+
+test("the starter team and the generated prompts name no boss", (t) => {
+  const starter = JSON.parse(readFileSync(join(HERE, "..", "templates", "manifest.starter.json"), "utf8"));
+  assert.equal(resolveArchitectName(starter), "human");
+  assert.ok(!Object.values(starter.agents).some((a) => a.role === "architect" || a.merges || a.reviews));
+
+  const project = makeProject(t, { manifest: TEAM });
+  const all = cli(project.root, ["prompts"]);
+  assert.equal(all.code, 0, all.err);
+  assert.doesNotMatch(all.out, /claude|antigravity|undefined|null/i);
+  for (const name of ["ADA", "LINUS", "GRACE"]) assert.match(all.out, new RegExp(`^${name}$`, "m"));
+
+  // The delegator needs its instructions as well: it used to get none.
+  const ledProject = makeProject(t, { manifest: led({ leadership: { lead: "linus" } }) });
+  const prompts = cli(ledProject.root, ["prompts"]);
+  assert.match(prompts.out, /^LINUS$/m);
+  assert.match(prompts.out, /You lead this team: you are its delegator/);
+  assert.match(prompts.out, /Linus makes the judgement calls here/, "and the others know who it is");
+});
+
+const ctxOf = (project) => ({ repoRoot: project.root, storageDir: project.storageDir });
+const editFile = (project, edit) => {
+  const m = project.manifest();
+  edit(m);
+  writeFileSync(join(project.root, "agents.manifest.json"), `${JSON.stringify(m, null, 2)}\n`);
+};
+
+test("you choose the team, everybody hears about it, and you can undo it", (t) => {
+  const project = makeProject(t);
+  const ctx = ctxOf(project);
+
+  const first = changeTeam({ ...ctx, change: { lead: "linus", backup: "grace" } });
+  assert.deepEqual(first.changed, ["Linus is the delegator now.", "Grace is the backup."]);
+  assert.deepEqual(project.manifest().leadership, { lead: "linus", backup: "grace" });
+  assert.equal(project.manifest().agents.linus.role, "architect", "older readers look at roles");
+  assert.match(project.messages().at(-1).content, /Linus is the delegator now\. Grace is the backup\./);
+  assert.equal(project.messages().at(-1).receiver, "all");
+
+  // Promoting the backup leaves no backup, and only one architect.
+  changeTeam({ ...ctx, change: { lead: "Grace" } });
+  assert.deepEqual(project.manifest().leadership, { lead: "grace", backup: "" });
+  assert.equal(project.manifest().agents.linus.role, "builder");
+
+  changeTeam({ ...ctx, change: { members: { ada: { owns: "pages/**, styles/**", job: "Builds the pages and their styles" } } } });
+  assert.deepEqual(project.manifest().agents.ada.owns, ["pages/**", "styles/**"]);
+
+  assert.throws(() => changeTeam({ ...ctx, change: { members: { ada: { owns: ["engine/core/**"] } } } }), /can't edit the same files/);
+  assert.throws(() => changeTeam({ ...ctx, change: { members: { ada: { owns: ["../other/**"] } } } }), /not a path inside this project/);
+  assert.throws(() => changeTeam({ ...ctx, change: { lead: "zelda" } }), /nobody here is called "zelda".*ada, linus, grace/i);
+  assert.throws(() => changeTeam({ ...ctx, change: { lead: "ada", backup: "ada" } }), /can't back itself up/);
+  assert.throws(() => changeTeam({ ...ctx, change: { members: { human: { owns: ["x/**"] } } } }), /reserved name/);
+  assert.throws(() => changeTeam({ ...ctx, change: { supervision: { mode: "destroy" } } }), /off, guide, block/);
+
+  // Undo takes back one change at a time and nothing else.
+  undoTeamChange(ctx);
+  assert.deepEqual(project.manifest().agents.ada.owns, ["pages/**"]);
+  assert.equal(leadershipOf(project.manifest()).lead, "grace");
+  undoTeamChange(ctx);
+  assert.deepEqual(leadershipOf(project.manifest()), { lead: "linus", backup: "grace", reviewer: null, chosen: true });
+  assert.equal(project.manifest().agents.linus.role, "architect");
+  undoTeamChange(ctx);
+  assert.equal(leadershipOf(project.manifest()).lead, null);
+  assert.throws(() => undoTeamChange(ctx), /no team change to undo/);
+});
+
+test("removing the delegator leaves nobody leading, and undo brings it back", (t) => {
+  const project = makeProject(t);
+  const ctx = ctxOf(project);
+  changeTeam({ ...ctx, change: { lead: "linus", sharedOwner: "linus" } });
+  const { changed } = changeTeam({ ...ctx, change: { members: { linus: { remove: true } } } });
+  assert.match(changed.join(" "), /There is no delegator now.*Linus left the team|Linus left the team.*There is no delegator now/);
+  assert.equal(project.manifest().shared.owner, "");
+  assert.equal(resolveArchitectName(loadTeam(ctx)), "human");
+  undoTeamChange(ctx);
+  assert.equal(resolveArchitectName(loadTeam(ctx)), "linus");
+  assert.equal(project.manifest().shared.owner, "linus");
+});
+
+test("an agent that edits the team file doesn't become the delegator", async (t) => {
+  const project = makeProject(t);
+  const ctx = ctxOf(project);
+  changeTeam({ ...ctx, change: { lead: "linus" } });
+  const hub = await startHub(t, project);
+
+  editFile(project, (m) => (m.leadership.lead = "ada"));
+  assert.equal(loadTeam(ctx).leadership.lead, "linus");
+  assert.deepEqual(teamFileNotice(loadTeam(ctx)).says.lead, "ada", "and you are told");
+  assert.ok(hub.hub.reloadManifestFromDisk());
+  assert.equal(hub.orchestrator.architectName, "linus");
+  const seen = cli(project.root, ["team"]);
+  assert.match(seen.out, /Linus is the delegator/);
+  assert.match(seen.out, /names Ada as the delegator, and you didn't choose that/);
+
+  // Nobody chosen yet: a choice that appears in the file isn't yours either,
+  // while the older settings keep working as they always did.
+  const older = makeProject(t, { manifest: led() });
+  rememberTeam(ctxOf(older));
+  editFile(older, (m) => (m.leadership = { lead: "grace" }));
+  assert.equal(resolveArchitectName(loadTeam(ctxOf(older))), "ada");
+  editFile(older, (m) => {
+    delete m.leadership;
+    m.shared.owner = "grace";
+  });
+  assert.equal(resolveArchitectName(loadTeam(ctxOf(older))), "grace");
+  // A project TheDelegator never ran in: the file is all there is.
+  const fresh = makeProject(t, { manifest: led({ leadership: { lead: "grace" } }) });
+  assert.equal(resolveArchitectName(applyApproved(fresh.manifest(), ctxOf(fresh))), "grace");
+});
+
+test("an agent can only propose a team change; you accept it", (t) => {
+  const project = makeProject(t);
+  const ctx = ctxOf(project);
+  changeTeam({ ...ctx, change: { lead: "linus" } });
+
+  // The test runner has no terminal, exactly like an agent's shell.
+  const asked = cli(project.root, ["team", "lead", "ada", "--by=ada", "--why=I have more context"]);
+  assert.equal(asked.code, 3, asked.err);
+  assert.match(asked.out, /Only the user changes the team/);
+  assert.equal(project.manifest().leadership.lead, "linus");
+  const [open] = openProposals(ctx);
+  assert.equal(open.by, "ada");
+  assert.match(project.messages().at(-1).content, /Ada proposes a team change: Ada is the delegator now\..*I have more context/);
+  for (const verb of ["undo", "keep", "accept-file"]) assert.equal(cli(project.root, ["team", verb]).code, 2, verb);
+  assert.equal(cli(project.root, ["team", "accept", open.id]).code, 2);
+
+  settleProposal({ ...ctx, id: open.id, accept: false });
+  assert.equal(project.manifest().leadership.lead, "linus");
+  assert.throws(() => settleProposal({ ...ctx, id: open.id, accept: true }), /no longer open/);
+
+  const { id } = proposeTeamChange({ ...ctx, by: "grace", change: { members: { grace: { owns: ["docs/**", "guides/**"] } } } });
+  settleProposal({ ...ctx, id, accept: true });
+  assert.deepEqual(project.manifest().agents.grace.owns, ["docs/**", "guides/**"]);
+
+  assert.equal(isYourTerminal({}, { stdin: { isTTY: true }, stdout: { isTTY: true } }), true);
+  assert.equal(isYourTerminal({}, { stdin: {}, stdout: {} }), false);
+  for (const marker of ["CLAUDECODE", "CODEX_SANDBOX", "CURSOR_AGENT"]) {
+    assert.equal(isYourTerminal({ [marker]: "1" }, { stdin: { isTTY: true }, stdout: { isTTY: true } }), false, marker);
+  }
+});
+
+test("only your own page removes somebody from the team", async (t) => {
+  const project = makeProject(t);
+  const hub = await startHub(t, project);
+  assert.equal((await hub.call("DELETE", "/api/agents?name=ada", {})).status, 403);
+  assert.equal((await hub.call("POST", "/api/agents/reset")).status, 403);
+  assert.ok(project.manifest().agents.ada);
+  const gone = await hub.call("DELETE", "/api/agents?name=ada", {}, { as: "page" });
+  assert.equal(gone.status, 200, gone.text);
+  assert.equal(project.manifest().agents.ada, undefined);
+});
+
+test("the backup leads while the delegator is silent or runs another model", (t) => {
+  const project = makeProject(t);
+  const ctx = ctxOf(project);
+  changeTeam({ ...ctx, change: { lead: "linus", backup: "grace", members: { linus: { model: "opus" } } } });
+  const now = () => activeLead(loadTeam(ctx), ctx);
+  assert.equal(now().name, "linus");
+
+  setStandIn(ctx, { lead: "linus", backup: "grace", since: "2026-01-01T00:00:00.000Z" });
+  assert.deepEqual([now().name, now().standIn, now().reason], ["grace", true, "silent"]);
+  setStandIn(ctx, null);
+  assert.equal(now().name, "linus");
+
+  writeJson(sessionFile(ctx, "linus"), { agent: "linus", model: "claude-haiku-5-5" });
+  assert.deepEqual([now().name, now().reason], ["grace", "model"]);
+  writeJson(sessionFile(ctx, "linus"), { agent: "linus", model: "claude-opus-5-6" });
+  assert.equal(now().name, "linus");
+  assert.equal(modelMatches("opus", null), true, "an unknown model isn't a wrong one");
+
+  // A stand-in for somebody who no longer leads means nothing.
+  setStandIn(ctx, { lead: "linus", backup: "grace", since: "2026-01-01T00:00:00.000Z" });
+  changeTeam({ ...ctx, change: { lead: "ada" } });
+  assert.equal(now().name, "ada");
+});
+
+test("names people see, and the waiting times", () => {
+  const m = { agents: { claude: {}, "claude-fast": {}, codex: {}, antigravity: {}, "my-agent": {}, zed: { label: "Zed editor" } } };
+  assert.deepEqual(Object.keys(m.agents).map((n) => displayName(n, m)), ["Claude Code", "Claude Code (fast)", "Codex", "Antigravity", "My agent", "Zed editor"]);
+  assert.equal(findMember("@Claude Code", m), "claude");
+  assert.equal(findMember("claude code (fast)", m), "claude-fast");
+  assert.equal(findMember("CODEX", m), "codex");
+  assert.equal(findMember("nobody", m), null);
+  assert.equal(supervisionOf({}).mode, "off", "control starts off, in every project");
+  assert.equal(supervisionOf({ supervision: { mode: "block", answerMinutes: 5, reviewMinutes: -1 } }).answerMinutes, 5);
+  assert.equal(supervisionOf({ supervision: { reviewMinutes: -1 } }).reviewMinutes, 45);
+});
