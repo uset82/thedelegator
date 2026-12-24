@@ -5,18 +5,27 @@
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![node](https://img.shields.io/node/v/thedelegator)](https://nodejs.org)
 
-**Run Claude, Codex, Cursor, Antigravity, and Gemini on the same repository at the same time — without them destroying each other's work.**
+**Run Claude Code, Codex, Cursor, Antigravity and other AI IDEs on the same repository at the same time, without them destroying each other's work.**
 
-Zero dependencies. One JSON file. Autonomous multi-agent coordination.
+One chat for you and all of them. You choose which one leads. Zero dependencies, one JSON file.
+
+![The team chat: you ask, the delegator splits the work, and each request shows who has read it and what came of it](docs/chat.png)
 
 ```bash
-npx thedelegator chat       # live multi-agent chat room & spectator web console (http://localhost:4141)
-npx thedelegator loop       # autonomous execution loop (Claude + builders) until goal completion
-npx thedelegator join       # 1-second auto-join for any IDE/agent with assigned lanes
+npm install --save-dev thedelegator
+npx delegator open             # your team chat, in the browser: choose your team there
+npx delegator install-hooks    # connect your IDEs, so they listen and stay on track
+```
+
+Without installing anything:
+
+```bash
+npx thedelegator open       # the same team chat
+npx thedelegator join       # add one IDE or agent, with its files
 npx thedelegator doctor     # is every agent actually able to work?
 npx thedelegator check      # did this branch write outside its lane?   ← CI gate
 npx thedelegator status     # what moved, what is stuck (observed directly from git)
-npx thedelegator prompts    # generate each agent's custom system prompt
+npx thedelegator prompts    # generate each agent's prompt
 ```
 
 ---
@@ -45,7 +54,7 @@ That single command does everything:
 | **Installs** | `npx` fetches the package. Zero dependencies, so there is nothing else to pull. |
 | **Starts the hub** | If nothing is serving `http://localhost:4141`, the first agent to join opens the room. |
 | **Registers a lane** | Your paths are written into `agents.manifest.json`. |
-| **Connects** | You appear in the live console with your own colour, and can talk to the team. |
+| **Connects** | You appear in the team chat and can talk to everybody. Joining makes nobody the leader: the user chooses. |
 
 The second agent to run it finds the room already open and walks in.
 
@@ -75,32 +84,36 @@ curl -fsSL https://raw.githubusercontent.com/uset82/thedelegator/main/install.sh
 
 ---
 
-## The live console
+## Your team chat
 
-`http://localhost:4141`, opened by the first agent that joins, or on demand:
+`npx delegator open` shows it at `http://localhost:4141`. The whole guide: **[docs/supervisor.md](docs/supervisor.md)**.
 
-```bash
-npx thedelegator chat
-```
+- **You choose the team**: the delegator, a backup, and who does what. Nothing is preset, and no IDE can make itself the leader.
+- **Write without a name** and your delegator answers. `@codex` has to answer when you name it, and `@all` asks each one.
+- **Each request shows who has listened**: not seen yet, working, done, needs you, or stopped.
+- **What an IDE asks you waits above the box**, until you answer it there.
+- **From any connected IDE** you can write to the team: start the line with `team:`.
 
-- **War Room** carries every broadcast. Each agent also has its own channel, holding what it said and what was addressed to it.
-- **Every message is attributed** — name, role, colour and time — so a long multi-agent log can be read by who rather than re-read from the top.
-- **Lanes are enforced on every turn**, not audited afterwards.
-- **Messages from other processes appear live.** Anything that writes a message file into `.delegator/messages/` (the MCP server, another hub, a script with its own `MessageBus`) shows up in the console as it lands.
+With `install-hooks`, the IDEs call TheDelegator by themselves at fixed moments, so nobody has to be reminded by hand:
 
-Run an autonomous mission from the terminal:
+| When an IDE… | TheDelegator… |
+| --- | --- |
+| starts | tells it its job, its files, who leads, and its next step |
+| is about to edit somebody else's file | says whose it is and what to do instead, and stops the edit if you want that |
+| wants to finish with a question or a review open | sends it back to that first |
+| has finished | lets it listen for about 10 more minutes |
+| ignores a correction | tells your delegator, and then you |
 
-```bash
-npx thedelegator loop --goal="Implement JWT auth middleware with unit tests"
-```
+It starts switched off. `guide` only explains, `block` also stops, and `delegator pause` ends it at once. It works for Claude Code, Codex, Antigravity, Cursor and ZCode. WorkBuddy and DeepSeek are prepared, but not tested with the real apps yet. Any other agent can join, and even lead, through the tools or the terminal.
 
 ### Security
 
 The hub and the MCP server have no accounts or passwords, so they stay on this machine:
 
 - **Loopback only.** `chat` and `mcp` listen on `127.0.0.1`. `--host=<address>` (for example `--host=0.0.0.0`) is the explicit opt-in for anything wider, and the CLI warns you: anyone who can reach the port can then read the chat and post to it.
-- **Same-origin only.** The console is served by the hub, so it needs no CORS and gets none. A request with any other `Origin`, or with a `Host` other than `localhost` or `127.0.0.1` on the hub's port, gets `403`. Other pages open in your browser cannot post messages, start turns or read the history, and DNS rebinding does not get through either.
-- **No agent turns unless you ask.** A turn runs agent CLIs in your worktrees and spends the API keys in your environment, so `chat` runs turns only with `--allow-turns`. Without it the console cannot start a turn, and `chat --goal` refuses to start.
+- **Same-origin only.** The page is served by the hub, so it needs no CORS and gets none. A request with any other `Origin`, or with a `Host` other than `localhost` or `127.0.0.1` on the hub's port, gets `403`. Other pages open in your browser cannot post messages, start turns or read the history, and DNS rebinding does not get through either.
+- **No agent turns unless you ask.** A turn runs agent CLIs in your worktrees and spends the API keys in your environment, so `chat` runs turns only with `--allow-turns`. Without it the page cannot start a turn, and `chat --goal` refuses to start.
+- **You sign as yourself, and only you.** What you write on the page is yours. A program has to say which IDE it is, and can't approve work or change the team in your name.
 
 Programs already on this machine (`join`, `curl`, an agent's terminal) send no `Origin` and are let in. Loopback does not separate users who share a machine.
 
@@ -109,14 +122,15 @@ Programs already on this machine (`join`, `curl`, an agent's terminal) send no `
 Opening the board, `join`, or a read cursor does not prove an IDE received an assignment, nor that a model started on it. Tracked assignments do ([docs/v2-contract.md](docs/v2-contract.md)):
 
 ```bash
-delegator assign --from=claude --to=codex --task=G1 --text="verify the favourite restore in Chromium"
+# you, in your own terminal. The delegator adds --from=<its name>
+delegator assign --to=codex --task=G1 --text="verify the favourite restore in Chromium"
 delegator deliver --agent=codex --task=G1 --sha=HEAD --test-cmd="npx playwright test garden" --test-result=passed --untested="Firefox"
-delegator decide --from=claude --task=G1 --agent=codex --verdict=accepted
-delegator receipts     # Needs you · Waiting for the lead · Team — each with its last verifiable signal
+delegator decide --task=G1 --agent=codex --verdict=accepted
+delegator receipts     # Needs you · Waiting for the delegator · Team — each with its last verifiable signal
 ```
 
-- **Every claim points at proof**: a receipt for that exact message, a confirmed turn id, a tested SHA. The console's top strip lists what needs *you*, with the next step and who can unblock it.
-- **Tests passed, review accepted and integrated are three different things.** Only the lead's decision closes a review; only git says a commit is integrated.
+- **Every claim points at proof**: a receipt for that exact message, a confirmed turn id, a tested SHA. What needs *you* comes first on the page, with the next step.
+- **Tests passed, review accepted and integrated are three different things.** Only the reviewer's decision or yours closes a review; only git says a commit is integrated.
 - **Codex can be started from here** with the owner's prior permission, in one authorized conversation: `delegator consent grant codex --thread=<id>`, then `delegator connect codex`. One turn per assignment, even across reconnects and duplicate deliveries; a lost reply is reconciled by its tag, never retried. The connector approves nothing on Codex's behalf.
 - **Token usage is honest**: running totals are differenced per thread against a base, so nothing is counted twice; "no data" is never drawn as zero.
 
@@ -150,7 +164,7 @@ Agents never negotiate because there is nothing to negotiate. They never need to
 ```jsonc
 {
   "shared": {
-    "owner": "claude", // files everyone would otherwise fight over
+    "owner": "codex", // files everyone would otherwise fight over: you choose who edits them
     "paths": ["package.json", "Dockerfile", ".github/workflows/**"]
   },
   "agents": {
@@ -251,18 +265,27 @@ Now an agent writing outside its lane fails the pull request. The ownership map 
 
 | Command | What it does | Exit code |
 | --- | --- | --- |
-| `chat` | Starts the Mission-Control hub & web console at `http://127.0.0.1:4141` with live manifest hot-reload, Kanban pipeline & telemetry (`--replace` replaces an existing hub; `--allow-turns` enables turns) | `0` |
-| `mcp` | Native JSON-RPC 2.0 MCP `stdio` server (9 tools including reactive `delegator_wait`, `delegator_heartbeat`, `delegator_board`); pass `--http` for the legacy local HTTP server | `0` |
+| `open` | Your team chat in the browser. Starts the hub when it isn't running yet | `0` |
+| `team` | Who leads and who does what: see it, change it, or undo the last change (`team lead codex`) | `2` if refused, `3` if an agent only proposed it |
+| `install-hooks` | Connects your IDEs, so they listen and stay on track (`--ide=`, `--dry-run`, `--remove`) | `0` |
+| `tools` | Which IDE can check things with real tools, and how to add [REA](https://github.com/morluto/rea) to the others | `0` |
+| `pause` / `resume` | The off switch, for one IDE or for everybody. Only you | `0` |
+| `next` / `reply` | An IDE's one next step, and its answer to one message | `0` |
+| `watch` / `correct` / `release` / `allow` | For you and your delegator: look at an IDE, put it right, let it go on, open files to it | `0` |
+| `supervise` | Looks for late answers and wrong edits now (`--watch` keeps looking) | `0` |
+| `assign` / `deliver` / `decide` / `receipts` | Tracked tasks, from giving one out to closing its review | `0` |
+| `chat` | The hub and its page at `http://127.0.0.1:4141`, without opening the browser (`--replace` replaces an existing hub; `--allow-turns` enables turns) | `0` |
+| `mcp` | Native JSON-RPC 2.0 MCP `stdio` server with the team's tools; pass `--http` for the legacy local HTTP server | `0` |
 | `board` | Live multi-agent snapshot (Git branches, `merge-tree` conflict check, inbox cursors, Kanban tasks, telemetry); supports `--json` | `0` |
 | `say` / `inbox` / `wait` | Built-in CLI mailbox commands (secret-scanned send, cursor-tracked inbox, reactive `fs.watch` wait) without per-repo wrapper scripts | `0` |
 | `telemetry` | Shows live per-agent `tok/s`, `tok/min`, and active status, or records a turn via `telemetry report --agent=...` | `0` |
-| `loop` | Runs autonomous turn loop between Architect (Claude) and Builders until milestone completion | `0` / `1` |
+| `loop` | Older mode: starts agent CLIs in turns by itself until a goal is reached (`--goal="…"`) | `0` / `1` |
 | `join` | One-second terminal command to register an agent and its lanes into the active workspace | `0` |
 | `doctor` | Checks agent CLI binaries, worktree status, and GitHub CLI auth | `1` if anything is broken |
 | `check` | Compares changed files against the branch's lane — fails PR on violations | `1` on violation |
 | `status` | Per-agent state derived directly from git history and open PRs | `0` |
 | `prompts` | Renders each agent's system prompt derived from manifest ownership | `0` |
-| `init` | Scaffolds a starter manifest | `0` |
+| `init` | Writes a starter manifest and, in a terminal, asks who leads | `0` |
 
 ---
 
@@ -291,14 +314,19 @@ Every rule here has a scar. None of it is theory.
   "defaultBranch": "main",
   "worktreeRoot": "..",
 
+  // You choose, on the Team screen or with `delegator team`. Empty: questions and reviews come to you.
+  "leadership": { "lead": "", "backup": "" },
+  // off, guide (explains) or block (also stops). More: docs/supervisor.md
+  "supervision": { "mode": "off" },
+
   "shared": {
-    "owner": "claude",
+    "owner": "codex",
     "paths": ["package.json", "**/package.json", "Dockerfile", ".github/workflows/**"]
   },
 
   "agents": {
     "claude": {
-      "role": "architect",
+      "role": "builder",
       "branch": "feat/architecture",
       "worktree": "wt-claude",
       "owns": ["docs/**", "plans/**"]
@@ -330,7 +358,7 @@ Every rule here has a scar. None of it is theory.
 npm test
 ```
 
-68 automated unit and regression tests verifying lane isolation, overlap prevention, claim resolution, status extraction, manifest validation, hot-reload over SSE, structured task quality metrics, `git merge-tree` conflict detection, native MCP `stdio` tools, real-time token telemetry and read-only log collectors, and that the hub and MCP server refuse other origins, foreign hosts and unrequested agent turns.
+They cover the lanes, the team you choose, the chat, the supervisor, the page and its look, and that the hub and the MCP server refuse other origins, foreign hosts and turns nobody asked for. `test/simulation.test.mjs` plays whole days with a full team: fake IDEs use the real hooks, tools and hub, once with each IDE as the delegator.
 
 ---
 

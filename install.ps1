@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 Write-Host "===========================================================" -ForegroundColor Cyan
-Write-Host "      ⚡ Installing TheDelegator Multi-Agent Bridge        " -ForegroundColor Cyan
+Write-Host "  Installing TheDelegator" -ForegroundColor Cyan
 Write-Host "===========================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -83,9 +83,10 @@ if (Get-Command claude -ErrorAction SilentlyContinue) {
 
 Write-Host ""
 Write-Host "===========================================================" -ForegroundColor Green
-Write-Host "  ⚡ TheDelegator is Ready and Connected!" -ForegroundColor Green
+Write-Host "  TheDelegator is installed." -ForegroundColor Green
 Write-Host "===========================================================" -ForegroundColor Green
 Write-Host ""
-Write-Host "Start the Live Chat Hub:"
-Write-Host "    delegator chat" -ForegroundColor Cyan
+Write-Host "In your project's folder:"
+Write-Host "    delegator open            your team chat, in the browser" -ForegroundColor Cyan
+Write-Host "    delegator install-hooks   connect your IDEs, so they listen" -ForegroundColor Cyan
 Write-Host ""

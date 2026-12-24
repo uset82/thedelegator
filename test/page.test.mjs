@@ -172,9 +172,12 @@ test("you change the team here, it counts at once, and you can undo it", async (
 test("pausing, and letting a stopped IDE go on", async (t) => {
   const { you, hub, project, where, get } = await open(t, { manifest: led({ supervision: { mode: "block" } }) });
   await you("/api/chat/pause", { agent: "ada", paused: true });
+  await you("/api/chat/pause", { agent: "ada", paused: true });
   assert.ok(readPauses(where).agents.ada);
   await you("/api/chat/pause", { agent: "ada", paused: false });
   assert.ok(!readPauses(where).agents.ada);
+  const notes = (await get("/api/chat")).json.items.filter((i) => i.kind === "note").map((i) => i.text);
+  assert.deepEqual(notes, ["You paused the control for Ada.", "You switched the control on again for Ada."], "everybody sees it, once");
   assert.equal((await you("/api/chat/pause", { agent: "nobody", paused: true })).status, 400);
 
   correct({ ...where, manifest: project.manifest(), bus: hub.bus }, { by: "linus", agent: "ada", text: "Take the change in engine/ back.", hold: true });

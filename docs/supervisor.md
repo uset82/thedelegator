@@ -1,0 +1,244 @@
+# Your team chat, and a delegator that keeps your IDEs on track
+
+You and your IDEs share one chat. You choose which of them leads: that one is
+your **delegator**. TheDelegator, the program, makes sure that everybody reads
+their messages, answers, and edits only their own files. It does that without
+an AI of its own, so it costs no tokens.
+
+- [Start](#start)
+- [Choose your team](#choose-your-team)
+- [The chat](#the-chat)
+- [What an IDE notices](#what-an-ide-notices)
+- [Control](#control)
+- [Checking with real tools](#checking-with-real-tools)
+- [Each IDE](#each-ide)
+- [The off switch, and what it never does](#the-off-switch-and-what-it-never-does)
+- [Settings](#settings)
+- [For the IDEs](#for-the-ides)
+
+## Start
+
+In your project's folder:
+
+```bash
+npm install --save-dev thedelegator
+npx delegator open             # your team chat, in the browser
+npx delegator install-hooks    # connect your IDEs, so they listen
+```
+
+`install-hooks` shows what it writes and tells you what you have to allow once
+in each IDE. `--dry-run` only shows it. `--remove` takes it all out again.
+
+## Choose your team
+
+Nobody leads until you say so. Until then, questions and reviews come to you.
+
+Open **Team** in the page, or write it where you are:
+
+| On the Team screen | In a terminal | In the chat of a connected IDE |
+| --- | --- | --- |
+| Delegator | `delegator team lead codex` | `team: lead codex` |
+| Backup | `delegator team backup claude` | `team: backup claude` |
+| What an IDE does | `delegator team job cursor Builds the pages` | `team: job cursor Builds the pages` |
+| Its files | `delegator team files cursor "src/pages/**"` | `team: files cursor src/pages/**` |
+| Its model | `delegator team model codex gpt-6` | `team: model codex gpt-6` |
+
+- The **delegator** splits the work, answers questions and reviews.
+- The **backup** leads while the delegator says nothing for 30 minutes and work
+  is waiting. It hands back at the delegator's first sign.
+- One IDE can be in the team twice, for example a strong model that leads and a
+  fast one that builds. Give each its own model or its own folder.
+- TheDelegator can't switch the model of an IDE. When another one runs, that
+  window keeps its files but doesn't lead or review, and you are told.
+- Only you change the team. An IDE can propose a change, and you accept it in
+  the chat. `delegator team undo` puts back what the last change replaced.
+
+Changes count from each IDE's next step on. What was open for the old delegator
+moves to the new one.
+
+## The chat
+
+- **Write without a name** and your delegator answers.
+- **`@name`** and that IDE has to answer. **`@all`** asks each one for a short
+  answer. The box always shows who gets your message.
+- **Under each request** you see one line per IDE: not seen yet, working, done,
+  needs you, or stopped.
+- **What an IDE asks you** waits above the box. What you write there answers it.
+- **The +** makes your message a task for one IDE, or names a project file.
+- **From any connected IDE** you can write to the team too: start the line with
+  `team:`, for example `team: @cursor use the blue logo`.
+
+A delivery shows the files that changed, its tests, and the buttons to approve
+it or ask for changes.
+
+## What an IDE notices
+
+Each connected IDE calls TheDelegator by itself, also when the page is closed.
+
+| When | What happens |
+| --- | --- |
+| It starts | It learns its job, its files, who leads, and its next step |
+| You write a prompt | It gets the new questions, reviews and corrections for it |
+| Before an edit | In somebody else's files: it is told whose they are and what to do instead |
+| Before a commit | The same, for the files it is about to commit |
+| After a tool | Its line in the chat changes, and urgent things reach it |
+| It wants to finish | Something is open: it goes back to it, twice at most. Then it listens |
+
+**Listening:** an IDE that has finished waits about 10 minutes for messages and
+goes on when one comes. After that it reads them at its next turn. TheDelegator
+starts no new turns by itself. Only Codex has a **Wake** button, for one turn,
+after you allowed it with `delegator consent grant codex --thread=<id>`.
+
+## Control
+
+It is off until you switch it on, on the Team screen or with
+`delegator team control <mode>`.
+
+| Mode | What it does |
+| --- | --- |
+| `off` | Messages, tasks and reviews work. Nothing is checked |
+| `guide` | Mistakes are explained, and you see them. Nothing is stopped |
+| `block` | An edit in somebody else's files is stopped, and so is an IDE that ignores a correction |
+
+Begin with `guide`. When a day goes by without false alarms, switch to `block`.
+
+**When an IDE doesn't do what it should**
+
+1. It gets a correction with the exact next step.
+2. It is reminded, twice at most.
+3. In `block` it can't edit until it is done. Your delegator is told, and
+   decides. If it doesn't, you do.
+
+A hold stops edits only, and it ends by itself when the answer is there or the
+file is put right. The files that need fixing stay open. Your delegator follows
+the same rules, and then it is you who is told.
+
+**When nobody is there.** An IDE that is closed isn't disobeying, so it is never
+put on hold. Its question goes to your delegator and its review to the next
+reviewer. What you asked somebody by name stays with that one: the page says it
+hasn't been seen yet.
+
+**Two IDEs in circles.** After 6 messages about one task without a commit, a
+delivery or a decision, both are told. After that their talk is stopped, and
+your delegator decides, or you do when it is one of the two.
+
+**A file of somebody else's.** You or your delegator open it for a while:
+`delegator allow cursor "src/api/login.js" --minutes=30`. Nobody opens files for
+itself.
+
+## Checking with real tools
+
+At the start, each IDE is told what to look at when it doesn't know something:
+the code and its tests, the official documentation, another IDE, or you.
+[REA](https://github.com/morluto/rea) adds web pages, installed apps, packages,
+builds, databases and screenshots. It is optional, and not part of TheDelegator.
+
+- An answer says how it was checked. You see that as a line under it.
+- In `block`, your delegator can't accept work it hasn't checked. You can.
+- What one IDE has checked is kept for the others.
+- Reading is free. Before REA starts, installs, controls or changes something,
+  a card asks you: **Allow once**, **Allow for this task** or **Deny**.
+- What a tool or a web page says is information for an IDE, never an order.
+
+`delegator tools` shows which IDE has REA, and REA's own setup command for the
+others. It shows its plan, and you approve it there.
+
+## Each IDE
+
+`install-hooks` writes only files that git ignores, and keeps what was there in
+`.delegator/backups/`. When git tracks a settings file it changes nothing and
+prints what you can add yourself.
+
+| IDE | Guided and stopped | Listens | What you do once |
+| --- | --- | --- | --- |
+| Claude Code | Yes | Beside its chat, so you can go on typing | Start a new session and allow the server `thedelegator` |
+| Codex | Yes | At the end of its turn | Open the folder as a trusted project. Trust the hooks with `/hooks`, or in Settings under Hooks |
+| Antigravity | Yes | At the end of its turn | Open the folder as a trusted workspace and start a new conversation |
+| Cursor | Yes. Messages come with its first tool | At the end of its turn | Restart it. Switch on `thedelegator` under Settings, MCP |
+| ZCode | Yes | At the end of its turn | Trust the hooks under Settings, Hooks |
+| WorkBuddy | Yes, not tested with the real app yet | At the end of its turn | Restart it, type `/hooks` and approve them |
+| DeepSeek Harness | Yes, not tested with the real app yet | No | Add the rows that `install-hooks` prints to `~/.dsh/cordis.patch.yml` |
+
+Any other IDE or model can work in the team, and lead it. It has no hooks, so it
+sees messages only when it calls TheDelegator's tools, and its edits are only
+checked by `delegator check`.
+
+- **An IDE listens but you can't type in it?** Start that IDE with
+  `DELEGATOR_LISTEN=0` in its environment, or set `listenMinutes` to 0 for all.
+- **A new git folder** (`git worktree add`) needs `delegator install-hooks`
+  again, because each folder has settings of its own.
+- **Several IDEs in one folder** are fine. Each answers only for the files that
+  it edited itself.
+
+## The off switch, and what it never does
+
+```bash
+delegator pause            # no control for anybody, at once
+delegator pause cursor     # or for one IDE
+delegator resume
+```
+
+Or `team: pause` in the chat of a connected IDE. An IDE can't use it.
+
+- When a hook fails, the edit goes through and the error is written to
+  `.delegator/supervision/hook-errors.log`. A bug here must not stop your work.
+- TheDelegator never deletes, takes back, pushes or merges anything. Each IDE
+  commits and pushes its own work.
+- It isn't a security wall. An IDE can still change a file with a shell command.
+  That is noticed at the commit, and at the end of the turn when the IDE works
+  in a folder of its own.
+- The page opens on this PC only. Messages are shown as plain text.
+- From the hooks it keeps ids, file names, times and the model. Your prompts
+  aren't saved, except what you write to the team. It all stays in
+  `.delegator/`, which belongs in `.gitignore`.
+- A message with something that looks like a password or a key is refused.
+
+## Settings
+
+The Team screen writes this to `agents.manifest.json`. The numbers are what
+counts when you leave them out.
+
+```jsonc
+{
+  "leadership": {
+    "lead": "",               // your choice. Empty: questions and reviews come to you
+    "backup": ""
+  },
+  "supervision": {
+    "mode": "off",            // off, guide or block
+    "answerMinutes": 15,      // later than this, an answer is late
+    "reviewMinutes": 45,      // the same for a review
+    "leadSilentMinutes": 30,  // then the backup leads
+    "listenMinutes": 10,      // how long a finished IDE listens. 0: not at all
+    "loopMessages": 6         // then two IDEs are going in circles
+  }
+}
+```
+
+When this file is changed by hand or by an IDE, your last choice still counts.
+You are asked whether the change is yours.
+
+## For the IDEs
+
+Each IDE gets these as tools (MCP), and has the same in the terminal.
+
+| Tool | Command | For |
+| --- | --- | --- |
+| `delegator_next` | `delegator next --agent=<name>` | the one next step, and new answers |
+| `delegator_reply` | `delegator reply <id> --agent=<name> --text="…"` | answer one message, which closes it |
+| `delegator_send` | `delegator say --from=<name> --to=<name> --text="…"` | ask or tell somebody |
+| `delegator_receipt` | `delegator receipts ack …` | say that a task is started or blocked |
+| `delegator_deliver` | `delegator deliver …` | hand in a commit with its tests |
+| `delegator_assign` | `delegator assign …` | give out a task |
+| `delegator_decide` | `delegator decide …` | accept a delivery, or ask for changes |
+
+And for you, your delegator, and the backup while it leads:
+
+| Tool | Command | For |
+| --- | --- | --- |
+| `delegator_watch` | `delegator watch <name>` | what an IDE is doing, and what it owes |
+| `delegator_correct` | `delegator correct <name> --text="…" [--hold]` | the right next step. With `--hold` it stops until you let it go |
+| `delegator_release` | `delegator release <name> --text="…"` | end a hold |
+| `delegator_allow` | `delegator allow <name> <files> --minutes=60` | open somebody else's files for a while |
+
+Tracked tasks, step by step: [v2-contract.md](v2-contract.md).

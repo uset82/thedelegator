@@ -1,5 +1,9 @@
 # TheDelegator v2 — the contract
 
+How tracked work is proven, from the assignment to the review. For the chat, the
+team you choose and the control, read [supervisor.md](supervisor.md). Since then
+"the lead" in this file means the delegator you chose, or you while nobody leads.
+
 One document for the two improvement plans written after the StrudelAI run:
 
 - **Antigravity's plan** (`thedelegator_v2_plan.md`): native MCP over stdio, a hub
@@ -160,18 +164,17 @@ Accounting rules, each one tested:
 Opening the board must answer, without opening any chat: who is working, who is
 waiting for the lead, and who needs the owner.
 
-1. **Top strip — "Needs you · N"**: every assignment whose `waitingOn` is the
+1. **What needs you comes first**: every assignment whose `waitingOn` is the
    owner, with the reason and the next step ("DeepSeek has D7. Its IDE cannot
    start the turn. Next: open the task in the IDE.").
 2. **Team**: stable order (lead first), each agent with its task, state and its
    *last verifiable signal* — what proves it and when.
 3. **Detail**: next step and who owns it first; then timed events, tests, branch
-   and SHA; usage last. "Waiting for Claude" and "Needs you" are different labels.
+   and SHA; usage last. "Waiting for the delegator" and "Needs you" are different labels.
    Text and icons, not color alone; keyboard reachable; a reconnect never moves focus.
    A next step carries no running age ("after 7 min"): the last signal's time says
    how long, and text that changes every minute is re-announced by screen readers.
-4. **Narrow windows** keep the same order: the strip first, the roster folded
-   behind ☰, the stream after.
+4. **Narrow windows** keep the same order, with the list of chats folded into a menu.
 
 ## Using it
 
@@ -180,15 +183,15 @@ waiting for the lead, and who needs the owner.
 delegator consent grant codex --thread=<codex thread id>
 delegator connect codex            # leave running: starts Codex's assigned turns, one at a time
 
-# lead
-delegator assign --from=claude --to=codex --task=G1 --text="verify in Chromium that restoring a favourite keeps the bass draft"
-delegator decide --from=claude --task=G1 --agent=codex --verdict=accepted
+# the delegator adds --from=<its name>; without it, you sign in your own terminal
+delegator assign --to=codex --task=G1 --text="verify in Chromium that restoring a favourite keeps the bass draft"
+delegator decide --task=G1 --agent=codex --verdict=accepted
 
 # agent (or the MCP tools delegator_receipt / delegator_deliver)
 delegator deliver --agent=codex --task=G1 --sha=HEAD --test-cmd="npx playwright test garden" --test-result=passed --untested="Firefox"
 
 # anyone
-delegator receipts                 # needs you · waiting for the lead · team, with the last signal of each
+delegator receipts                 # needs you · waiting for the delegator · team, with the last signal of each
 ```
 
 ## Review of v2 (`526ddb7`, `928c901`)
@@ -217,17 +220,17 @@ Left as they are, for the owner to decide:
   with `--stdin`.
 - The hub watches `.delegator/telemetry/` only if it existed at start-up.
 
-## Who does what
+## Who did what
 
-| Area | Owner |
+This is who built v2. It gives nobody a role: who leads today is what the user
+chose on the Team screen.
+
+| Area | Built by |
 | --- | --- |
-| Contract (this file, protocol, receipts, usage rules), review, integration | Claude (lead) |
-| Hub delivery and recovery: hot reload, server routes, ledger, telemetry | Antigravity (second lead) |
+| Contract (this file, protocol, receipts, usage rules), review, integration | Claude |
+| Hub delivery and recovery: hot reload, server routes, ledger, telemetry | Antigravity |
 | The Codex connector in its own IDE and the board UI | Codex |
 | Sample events, counter tests, diagnosis guide | DeepSeek |
-
-Shared files (`bin/delegator.mjs`, `lib/board.mjs`, `lib/mcp-stdio.mjs`,
-`templates/ui/index.html`) take one writer at a time; announce before editing.
 
 ## The pilot (Claude Code → Codex, case "Garden")
 
