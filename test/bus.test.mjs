@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MessageBus } from "../lib/bus.mjs";
-import { eventually, postFromAnotherProcess } from "./helpers.mjs";
+import { watchFolder } from "../lib/store.mjs";
+import { emptyFolder, eventually, postFromAnotherProcess } from "./helpers.mjs";
 
 const removeDir = (dir) => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
@@ -134,4 +135,25 @@ test("REGRESSION: messages published in the same millisecond reload in the order
   } finally {
     removeDir(dir);
   }
+});
+
+test("REGRESSION: deleting the folder while the page is open loses no message and keeps no processor busy", async (t) => {
+  // Windows reports a deleted folder thousands of times a second, and what you
+  // wrote after that only stayed in memory: no IDE ever saw it.
+  const dir = join(emptyFolder(t), "messages");
+  const bus = new MessageBus({ storageDir: dir, persist: true, watch: true });
+  let told = 0;
+  const watcher = watchFolder(dir, () => told++);
+  t.after(() => {
+    bus.close();
+    watcher.close();
+  });
+
+  removeDir(dir);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.ok(told < 20, `${told} reports of one deleted folder`);
+
+  bus.publish({ sender: "human", receiver: "codex", content: "Still here" });
+  const reader = new MessageBus({ storageDir: dir, persist: true });
+  assert.deepEqual(reader.getHistory().map((m) => m.content), ["Still here"]);
 });
