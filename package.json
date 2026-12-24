@@ -19,6 +19,7 @@
   "files": [
     "bin/",
     "lib/",
+    "!lib/report.local.mjs",
     "templates/",
     "README.md",
     "CHANGELOG.md",

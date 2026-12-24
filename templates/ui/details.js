@@ -55,6 +55,7 @@ function list() {
   const count = { board: all.tasks.filter((t) => t.column !== "done").length, messages: all.messages };
   return [
     VIEWS.map(([id, say, pic]) => h("a", { class: "row", key: id, href: `#${id}`, "aria-current": ui.view === id ? "page" : null }, h("span", { class: "pic" }, icon(pic)), h("span", { class: "row-name" }, say), count[id] > 0 && h("small", null, count[id].toLocaleString("en")))),
+    h("a", { class: "row", key: "tokens", href: "/tokens.html" }, h("span", { class: "pic" }, icon("external-link")), h("span", { class: "row-name" }, "Tokens")),
     all.folders.length > 0 && h("p", { class: "group", key: "folders" }, "What each IDE changed"),
     all.folders.map((f) => h("a", { class: "row", key: `folder-${f.name}`, href: `#folder/${f.name}`, "aria-current": ui.view === "folder" && ui.who === f.name ? "page" : null }, h("span", { class: "who" }, face(person(f.name))), h("span", { class: "row-name" }, person(f.name).show, h("small", null, folderSay(f))))),
   ];

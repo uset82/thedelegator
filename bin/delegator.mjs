@@ -13,23 +13,26 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
-import { join, dirname, resolve } from "node:path";
+import { join, dirname, resolve, relative } from "node:path";
+import { resolveWorktree } from "../lib/worktree-layout.mjs";
 import { fileURLToPath } from "node:url";
 import { findViolations, assertDisjoint } from "../lib/lanes.mjs";
 import { probeAgents } from "../lib/tools.mjs";
-import { buildBoardSnapshot, containsSecret } from "../lib/board.mjs";
+import { buildBoardSnapshot, containsSecret, resolveArchitectName } from "../lib/board.mjs";
 import { createAutoOrchestrator } from "../lib/orchestrator.mjs";
 import { createBridgeServer } from "../lib/server.mjs";
 import { joinChatRoom } from "../lib/client.mjs";
 import { createMcpServer } from "../lib/mcp.mjs";
 import { createMcpStdioHandler, startMcpStdio } from "../lib/mcp-stdio.mjs";
-import { createLocalLogCollector } from "../lib/collectors.mjs";
 import { buildTelemetrySnapshot, recordHeartbeat, recordTelemetrySample } from "../lib/telemetry.mjs";
 import { DEFAULT_HOST, exposureWarning, isLoopback } from "../lib/security.mjs";
+import { projectPerformance, projectUsage, recordProjectUsage } from "../lib/project-usage.mjs";
+import { collectUsage } from "../lib/usage-collector.mjs";
 import { buildAttention } from "../lib/assignments.mjs";
+import { assertSlotOperator } from "../lib/zcode-operator.mjs";
 import { createContractCommands, renderAttention } from "../lib/contract-cli.mjs";
 import { findProject, noProjectMessage, rootFlag } from "../lib/project-root.mjs";
-import { buildPrompt } from "../lib/prompts.mjs";
+import { buildPrompt, cliCommand } from "../lib/prompts.mjs";
 import { HUMAN, agentShell, applyApproved, displayName, findMember, isYourTerminal, leadershipOf, loadTeam, memberNames, supervisionOf, validNames } from "../lib/team.mjs";
 import { askForTeam, createTeamCommands, writeEmptyTeam } from "../lib/team-cli.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
@@ -109,7 +112,7 @@ function warnIfExposed(server, { host, what, allowTurns = false }) {
 
 function findRepoRoot(start = process.cwd()) {
   const top = git(["rev-parse", "--show-toplevel"], start);
-  return top || start;
+  return top ? resolve(top) : start;
 }
 
 /**
@@ -163,7 +166,9 @@ function cmdCheck(argv) {
   // Compare the checkout this runs in, not the main folder the team file is in.
   const { manifest: m, folder: checkDir } = loadManifest();
   const agentArg = argv.find((a) => a.startsWith("--agent="))?.split("=")[1];
-  const base = argv.find((a) => a.startsWith("--base="))?.split("=")[1] ?? `origin/${m.defaultBranch}`;
+  const rawBase = argv.find((a) => a.startsWith("--base="))?.split("=")[1];
+  const defaultOriginBase = `origin/${m.defaultBranch}`;
+  const base = rawBase ?? (git(["rev-parse", "--verify", "--quiet", defaultOriginBase], checkDir) ? defaultOriginBase : m.defaultBranch);
 
   const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], checkDir);
   const agent = agentArg ?? Object.entries(m.agents).find(([, a]) => a.branch === branch)?.[0];
@@ -317,7 +322,7 @@ function cmdBoard(argv) {
   }
 
   console.log(
-    `\n${C.bold("⚡ TheDelegator — Four-Agent Command Board")} · ${C.cyan(snap.project)} ${C.dim(`(integration: ${snap.integrationBranch})`)}\n`,
+    `\n${C.bold("⚡ TheDelegator — Command Board")} · ${C.cyan(snap.project)} ${C.dim(`(integration: ${snap.integrationBranch})`)}\n`,
   );
   // What needs the owner comes first; then the rest of the team.
   if (attention.assignments.length) console.log(`${renderAttention(attention, C)}\n`);
@@ -339,7 +344,7 @@ function cmdBoard(argv) {
             ? C.cyan
             : C.green;
 
-    console.log(`  ${roleBadge} ${C.bold(name.padEnd(12))} ${stateColor(a.lifecycle.statusLabel.padEnd(28))} │ ${gitPart} │ inbox: ${inboxPart}`);
+    console.log(`  ${roleBadge} ${C.bold((a.displayName || name).padEnd(12))} ${stateColor(a.lifecycle.statusLabel.padEnd(28))} │ ${gitPart} │ inbox: ${inboxPart}`);
   }
 
   console.log("");
@@ -378,7 +383,7 @@ function cmdDoctor() {
   const wt = git(["worktree", "list"], root);
   for (const [name, a] of Object.entries(m.agents)) {
     if (!a.worktree) continue;
-    const path = resolve(root, m.worktreeRoot ?? "..", a.worktree);
+    const path = resolveWorktree(root, m, a);
     if (!existsSync(path)) {
       bad(`${name}: ${a.worktree} missing — git worktree add ${join(m.worktreeRoot ?? "..", a.worktree)} -b ${a.branch}`);
       continue;
@@ -416,15 +421,74 @@ function cmdDoctor() {
   }
 }
 
+/** Stopping halfway, or going on with somebody else's work. */
+function handoverHelp(name, root) {
+  const run = cliCommand(root);
+  return [
+    "WHEN WORK CHANGES HANDS:",
+    `  ${run} checkpoint --agent=${name} --task=<ID> --yield   save where you are before your tokens or context run out`,
+    `  ${run} recover --task=<ID>   look at the last commit and the checkpoint before you take a task over`,
+  ];
+}
+
+/** The prompt for a team of equal co-leaders (`"leadership": { "mode": "collaborative" }`). */
+function coLeaderPrompt(name, m, root) {
+  const a = m.agents[name];
+  const run = cliCommand(root);
+  const ownerName = m.leadership?.owner || "the project owner";
+  const steward = m.shared?.owner || resolveArchitectName(m);
+  const shared = m.shared?.paths ?? [];
+  const lane = (a.owns ?? []).map((p) => `  ${p}`).join("\n");
+  const forbidden = Object.entries(m.agents)
+    .filter(([n]) => n !== name)
+    .map(([n, o]) => `  ${(o.owns ?? []).join(", ")}  → ${n}`)
+    .join("\n");
+
+  return [
+    "READ AND ANSWER YOUR MESSAGES FIRST: when you start, before you finish, and whenever one arrives.",
+    `  ${run} next --agent=${name}                       your one next step`,
+    `  ${run} reply <message id> --agent=${name} --text="..."   answer it`,
+    "",
+    `Collaborative Co-Leadership Mode — ${ownerName} is the project owner and final decision authority.`,
+    `All ${Object.keys(m.agents).length} registered environments (${Object.keys(m.agents).join(", ")}) are equal technical co-leaders.`,
+    `Current shared-file steward (shared.owner): ${steward} (rotatable atomically via delegator transfer-lead).`,
+    "- Any co-leader may propose architecture, implement tasks in its active lane, create/delegate tasks, review another co-leader's delivery (never your own), and recover unfinished work.",
+    "- Never edit files outside your currently owned lane. To take over unfinished work from an unavailable peer, reconcile its state first (delegator recover / delegator reassign) so lane ownership transfers atomically before you edit.",
+    "",
+    `You are ${name} — ${a.title || a.role}.`,
+    a.worktree && a.worktree !== "."
+      ? `Work in ${relative(root, resolveWorktree(root, m, a))} on branch ${a.branch}. Never in the main checkout.`
+      : `Work in the checkout on branch ${a.branch}. Your lane, not a worktree, is what keeps you out of everyone else's way.`,
+    "",
+    "YOU OWN (write freely):",
+    lane,
+    ...(m.shared?.owner === name && shared.length ? [`  ${shared.join(", ")}  → SHARED (currently stewarded by you)`] : []),
+    "",
+    "YOU MUST NOT EDIT:",
+    forbidden,
+    ...(m.shared?.owner === name ? [] : [`  ${shared.join(", ")}  → SHARED, ${m.shared?.owner} only`]),
+    "",
+    "EVERY TASK:",
+    `1. Sync cleanly with ${m.defaultBranch} before starting; if recovering a peer's task, inspect their checkpoint & verified SHA first (delegator recover --task=<ID>).`,
+    `2. Save implementation checkpoints before context/token limits (delegator checkpoint --agent=${name} --task=<ID> --yield).`,
+    `3. Run: ${m.checks?.verify ?? "<the project check command>"} — must be green.`,
+    `4. Run: npx delegator check --agent=${name} — must pass. This proves you stayed in your lane.`,
+    `5. Deliver on the exact commit SHA you tested (delegator deliver --agent=${name} --task=<ID> --sha=HEAD ...).`,
+    `6. Have a peer co-leader review your delivery (delegator decide) and respect ${ownerName}'s final integration authority.`,
+  ].join("\n");
+}
+
 function cmdPrompts(argv) {
   const { manifest: m, root } = loadManifest();
   const only = argv.find((a) => !a.startsWith("-"));
   const outDir = argv.find((a) => a.startsWith("--out="))?.split("=")[1];
 
+  const collaborative = m.leadership?.mode === "collaborative" || m.leadership?.equalCoLeaders === true;
+
   // Everybody gets one, the delegator too: it used to be skipped.
   for (const name of Object.keys(m.agents)) {
     if (only && only !== name) continue;
-    const body = buildPrompt(name, m, { repoRoot: root });
+    const body = collaborative ? coLeaderPrompt(name, m, root) : [buildPrompt(name, m, { repoRoot: root }), "", ...handoverHelp(name, root)].join("\n");
 
     if (outDir) {
       mkdirSync(outDir, { recursive: true });
@@ -539,8 +603,10 @@ async function cmdChat(argv) {
   const storageDir = join(root, ".delegator", "messages");
   // Watch the folder, so messages other processes write appear live.
   const orchestrator = createAutoOrchestrator({ manifest: m, repoRoot: root, storageDir, watch: true });
-  const logCollector = createLocalLogCollector({ enabled: telemetryLogs });
-  const bridge = createBridgeServer({ orchestrator, port, host, allowTurns, logCollector });
+  const logCollector = telemetryLogs && isLoopback(host)
+    ? { collect: () => projectPerformance({repoRoot:root,storageDir,manifest:orchestrator.manifest}) }
+    : null;
+  const bridge = createBridgeServer({ orchestrator, port, host, allowTurns, logCollector, usageLogs: telemetryLogs });
 
   const url = await listenOrExit(bridge, port, host);
   writeHubPid(root, bridge.server.address().port, url);
@@ -552,6 +618,7 @@ async function cmdChat(argv) {
   console.log("");
   say("Team chat", C.bold(C.cyan(url)));
   say("Open to", isLoopback(host) ? `${host} (this machine only)` : C.yellow(`${host}, so to others too`));
+  if (isLoopback(host)) say("Tokens", C.cyan(new URL("/tokens.html", url).href));
   say("Team", memberNames(m).map((name) => displayName(name, m)).join(", ") || "nobody yet. Add your IDEs on the Team page");
   say("Delegator", lead ? displayName(lead, m) : "nobody, so questions and reviews come to you");
   say("Control", control[supervisionOf(m).mode]);
@@ -711,7 +778,8 @@ async function cmdMcp(argv) {
   // Default to standard MCP JSON-RPC 2.0 over stdio so Cursor, Claude Code, VS Code,
   // Codex, and Antigravity connect natively. Pass --http for the local HTTP bridge.
   if (!argv.includes("--http")) {
-    startMcpStdio(findTeam() ?? { open: findTeam, advice: () => noProjectMessage(findProject({ root: rootFlag(argv) })) });
+    const team = findTeam() ?? { open: findTeam, advice: () => noProjectMessage(findProject({ root: rootFlag(argv) })) };
+    startMcpStdio({ ...team, agent: parseKv(argv).agent });
     return;
   }
 
@@ -849,6 +917,42 @@ async function cmdWait(argv) {
   }
 }
 
+async function cmdUsage(argv) {
+  const {manifest, root:repoRoot}=loadManifest();
+  const kv = parseKv(argv);
+  const ctx = {repoRoot,manifest};
+  if (argv[0] === "report") {
+    const sample = {agent:kv.agent,taskId:kv.task,assignmentId:kv.assignment,sampleId:kv.id,streamId:kv.stream,
+      ts:kv.at,source:"cli",kind:kv.cumulative?"cumulative":"delta",scope:kv.cumulative?"session":"call",newStream:!!kv.new};
+    for (const [flag,key] of Object.entries({in:"inputTokens",out:"outputTokens",cached:"cachedInputTokens",reasoning:"reasoningOutputTokens"})) {
+      if (kv[flag] === undefined) continue;
+      if (!/^\d+$/.test(kv[flag])) throw Error("Invalid numeric flag --"+flag);
+      sample[key]=Number(kv[flag]);
+    }
+    console.log(JSON.stringify(recordProjectUsage({...ctx,sample})));
+    return;
+  }
+  if (kv.scan) {
+    const status=await new Promise(resolve=>collectUsage({...ctx,once:true},resolve));
+    if (status.failures.length) {
+      console.error("Incomplete scan:",status.failures.join(", "));
+      process.exitCode=1;
+    }
+  }
+  const report=projectUsage({...ctx,from:kv.from,to:kv.to});
+  if (kv.json) return console.log(JSON.stringify(report,null,2));
+  console.log(report.project,"· tokens",report.totals.totalTokens??"—","·",report.totals.coverage);
+  const label = a => a.archived ? a.agent + " (archived)" : a.agent;
+  const amount = s => s.estimatedTokens ? "≈" + s.totalTokens : s.totalTokens ?? "—";
+  if (report.totals.estimatedTokens)
+    console.log("≈ Includes",report.totals.estimatedTokens,"estimated tokens. Check the provider for billable usage.");
+  if (report.agents.some(a=>a.archived)) console.log("Totals include historical usage from archived IDEs.");
+  const rows=report.tasks.map(t=>Object.fromEntries([["Task",t.taskId??"Unassigned"],
+    ...report.agents.map(a=>[label(a),amount(t.agents[a.agent])]),["Total",amount(t)]]));
+  rows.push(Object.fromEntries([["Task","TOTAL"],...report.agents.map(a=>[label(a),amount(a)]),["Total",amount(report.totals)]]));
+  console.table(rows);
+}
+
 async function cmdTelemetry(argv) {
   const { manifest: m, root } = loadManifest();
   const kv = parseKv(argv);
@@ -860,6 +964,7 @@ async function cmdTelemetry(argv) {
       console.error(C.red("telemetry report: missing --agent=<name>"));
       process.exit(2);
     }
+    assertSlotOperator(root, agent);
     const rec = recordTelemetrySample({
       repoRoot: root,
       storageDir,
@@ -881,12 +986,11 @@ async function cmdTelemetry(argv) {
     return;
   }
 
-  const collector = createLocalLogCollector({ enabled: !argv.includes("--no-logs") });
   const snap = buildTelemetrySnapshot({
     repoRoot: root,
     storageDir,
     agentNames: Object.keys(m.agents || {}),
-    extraSamplesByAgent: collector.collect(),
+    extraSamplesByAgent: argv.includes("--no-logs") ? {} : projectPerformance({repoRoot:root,storageDir,manifest:m}),
   });
   if (argv.includes("--json")) {
     console.log(JSON.stringify(snap, null, 2));
@@ -935,6 +1039,17 @@ const commands = {
   inbox: cmdInbox,
   wait: cmdWait,
   telemetry: cmdTelemetry,
+  usage: cmdUsage,
+  device: async argv => {
+    try {
+      const {manifest,root:repoRoot}=loadManifest();
+      const {runDevice}=await import('../lib/device-cli.mjs');
+      console.log(JSON.stringify(await runDevice({repoRoot,manifest},argv),null,2));
+    } catch(error) {
+      console.error(JSON.stringify({ok:false,error:error.code || error.message}));
+      process.exitCode=1;
+    }
+  },
 };
 
 // `--help` after a command only explains, whatever the command would do.
@@ -962,6 +1077,8 @@ if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a ==
   ${C.cyan("delegator inbox")}      read unread messages for an agent (${C.dim("--for=<agent> --peek")})
   ${C.cyan("delegator wait")}       wait reactively (fs.watch) until a new unread message arrives
   ${C.cyan("delegator telemetry")}  view live tok/s & tok/min or report a turn (${C.dim("telemetry report --agent=...")})
+  ${C.cyan("delegator usage")}      project tokens by task and IDE (--scan, --json, --from=ISO, --to=ISO)
+  ${C.cyan("delegator device")}     pair, reserve and sync two devices (docs/devices.md)
 
   ${C.bold("listening and control")} ${C.dim("(docs/supervisor.md)")}
   ${C.cyan("delegator next")}       an IDE's one next step, and the answers it got (${C.dim("--agent=")})
@@ -981,12 +1098,16 @@ if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a ==
   ${C.cyan("delegator receipts")}   who works, who waits for the lead, who needs you (${C.dim("ack | release <id> | cancel <id>")})
   ${C.cyan("delegator consent")}    owner: which agent may be started, in which conversation (${C.dim("grant | pause | resume | revoke")})
   ${C.cyan("delegator connect")}    start an agent's assigned turns from here (${C.dim("connect codex")})
+  ${C.cyan("delegator checkpoint")} save fault-tolerant task checkpoint / yield before limits (${C.dim("--agent= --task= --yield")})
+  ${C.cyan("delegator recover")}    inspect last verified SHA, dirty files & takeover safety (${C.dim("--task=")})
+  ${C.cyan("delegator reassign")}   reconcile & atomically transfer task + write lanes (${C.dim("--task= --from= --to= --lanes=")})
+  ${C.cyan("delegator transfer-lead")} rotate shared-file stewardship between co-leaders (${C.dim("--to=")})
 
   ${C.dim("--goal=<text>        specify objective for chat / loop (chat also needs --allow-turns)")}
   ${C.dim("--port=<num>         the page's port (default: 4141; mcp --http: 4142)")}
   ${C.dim("--host=<addr>        interface chat / mcp listen on (default: 127.0.0.1, this machine only)")}
   ${C.dim("--replace            gracefully replace an existing hub recorded in .delegator/hub.pid")}
-  ${C.dim("--no-telemetry-logs  disable read-only local Claude/Codex JSONL token log scanning")}
+  ${C.dim("--no-telemetry-logs  disable local IDE token collection")}
   ${C.dim("--allow-turns        let chat run agent turns: spawns agent CLIs, spends API keys (default: off)")}
   ${C.dim("--max-turns=<n>      safety turn limit for autonomous loop (default: 20)")}
   ${C.dim("--agent=<name>       override branch→agent detection")}

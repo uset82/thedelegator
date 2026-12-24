@@ -3,6 +3,8 @@ prompts/
 *.log
 .DS_Store
 .claude/settings.local.json
+# a project's own report, see lib/server.mjs
+lib/report.local.mjs
 
 thedelegator-*.tgz
 .delegator/
