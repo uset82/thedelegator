@@ -13,8 +13,10 @@ import { postMessage } from "../lib/chat.mjs";
 import { correct } from "../lib/guidance.mjs";
 import { modelInLog, run } from "../lib/hooks/run.mjs";
 import { commandIn, teamLine, youAreThere } from "../lib/hooks/team-line.mjs";
-import { listPermissions } from "../lib/permissions.mjs";
+import { listPermissions, openPermission } from "../lib/permissions.mjs";
 import { presenceOf, readWindow, seenAt } from "../lib/presence.mjs";
+import { situation } from "../lib/obligations.mjs";
+import { nextStep } from "../lib/supervision-tools.mjs";
 import { changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
 import { cli, makeProject } from "./team-helpers.mjs";
 
@@ -110,6 +112,79 @@ test("Cursor takes no text with a prompt, so it gets everything with its first t
   assert.ok(seenAt(p.ctx, q.id, "grace"));
 });
 
+test("an answer is the next step until something comes of it", async (t) => {
+  const p = team(t);
+  const next = () => nextStep(situation(p.at()), "ada");
+  const start = (session) => p.hook("claude_code", "start", { source: "startup" }, { session });
+  const end = (session, more = {}) => p.hook("claude_code", "end", { last_assistant_message: "Hello!", ...more }, { session });
+  const asked = (words, answer, from = "linus") => p.say(from, answer, { replyTo: p.say("ada", words).id });
+
+  // A real IDE read this, asked for its next step, heard that nothing waits, and did nothing.
+  asked("@linus may I change docs/x.md?", "Approved. Make the change, then report the commit.");
+  const told = /Codex \(linus\) answered “@linus may I change docs\/x\.md\?”:\nApproved\. Make the change, then report the commit\.\nGo on with that now, or finish if there is nothing to do\./;
+  assert.match(text(await start("one")), told);
+  const { step, text: nothing } = next();
+  assert.equal(nothing, undefined);
+  assert.equal(step.kind, "answered");
+  assert.match(`${step.text}\n${step.before}`, told);
+  assert.match(text(await end("one")), new RegExp(`before you finish: ${told.source}`));
+  assert.equal(text(await end("one")), "", "once is enough");
+  assert.match(text(await p.hook("claude_code", "prompt", { prompt: "and now?" }, { session: "one" })), /still open for you: go on with what Codex \(linus\) answered/);
+
+  // Asking TheDelegator what to do isn't doing it. Running the tests is.
+  const shell = (command) => p.hook("claude_code", "before", { tool_name: "Bash", tool_input: { command } }, { session: "one" });
+  await shell(`node "C:/x/bin/delegator.mjs" next --agent=ada`);
+  assert.equal(next().step.kind, "answered");
+  await shell("npm test");
+  assert.equal(next().text, "Nothing waits for you.");
+
+  // So is saying something. And after half an hour it is history.
+  asked("@linus and docs/y.md?", "That too.");
+  next();
+  assert.equal(next().step.kind, "answered");
+  p.say("ada", "Both are done.");
+  assert.equal(next().step, null);
+  asked("@linus and docs/z.md?", "Yes.");
+  next();
+  const later = nextStep(situation({ ...p.at(), now: Date.now() + 31 * 60_000 }), "ada");
+  assert.equal(later.step, null);
+
+  // Another IDE's answer is no order, so it doesn't come back at the end.
+  p.say("ada", "Done.");
+  asked("@grace which page comes first?", "The start page.", "grace");
+  await p.hook("claude_code", "prompt", { prompt: "go on" }, { session: "one" });
+  assert.equal(next().step.kind, "answered");
+  assert.equal(text(await end("one")), "");
+});
+
+test("an answer comes along with work that waits, and doesn't hide behind it", (t) => {
+  const p = team(t);
+  p.say("grace", "The start page.", { replyTo: p.say("ada", "@grace which page comes first?").id });
+  p.say("linus", "@ada is the menu ready?");
+  const first = nextStep(situation(p.at()), "ada");
+  assert.equal(first.step.kind, "answer");
+  assert.deepEqual(first.news.map((m) => m.text), ["The start page."]);
+  assert.equal(first.then, undefined, "it is said already");
+  assert.deepEqual(nextStep(situation(p.at()), "ada").then, ["go on with what Cursor (grace) answered"]);
+});
+
+test("your yes to a program is the next step too, your no is only news", async (t) => {
+  const p = team(t);
+  const card = (key, words) => {
+    const { permission } = openPermission(p.ctx, { agent: "ada", key, tool: "start_adb_app", title: "Start an app" });
+    const q = p.say("ada", `May I start an app (${key})?`, { to: ["human"], type: "question", metadata: { permission: permission.id } });
+    p.say("human", words, { replyTo: q.id });
+  };
+  const next = () => nextStep(situation(p.at()), "ada");
+  card("one", "Allow once");
+  assert.match(next().step.before, /The user allowed “Start an app” once\. Make exactly the same call again now\./);
+  p.say("ada", "Started.");
+  card("two", "Deny");
+  const { step, news } = next();
+  assert.equal(step, null);
+  assert.match(news[0].do, /said no to “Start an app”/);
+});
+
 test("a long question arrives whole, with the answers to pick from", async (t) => {
   const p = team(t);
   p.say("linus", `@ada ${"Think about the old page. ".repeat(20)}Which one?`, { type: "question", options: ["Keep both", "Replace it"], files: ["engine/a.js"] });
@@ -145,7 +220,7 @@ test("an IDE that finished listens, and a message for it is its next turn", asyn
   p.say("linus", "Yes", { replyTo: p.messages().find((m) => m.content.includes("may I")).id });
   const waits = p.hook("codex", "end", { last_assistant_message: "Asked." });
   await later(500, () => p.say("ada", "The blue one", { replyTo: q.id, checked: { tool: "npm test", result: "24 passed" } }));
-  assert.match(text(await waits), /Claude Code \(ada\) answered “@ada which one\?”:\nThe blue one\nChecked: npm test, 24 passed/);
+  assert.match(text(await waits), /Claude Code \(ada\) answered “@ada which one\?”:\nThe blue one\nChecked: npm test, 24 passed\nGo on with that now, or finish if there is nothing to do\./);
 
   const nothing = await p.hook("codex", "end", { last_assistant_message: "Fine." });
   assert.equal(nothing.stdout, "");

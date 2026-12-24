@@ -59,7 +59,8 @@ test("MCP: assign → inbox leaves a receipt → started → deliver on a SHA �
     const again = await r.call("delegator_receipt", { agent: "codex", taskId: "G1", state: "started", key: "turn-1" });
     assert.equal(again.duplicate, true, "the same key never records twice");
 
-    await assert.rejects(() => r.call("delegator_deliver", { agent: "deepseek", taskId: "G1", sha, testResult: "passed" }), /No assignment of G1 to deepseek/);
+    await assert.rejects(() => r.call("delegator_deliver", { agent: "deepseek", taskId: "G1", sha, testResult: "passed" }), /No assignment of G1 to deepseek\. deepseek was given no task, so there is nothing to confirm\. Tell the team with delegator_send\./);
+    await assert.rejects(() => r.call("delegator_receipt", { agent: "codex", taskId: "G2", state: "started" }), /No assignment of G2 to codex\. Tasks given to codex: G1\./);
     await assert.rejects(() => r.call("delegator_deliver", { agent: "codex", taskId: "G1", sha: "not-a-sha", testResult: "passed" }), /commit that was tested/);
     const delivery = await r.call("delegator_deliver", {
       agent: "codex",

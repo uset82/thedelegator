@@ -116,6 +116,14 @@ test("a blocked task says why, and what an IDE needs from you waits above the bo
   assert.equal(view().tasks.find((x) => x.id === "T2").group, "you");
 });
 
+test("an IDE that asks you for a file gets a yes or a no, not a question to type at", (t) => {
+  const { say, view } = start(t);
+  const asked = say("ada", "The login text is in there.", { to: "human", type: "question", needs: ["docs/x.md"] });
+  const [ask] = view().asks;
+  assert.deepEqual([ask.id, ask.kind, ask.title, ask.text], [asked.id, "files", "Ada asks for docs/x.md", "The login text is in there."]);
+  assert.deepEqual(ask.options, [{ label: "Allow it for an hour", act: "open" }, { label: "No", act: "answer" }]);
+});
+
 test("a permission card says what the tool does, and what you type instead is a no", (t) => {
   const { say, view, where } = start(t);
   const { permission } = openPermission(where, { agent: "ada", key: "k", family: "app", tool: "capture_browser_scenario", title: "start a browser", taskId: null });

@@ -7,8 +7,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { postMessage } from "../lib/chat.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
-import { noteWindow, presenceOf } from "../lib/presence.mjs";
+import { noteWindow, presenceOf, seenAt } from "../lib/presence.mjs";
 import { cliCommand } from "../lib/prompts.mjs";
+import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { rememberTeam } from "../lib/team.mjs";
 import { eventually } from "./helpers.mjs";
 import { TEAM, cli, fakeClock, makeProject, startHub } from "./team-helpers.mjs";
@@ -49,14 +50,18 @@ test("one next step at a time, whole, and a reply with its id closes it", async 
   assert.equal((await p.call("delegator_next", { agent: "grace" })).message.from, "linus");
 });
 
-test("whoever asked gets the answer as news, once", async (t) => {
+test("whoever asked gets the answer as its next step, until something comes of it", async (t) => {
   const p = setup(t);
   const q = p.say("ada", "@grace which page comes first?");
   assert.equal((await p.call("delegator_next", { agent: "ada" })).step, null);
   await p.call("delegator_reply", { agent: "grace", messageId: q.id, text: "The start page, because of the plan." });
   const next = await p.call("delegator_next", { agent: "ada" });
-  assert.deepEqual(next.news.map((m) => [m.from, m.text, m.answers]), [["grace", "The start page, because of the plan.", q.id]]);
-  assert.equal((await p.call("delegator_next", { agent: "ada" })).news, undefined);
+  assert.equal(next.news, undefined);
+  assert.match(next.step.text, /^Grace answered “@grace which page comes first\?”:\nThe start page, because of the plan\.$/);
+  assert.match(next.step.before, /^Go on with that now/);
+  assert.deepEqual((await p.call("delegator_next", { agent: "ada" })).step, next.step, "asking again shows it again");
+  await p.call("delegator_send", { sender: "ada", receiver: "grace", content: "The start page is built." });
+  assert.equal((await p.call("delegator_next", { agent: "ada" })).step, null);
 });
 
 test("the inbox gives in full what is for the reader, and one line for the rest", async (t) => {
@@ -111,6 +116,18 @@ test("an IDE that was shut by force, or only ran a command long ago, isn't shown
   assert.equal(state("linus"), "closed", "its hooks know better");
 });
 
+test("you look at what an IDE is told: it has still to read it, and it isn't there because of you", async (t) => {
+  const p = setup(t);
+  const q = p.say("ada", "@grace which page comes first?");
+  const lines = [];
+  t.mock.method(console, "log", (line) => lines.push(line));
+  const { next } = createSupervisionCommands({ loadManifest: () => ({ root: p.root, manifest: p.manifest() }), yours: () => true });
+  await next(["grace"]);
+  assert.match(lines.join("\n"), /Ada waits for your answer[\s\S]*You only looked: this is still new for Grace\./);
+  assert.equal(seenAt(p.ctx, q.id, "grace"), null);
+  assert.equal(presenceOf(p.ctx, "grace").state, "unknown");
+});
+
 test("the terminal has the same: every command a prompt names works", (t) => {
   const p = setup(t);
   const run = (...args) => cli(p.root, args, { env: { DELEGATOR_AGENT: "grace" } });
@@ -125,7 +142,7 @@ test("the terminal has the same: every command a prompt names works", (t) => {
   p.say("human", "The total is wrong. Get it fixed.");
   assert.match(run("next", "--agent=linus").out, /The user waits for your answer[^\n]*\nThe user wrote this in the team's chat\. It counts as much[\s\S]*assign --from=linus --to=<name> --task=T8 [\s\S]*\nDo this: .*reply msg_/, "the user's own words come with what they are worth");
   assert.match(run("next", "--agent=grace").out, /Nothing waits for you/);
-  assert.match(cli(p.root, ["next", "--agent=ada"]).out, /grace answered you:\nThe start page\./);
+  assert.match(cli(p.root, ["next", "--agent=ada"]).out, /Grace answered “@grace which page comes first\?”:\nThe start page\.\nChecked: read docs\/plan\.md\nGo on with that now/);
   assert.match(run("next").err, /Say who/);
 
   // Whatever the prompts tell an IDE to run has to exist.
