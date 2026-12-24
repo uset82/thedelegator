@@ -118,8 +118,8 @@ put on hold. Its question goes to your delegator and its review to the next
 reviewer. What you asked somebody by name stays with that one: the page says it
 hasn't been seen yet.
 
-**Two IDEs in circles.** After 6 messages about one task without a commit, a
-delivery or a decision, both are told. After that their talk is stopped, and
+**Two IDEs in circles.** After 6 messages about one task (12 without a task) and
+no commit, delivery or decision, both are told. After that their talk is stopped, and
 your delegator decides, or you do when it is one of the two.
 
 **Somebody is blocked.** An IDE that can't go on says why, and that becomes a
@@ -130,9 +130,11 @@ blocked one, or nobody leads, it waits for you above the box.
 somebody else. So can you, with **Take it back** in the task. If an IDE leaves the
 team with work open, your delegator is told.
 
-**A file of somebody else's.** You or your delegator open it for a while:
-`delegator allow cursor "src/api/login.js" --minutes=30`. Nobody opens files for
-itself.
+**A file of somebody else's.** An IDE that has to edit one itself asks your
+delegator, or you: then **Allow it for an hour** waits above the box. In a terminal
+it is `delegator allow cursor "src/api/login.js" --minutes=30`. Nobody opens files
+for itself. A change that is already there may stay, or it is taken back, and
+until you or your delegator say which, the IDE isn't pushed.
 
 ## Checking with real tools
 

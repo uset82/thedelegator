@@ -783,6 +783,7 @@ async function cmdSay(argv) {
     branch: typeof kv.branch === "string" ? kv.branch : undefined,
     commit: typeof kv.commit === "string" ? kv.commit : undefined,
     verdict: typeof kv.verdict === "string" ? kv.verdict : undefined,
+    needs: text(kv.needs),
   });
   console.log(`sent ${res.id}  ${res.sender} -> ${res.receiver}  (${res.type})`);
   if (res.note) console.log(C.dim(res.note));

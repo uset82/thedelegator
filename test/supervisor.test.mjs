@@ -15,11 +15,12 @@ import { listCases, setPaused } from "../lib/cases.mjs";
 import { postMessage } from "../lib/chat.mjs";
 import { judgeCommit } from "../lib/commit-rules.mjs";
 import { judgeEdit, realPath, refusal } from "../lib/edit-rules.mjs";
-import { allow, correct, release, reportTask, watchAgent, withdraw } from "../lib/guidance.mjs";
+import { allow, correct, decideCase, release, renderWatch, reportTask, watchAgent, withdraw } from "../lib/guidance.mjs";
 import { tell } from "../lib/hooks/texts.mjs";
 import { requestStates, situation, stepText, stepsFor, taskState } from "../lib/obligations.mjs";
 import { markSeen, noteTouched, noteWindow } from "../lib/presence.mjs";
 import { contentKey } from "../lib/store.mjs";
+import { nextStep } from "../lib/supervision-tools.mjs";
 import { superviseOnce, turnEnd } from "../lib/supervisor.mjs";
 import { activeLead, changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
 import { childEnv } from "./helpers.mjs";
@@ -355,7 +356,7 @@ test("before an edit: whose file it is, and what to do instead", (t) => {
   const text = refusal(judge("ada", "docs/x.md"), { ...p.now(), agent: "ada" });
   assert.match(text, /docs\/x\.md is Grace's file/);
   assert.match(text, /delegator_send\(\{ sender: "ada", receiver: "grace", type: "question"/);
-  assert.match(text, /ask Linus to allow it\. Your own files: pages\/\*\*/);
+  assert.match(text, /send your question to Linus instead: [^\n]*Your own files: pages\/\*\*/);
 
   // Ada gets a folder of her own.
   changeTeam({ ...p.ctx, change: { members: { ada: { worktree: folder } } } });
@@ -380,6 +381,113 @@ test("a file somebody else needs is opened for a while, by you or the delegator,
   assert.equal(judge(), false, "and it ends by itself");
 });
 
+test("asking for a file is a request of its own: a yes opens it and answers every time it was asked", (t) => {
+  const p = team(t);
+  NAMES.forEach((n) => p.here(n));
+  const judged = judgeEdit({ ...p.now(), agent: "ada", paths: ["docs/x.md"] });
+  assert.match(refusal(judged, { ...p.now(), agent: "ada" }), /If you have to do it yourself, send your question to Linus instead: receiver "linus", needs \["docs\/x\.md"\]\. A yes opens it to you\./);
+
+  const asked = p.say("ada", "The login text is in there.", { to: "linus", type: "question", needs: ["docs/x.md"] });
+  assert.deepEqual(asked.metadata.needs, ["docs/x.md"]);
+  assert.throws(() => p.say("ada", "And this?", { to: "linus", type: "question", needs: ["../other/x.md"] }), /not a path inside this project/);
+  assert.equal(p.say("human", "@ada look at it", { needs: ["docs/x.md"] }).metadata.needs, undefined, "you ask nobody for files");
+  p.say("ada", "Please.", { to: "linus", type: "question", needs: ["docs/x.md"] });
+
+  const [step] = stepsFor(p.look(), "linus");
+  assert.match(stepText(p.look(), step), /It asks to edit docs\/x\.md, which isn't its own\. A yes in words opens nothing: use delegator_allow\(\{ sender: "linus", agent: "ada", files: \["docs\/x\.md"\], minutes: 60 \}\)[^\n]*allow ada "docs\/x\.md" --from=linus --minutes=60\. That answers it too\./);
+  allow(p.now(), { by: "linus", agent: "ada", files: ["docs/**"] });
+  assert.deepEqual(stepsFor(p.look(), "linus"), [], "both questions are answered");
+  p.clock.minutes(90);
+  assert.deepEqual(stepsFor(p.look(), "linus"), [], "also when the time is over");
+  p.say("ada", "Once more.", { to: "linus", type: "question", needs: ["docs/x.md"] });
+  assert.equal(stepsFor(p.look(), "linus").length, 1, "and asking again is a new question");
+});
+
+test("while it waits whether its change may stay, an IDE isn't pushed; without a yes it takes it back", (t) => {
+  const p = team(t, { repo: true, files: { "docs/x.md": "old\n" }, agents: { ada: { worktree: "ada-asks" } } });
+  const folder = join(dirname(p.root), "ada-asks");
+  git(p.root, "worktree", "add", "-q", "-b", "feat/ada", folder);
+  atEnd(t, () => removeDir(folder));
+  NAMES.forEach((n) => p.here(n));
+  writeFileSync(join(folder, "docs", "x.md"), "new\n");
+  assert.match(p.end("ada").again, /or ask Linus whether it may stay\. You can edit it for that\.\nDo this: delegator_send\([^\n]*needs: \["docs\/x\.md"\][^\n]*--needs="docs\/x\.md"/);
+
+  // A real IDE asked in its own words and was sent back to ask the same again.
+  const asked = p.say("ada", "May my change in docs/x.md stay?", { to: "linus", type: "question" });
+  assert.equal(p.end("ada").again, null, "it did what it was told");
+  assert.equal(nextStep(p.look(), "ada").text, "Nothing waits for you. Linus decides whether your change in docs/x.md may stay.");
+  p.sees("ada", ...p.cases({ agent: "ada" }).map((c) => `${c.id}.back1`));
+  p.clock.minutes(16);
+  NAMES.forEach((n) => p.here(n));
+  p.run();
+  assert.equal(p.said("escalation").length, 0, "and nobody complains about it");
+  assert.match(stepText(p.look(), stepsFor(p.look(), "linus").find((x) => x.from === "ada")), /It has changed docs\/x\.md, which isn't its own\. A yes in words opens nothing: use delegator_allow/);
+
+  p.say("linus", "No, Grace does it.", { replyTo: asked.id });
+  const [step] = stepsFor(p.look(), "ada");
+  assert.equal(step.text, "You changed a file that isn't yours: docs/x.md (Grace). Linus answered you and didn't open it to you, so take back only your own change in it.");
+  assert.match(p.end("ada").again, /Linus answered you and didn't open it/);
+
+  allow(p.now(), { by: "linus", agent: "ada", files: ["docs/x.md"] });
+  assert.equal(p.end("ada").again, null);
+  assert.deepEqual(p.cases({ agent: "ada" }), [], "allowed later: settled");
+});
+
+test("a held IDE with a wrong file: the delegator says put it back, or lets it stay", (t) => {
+  const p = team(t, { repo: true, files: { "docs/x.md": "old\n", "pages/a.js": "a\n" }, agents: { ada: { worktree: "ada-held" } } });
+  const folder = join(dirname(p.root), "ada-held");
+  const file = (path) => join(folder, ...path.split("/"));
+  const may = (path) => judgeEdit({ ...p.now(), agent: "ada", paths: [file(path)] }).ok;
+  git(p.root, "worktree", "add", "-q", "-b", "feat/ada", folder);
+  atEnd(t, () => removeDir(folder));
+  NAMES.forEach((n) => p.here(n));
+  const wrong = () => {
+    writeFileSync(file("docs/x.md"), "new\n");
+    for (let i = 0; i < 3; i++) p.end("ada");
+    assert.equal(p.cases({ agent: "ada" })[0].held, true);
+  };
+  wrong();
+  const decide = () => stepsFor(p.look(), "linus").find((x) => x.decide);
+  assert.match(stepText(p.look(), decide()), /If its change may stay, let it go on: that opens docs\/x\.md to it\. If not, use delegator_correct\(\{ sender: "linus", agent: "ada", text: "…" \}\)[^\n]*It can edit that file to put it right, and the hold ends when it is\.\nDo this: delegator_release/);
+
+  // Put it back: the hold stays, the file is open for that, and the delegator has decided.
+  p.clock.minutes(1);
+  correct(p.now(), { by: "linus", agent: "ada", text: "Put docs/x.md back. Grace changes it." });
+  assert.equal(decide(), undefined, "decided");
+  assert.deepEqual([may("pages/a.js"), may("docs/x.md")], [false, true]);
+  assert.match(stepsFor(p.look(), "ada").map((x) => x.text).join("\n"), /You can edit it for that[\s\S]*Linus corrects you: Put docs\/x\.md back/);
+  writeFileSync(file("docs/x.md"), "old\n");
+  p.run();
+  assert.equal(may("pages/a.js"), true, "the hold ends with the change");
+  assert.match(p.said("release").at(-1).content, /Ada can edit files again/);
+
+  // Let it go on: the change may stay, and isn't found again.
+  p.clock.minutes(1);
+  wrong();
+  release(p.now(), { by: "linus", agent: "ada" });
+  assert.equal(p.messages().at(-1).content, "Ada can go on, and its change in docs/x.md may stay.");
+  assert.deepEqual([may("pages/a.js"), may("docs/x.md")], [true, true]);
+  assert.equal(p.end("ada").again, null);
+  p.clock.minutes(90);
+  p.here("ada");
+  assert.equal(p.end("ada").again, null, "not after the hour either");
+});
+
+test("what you type about a held IDE is what it has to do; the hold stays", (t) => {
+  const p = team(t, { lead: "" });
+  NAMES.forEach((n) => p.here(n));
+  p.sees("grace", p.say("ada", "@grace which page comes first?").id);
+  p.clock.minutes(16);
+  p.here("grace");
+  for (let i = 0; i < 3; i++) p.end("grace");
+  const yours = () => p.look().duties.filter((d) => d.who === "human");
+  const [{ caseId }] = yours();
+  decideCase(p.now(), { by: "human", id: caseId, text: "Answer Ada first." });
+  assert.deepEqual(yours(), []);
+  assert.equal(p.cases({ agent: "grace" }).find((c) => c.id === caseId).held, true);
+  assert.ok(stepsFor(p.look(), "grace").some((x) => /The user corrects you: Answer Ada first\./.test(x.text)));
+});
+
 test("files changed another way are found at the end of the turn, and undoing them ends it", (t) => {
   const p = team(t, { repo: true, files: { "docs/x.md": "old\n", "pages/a.js": "a\n" }, agents: { ada: { worktree: "ada-folder" } } });
   const folder = join(dirname(p.root), "ada-folder");
@@ -391,7 +499,7 @@ test("files changed another way are found at the end of the turn, and undoing th
 
   writeFileSync(join(folder, "docs", "x.md"), "new\n");
   const one = p.end("ada");
-  assert.match(one.again, /You changed a file that isn't yours: docs\/x\.md \(Grace\)\. Take back only your own change in it, or ask Linus whether it may stay\./);
+  assert.match(one.again, /You changed a file that isn't yours: docs\/x\.md \(Grace\)\. Take back only your own change in it, or ask Linus whether it may stay\. You can edit it for that\./);
   assert.match(p.said("correction")[0].content, /Ada changed a file of somebody else: docs\/x\.md \(Grace\)/);
   assert.equal(judgeEdit({ ...p.now(), agent: "ada", paths: [join(folder, "docs", "x.md")] }).ok, true, "it may edit the file it has to put right");
 
@@ -541,6 +649,12 @@ test("messages that lead to something are not circles, and the delegator is no j
   deliverAssignment({ ...p.now(), agent: "ada", taskId: "LOGIN-2", sha: "abcdef1" });
   talk("ada", "grace", 5);
   assert.equal(p.said("correction").length + p.run().said.length, 0, "a delivery in between");
+  allow(p.now(), { by: "linus", agent: "ada", files: ["docs/x.md"] });
+  for (let i = 0; i < 10; i++) {
+    p.clock.minutes(1);
+    p.say(i % 2 ? "ada" : "grace", `Another thing ${"x".repeat(i)}`, { to: i % 2 ? "grace" : "ada" });
+  }
+  assert.equal(p.run().said.length, 0, "without a task nobody knows whether it is one matter, so there is more time");
   p.say("human", "Go on like this.");
   talk("ada", "linus", 9);
   p.run();
@@ -618,6 +732,35 @@ test("a blocked IDE asks once, whoever can help owes the answer, and then it goe
   report("started", "again");
   assert.deepEqual(stepsFor(p.look(), "ada").map((x) => x.kind), ["work"]);
   assert.equal(task().state, "working");
+});
+
+test("what the user writes to a blocked IDE counts as help, whoever it had asked", (t) => {
+  const p = team(t);
+  NAMES.forEach((n) => p.here(n));
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T1", content: "Fix the total" });
+  const report = (state, note) => reportTask({ ...p.now(), agent: "ada", taskId: "T1", state, note, key: `${state}:${note}` });
+  const task = () => taskState(p.look(), p.look().work.find((a) => a.taskId === "T1")).text;
+  const mine = () => stepsFor(p.look(), "ada").map((x) => x.short);
+  report("blocked", "The sandbox doesn't let me commit.");
+  assert.equal(nextStep(p.look(), "ada").text, "Nothing waits for you. T1 is blocked and waits for an answer.");
+
+  p.clock.minutes(1);
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T2", content: "Write the page" });
+  p.say("grace", "@ada how is it going?");
+  assert.equal(task(), "Blocked, waits for Linus", "another task and a word from somebody else are no help");
+  const said = p.say("human", "@ada I committed it for you. Go on.");
+  assert.equal(task(), "Has an answer, not started again yet");
+  assert.deepEqual(mine().filter((x) => /user|T1/.test(x)), ["answer the user", "go on with T1"]);
+  p.say("ada", "Thanks.", { replyTo: said.id });
+  const step = stepsFor(p.look(), "ada").find((x) => x.taskId === "T1");
+  assert.match(step.text, /^The user wrote to you since T1 was blocked: “@ada I committed it for you\. Go on\.” Go on with it and say that you started, or what still blocks you\.$/);
+
+  // It looks again and still can't: it waits, and nobody is asked twice.
+  p.clock.minutes(1);
+  assert.match(report("blocked", "The commit isn't on my branch.").help, /^Linus got this/);
+  assert.equal(p.messages().filter((m) => m.metadata.blocked).length, 1);
+  assert.equal(task(), "Blocked, waits for Linus");
+  assert.equal(mine().includes("go on with T1"), false);
 });
 
 test("what blocks an IDE comes to you without a delegator, and is settled when it goes on or loses the task", (t) => {
@@ -726,6 +869,24 @@ test("the delegator can't accept work it hasn't checked; you can", (t) => {
   assert.ok(decide({ taskId: "T3", verdict: "changes_requested", content: "The title is wrong." }), "asking for changes needs no proof");
 });
 
+test("a review names the folder that has the commit, so the tests run on the right code", (t) => {
+  const p = team(t, { repo: true, files: { "pages/a.js": "a\n" } });
+  const folder = `${p.root}-ada`;
+  git(p.root, "worktree", "add", "-q", "-b", "feat/ada", folder);
+  atEnd(t, () => removeDir(folder));
+  changeTeam({ ...p.ctx, change: { members: { ada: { worktree: folder } } } });
+  writeFileSync(join(folder, "pages", "a.js"), "b\n");
+  git(folder, "commit", "-qam", "b");
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T1", content: "Change the page" });
+  deliverAssignment({ ...p.now(), agent: "ada", taskId: "T1", sha: git(folder, "rev-parse", "HEAD"), tests: { result: "passed" } });
+  const told = () => stepText(p.look(), stepsFor(p.look(), "linus")[0]);
+  assert.ok(told().includes(`Your folder doesn't have that commit, so tests there say nothing about it. Run them in ${folder.replaceAll("\\", "/")}, Ada's folder.`), told());
+  git(folder, "checkout", "-q", "--detach", "main");
+  assert.match(told(), /Neither your folder nor Ada's is on that commit now\. Read it with git show, and ask Ada where to test it\./);
+  git(p.root, "merge", "-q", "--ff-only", "feat/ada");
+  assert.doesNotMatch(told(), /folder/, "it is in the folder where you are");
+});
+
 test("watch shows an IDE's work against its files", (t) => {
   const p = team(t, { repo: true, files: { "docs/x.md": "old\n", "pages/a.js": "a\n" } });
   p.here("ada");
@@ -738,6 +899,8 @@ test("watch shows an IDE's work against its files", (t) => {
   assert.deepEqual(w.files, { own: ["pages/a.js"], somebodyElses: [{ path: "docs/x.md", owner: "Grace" }], nobodys: ["todo.txt"] });
   assert.equal(w.branch, "main");
   assert.equal(realPath(w.folder), realPath(p.root));
+  allow(p.now(), { by: "linus", agent: "ada", files: ["docs/x.md"] });
+  assert.match(renderWatch(watchAgent(p.look(), "ada"), { repoRoot: p.root }), /Not its files: docs\/x\.md \(Grace, allowed\)/);
 });
 
 // ── before a commit ──────────────────────────────────────────────────────────

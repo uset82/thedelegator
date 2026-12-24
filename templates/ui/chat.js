@@ -161,7 +161,7 @@ function planFor(words) {
   if (ui.replyTo && !named.length && !said.all) return { how: "say", names: [ui.replyTo.by], unknown };
   if (ask?.kind === "case" && ask.about.length && !named.length && !said.all) return { how: "case", names: ask.about, ask };
   const task = ui.section === "tasks" ? v.tasks.find((t) => t.id === ui.task) : null;
-  const asker = ["question", "permission"].includes(ask?.kind) ? ask.from : null;
+  const asker = ["question", "permission", "files"].includes(ask?.kind) ? ask.from : null;
   const who = whoGets({ text: words, people, lead: task && !asker ? task.who : v.team.leads, chat: ui.section === "chats" ? ui.chat : "everyone", asker });
   return { ...who, how: who.answers ? "answer" : "say", ask, unknown, task };
 }
@@ -377,7 +377,7 @@ async function send() {
     answer: () => ["/api/chat", { text: words, chat, files, replyTo: plan.ask.id }],
     task: () => ["/api/chat/task", { text: words, to: plan.names[0], files }],
     changes: () => ["/api/chat/decide", { id: ui.mode.id, accept: false, text: words }],
-    case: () => ["/api/chat/release", { case: plan.ask.case, text: words }],
+    case: () => ["/api/chat/case", { case: plan.ask.case, text: words }],
   };
   const [path, body] = ways[plan.how]();
   const before = { mode: ui.mode, replyTo: ui.replyTo, files, review: ui.review };
@@ -428,6 +428,7 @@ const ACTS = {
     if (!o) return;
     const words = text.value.trim();
     if (o.act === "answer") act("/api/chat", { text: o.label, chat: a.chat, replyTo: a.id }, { at: "box" });
+    if (o.act === "open") act("/api/chat/allow", { id: a.id }, { at: "box" });
     if (o.act === "accept" || o.act === "decline") act("/api/team", { proposal: a.proposal, accept: o.act === "accept" }, { at: "box" });
     if (o.act === "keep") act("/api/chat/cancel", { id: a.id }, { at: "box" });
     if (o.act === "go-on") act("/api/chat/release", { case: a.case, text: words }, { at: "box" }).then((ok) => ok && words && ((text.value = ""), again()));

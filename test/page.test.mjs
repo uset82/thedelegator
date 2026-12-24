@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assignTask, deliverAssignment } from "../lib/assignments.mjs";
-import { readPauses } from "../lib/cases.mjs";
+import { allowedNow, isAllowed, readPauses } from "../lib/cases.mjs";
 import { postMessage } from "../lib/chat.mjs";
 import { CODEX_CONNECTOR } from "../lib/connectors/codex-app-server.mjs";
 import { grantConsent } from "../lib/consent.mjs";
@@ -70,7 +70,7 @@ test("programs read, and only you write", async (t) => {
   const { hub, project, get } = await open(t);
   for (const path of ["/api/chat", "/api/team", "/api/details", "/api/chat/find?q=x", "/api/chat/files?q=x", "/api/details/messages"]) assert.equal((await get(path)).status, 200, path);
 
-  const writing = ["/api/chat", "/api/chat/task", "/api/chat/decide", "/api/chat/cancel", "/api/chat/withdraw", "/api/chat/release", "/api/chat/read", "/api/chat/pause", "/api/chat/wake", "/api/team", "/api/clear"];
+  const writing = ["/api/chat", "/api/chat/task", "/api/chat/decide", "/api/chat/cancel", "/api/chat/withdraw", "/api/chat/allow", "/api/chat/case", "/api/chat/release", "/api/chat/read", "/api/chat/pause", "/api/chat/wake", "/api/team", "/api/clear"];
   for (const path of writing) {
     const res = await hub.call("POST", path, { text: "I am the user", chat: "everyone", change: { lead: "ada" }, paused: true, accept: true });
     assert.equal(res.status, 403, path);
@@ -142,6 +142,20 @@ test("you take a task back, and only one that is open", async (t) => {
   const again = await you("/api/chat/withdraw", { task: taskId, agent: "ada" });
   assert.equal(again.status, 400);
   assert.match(again.json.error, /Ada has no open task T1/);
+});
+
+test("Allow opens the file an IDE asked for, and is your answer to it", async (t) => {
+  const { you, get, as, where, project } = await open(t);
+  const asked = as("ada", "The login text is in there.", { to: "human", type: "question", needs: ["docs/x.md"] });
+  assert.equal((await get("/api/chat")).json.asks[0].kind, "files");
+  assert.equal((await you("/api/chat/allow", { id: asked.id })).status, 200);
+  assert.equal(isAllowed(allowedNow(where, "ada"), "docs/x.md"), true);
+  const { asks, items } = (await get("/api/chat")).json;
+  assert.deepEqual(asks, []);
+  assert.deepEqual(items.find((i) => i.id === asked.id).states.map((s) => s.say), ["You answered"]);
+  assert.match(project.messages().at(-1).content, /^Ada may edit docs\/x\.md for 60 minutes\.$/);
+  const wrong = await you("/api/chat/allow", { id: project.messages().at(-1).id });
+  assert.deepEqual([wrong.status, wrong.json.error], [400, "That message asks for no files."]);
 });
 
 test("a permission: a plain yes opens it once, and anything else you type keeps it closed", async (t) => {
