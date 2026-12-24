@@ -89,6 +89,10 @@ test("a delivery is reviewed by somebody else than its author", (t) => {
   const alone = { ...ctx, manifest: led({ leadership: { lead: "linus" } }) };
   assignTask({ ...alone, sender: "linus", receiver: "linus", taskId: "T7", content: "work" });
   assert.equal(deliverAssignment({ ...alone, agent: "linus", taskId: "T7", sha: "abcdef1" }).receiver, "human", "with nobody else, you");
+
+  const nobody = { ...ctx, manifest: led({ leadership: { lead: "", backup: "grace" } }) };
+  assignTask({ ...nobody, sender: "human", receiver: "ada", taskId: "T8", content: "work" });
+  assert.equal(deliverAssignment({ ...nobody, agent: "ada", taskId: "T8", sha: "abcdef1" }).receiver, "human", "without a delegator there is nobody to back up, so you review");
 });
 
 const life = (messages) => deriveAgentLifecycle({ messages, agentNames: ["ada", "linus", "grace"], architectName: "linus" });
