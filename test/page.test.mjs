@@ -195,6 +195,21 @@ test("you change the team here, it counts at once, and you can undo it", async (
   assert.equal((await you("/api/team", {})).status, 400);
 });
 
+test("somebody leads because of older settings: the page says so until you choose", async (t) => {
+  const older = structuredClone(TEAM);
+  older.agents.linus.role = "architect";
+  const { you, project, get } = await open(t, { manifest: older });
+  const team = async () => (({ lead, chosen, older: say }) => ({ lead, chosen, say }))((await get("/api/chat")).json.team);
+  const before = await team();
+  assert.deepEqual([before.lead, before.chosen], ["linus", false]);
+  assert.match(before.say, /^Linus leads because of older settings\. You haven't chosen yet/);
+
+  // Keeping the same one is a choice too.
+  assert.deepEqual((await you("/api/team", { change: { lead: "linus" } })).json.changed, ["Linus stays the delegator."]);
+  assert.equal(project.manifest().leadership.lead, "linus");
+  assert.deepEqual(await team(), { lead: "linus", chosen: true, say: null });
+});
+
 test("pausing, and letting a stopped IDE go on", async (t) => {
   const { you, hub, project, where, get } = await open(t, { manifest: led({ supervision: { mode: "block" } }) });
   await you("/api/chat/pause", { agent: "ada", paused: true });
