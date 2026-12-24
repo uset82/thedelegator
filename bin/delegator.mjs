@@ -33,6 +33,8 @@ import { buildPrompt } from "../lib/prompts.mjs";
 import { HUMAN, agentShell, applyApproved, displayName, findMember, isYourTerminal, loadTeam, validNames } from "../lib/team.mjs";
 import { askForTeam, createTeamCommands, writeEmptyTeam } from "../lib/team-cli.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
+import { createHookCommands } from "../lib/hooks/cli.mjs";
+import { freePort, openInBrowser, runningHub } from "../lib/browser.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANIFEST = "agents.manifest.json";
@@ -477,11 +479,11 @@ async function replaceExistingHub(root, port) {
   } catch {}
 }
 
-function writeHubPid(root, port) {
+function writeHubPid(root, port, url) {
   const pidFile = join(root, ".delegator", "hub.pid");
   try {
     mkdirSync(dirname(pidFile), { recursive: true });
-    writeFileSync(pidFile, JSON.stringify({ pid: process.pid, port, startedAt: new Date().toISOString() }, null, 2), "utf8");
+    writeFileSync(pidFile, JSON.stringify({ pid: process.pid, port, url, startedAt: new Date().toISOString() }, null, 2), "utf8");
     const cleanup = () => {
       try {
         const cur = existsSync(pidFile) ? JSON.parse(readFileSync(pidFile, "utf8")) : null;
@@ -492,6 +494,24 @@ function writeHubPid(root, port) {
     process.once("SIGINT", () => { cleanup(); process.exit(0); });
     process.once("SIGTERM", () => { cleanup(); process.exit(0); });
   } catch {}
+}
+
+/** The team chat in your browser. One hub per project: if it runs already, only the page opens. */
+async function cmdOpen(argv) {
+  const { root } = loadManifest({ create: true });
+  const running = await runningHub(root);
+  if (running?.current) {
+    openInBrowser(running.url);
+    console.log(`Your team chat: ${C.cyan(running.url)}`);
+    return;
+  }
+  if (running) {
+    console.error(C.red(`An older TheDelegator still runs for this project (process ${running.pid}).`));
+    console.error(`Stop it with Ctrl+C in its window, then run ${C.cyan("delegator open")} again.`);
+    process.exit(1);
+  }
+  const port = argv.some((a) => a.startsWith("--port=")) ? [] : [`--port=${await freePort(4141, hostFlag(argv))}`];
+  await cmdChat([...argv, ...port, "--open"]);
 }
 
 async function cmdChat(argv) {
@@ -521,7 +541,8 @@ async function cmdChat(argv) {
   const bridge = createBridgeServer({ orchestrator, port, host, allowTurns, logCollector });
 
   const url = await listenOrExit(bridge, port, host);
-  writeHubPid(root, bridge.server.address().port);
+  writeHubPid(root, bridge.server.address().port, url);
+  if (argv.includes("--open")) openInBrowser(url);
 
   console.log(`\n${C.bold("⚡ TheDelegator — Multi-Agent Mission Control")}`);
   console.log(`${"═".repeat(60)}`);
@@ -874,11 +895,14 @@ const [, , cmd, ...argv] = process.argv;
 const contract = createContractCommands({ loadManifest: () => loadManifest(), C });
 const team = createTeamCommands({ loadManifest: () => loadManifest(), C });
 const supervision = createSupervisionCommands({ loadManifest: () => loadManifest(), C });
+const hooks = createHookCommands({ loadManifest: () => loadManifest(), C });
 
 const commands = {
   ...contract,
   ...supervision,
+  ...hooks,
   ...team,
+  open: cmdOpen,
   check: cmdCheck,
   status: cmdStatus,
   board: cmdBoard,
@@ -899,6 +923,13 @@ const commands = {
 if (!cmd || cmd === "--help" || cmd === "-h") {
   console.log(`${C.bold("the delegator")} — coordination-free parallelism for AI coding agents
 
+  ${C.bold("your team")}
+  ${C.cyan("delegator open")}           your team chat, in the browser
+  ${C.cyan("delegator team")}           who leads, who does what: see it or change it (${C.dim("team lead <name>")})
+  ${C.cyan("delegator install-hooks")}  connect your IDEs, so they listen and stay on track (${C.dim("--dry-run --remove")})
+  ${C.cyan("delegator tools")}          which IDE can check things with real tools
+
+  ${C.bold("everything else")}
   ${C.cyan("delegator init")}       create a manifest
   ${C.cyan("delegator doctor")}     is every agent actually able to work?
   ${C.cyan("delegator check")}      did this branch write outside its lane?  ${C.dim("(CI gate)")}

@@ -60,6 +60,16 @@ const paths = (judged) => judged.problems.map((p) => [p.kind, p.owner]);
 
 // ── answers ──────────────────────────────────────────────────────────────────
 
+test("what you ask an IDE reads as coming from the user", (t) => {
+  const p = team(t);
+  p.say("human", "@ada how does the login work?");
+  assignTask({ ...p.ctx, manifest: loadTeam(p.ctx), sender: "human", receiver: "ada", taskId: "T9", content: "Build the login page" });
+  const steps = stepsFor(p.look(), "ada");
+  assert.match(steps[0].text, /^The user waits for your answer: “@ada how does the login work\?”/);
+  assert.equal(steps[0].short, "answer the user");
+  assert.match(steps[1].text, /^The user gave you T9: “Build the login page”/);
+});
+
 test("an answer that doesn't come: told, reminded twice, held, then the delegator, then you", (t) => {
   const p = team(t);
   NAMES.forEach((n) => p.here(n));

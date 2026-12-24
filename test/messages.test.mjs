@@ -286,7 +286,7 @@ test("everybody asked answers for itself, and your word counts for all", (t) => 
   // To everybody it may be anything, so it answers nothing and says how to.
   const news = route({ sender: "linus", receiver: "all", content: "Engine is done", type: "progress_report" });
   assert.equal(news.message.metadata.replyTo, undefined);
-  assert.match(news.note, new RegExp(`You \\(${all.id}\\).*delegator_reply`));
+  assert.match(news.note, new RegExp(`the user \\(${all.id}\\).*delegator_reply`));
 
   const q = post({ from: "ada", text: "@grace is the guide ready?" });
   assert.deepEqual([q.type, q.metadata.to], ["question", ["grace"]]);

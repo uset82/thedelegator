@@ -99,8 +99,8 @@ export const git = (cwd, ...args) =>
   }).trim();
 
 /** A scratch project with a team file, and git when asked for. */
-export function makeProject(t, { manifest = TEAM, files = {}, repo = false } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "delegator-team-"));
+export function makeProject(t, { manifest = TEAM, files = {}, repo = false, prefix = "delegator-team-" } = {}) {
+  const root = mkdtempSync(join(tmpdir(), prefix));
   const storageDir = join(root, ".delegator", "messages");
   mkdirSync(storageDir, { recursive: true });
   const write = (path, text) => {
