@@ -32,6 +32,8 @@ in each IDE. `--dry-run` only shows it. `--remove` takes it all out again.
 ## Choose your team
 
 Nobody leads until you say so. Until then, questions and reviews come to you.
+A team file from an earlier version keeps the leader it had. The Team screen says
+so, and there you keep that one or pick another.
 
 Open **Team** in the page, or write it where you are:
 
