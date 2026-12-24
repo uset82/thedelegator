@@ -197,6 +197,10 @@ test("a typo in a name is refused, never sent as you or to nobody", async (t) =>
   await assert.rejects(callTool("delegator_send", { sender: "adda", content: "done" }), /adda.*ada, linus, grace/);
   await assert.rejects(callTool("delegator_send", { sender: "ada", receiver: "linux", content: "done" }), /linux.*ada, linus, grace/);
   assert.throws(() => hub.orchestrator.injectAgentMessage("adda", "done"), /adda/);
+  // The same for the type of a message: what exists, and that it isn't needed.
+  const odd = await hub.call("POST", "/api/message", { sender: "ada", receiver: "linus", type: "status", content: "done" });
+  assert.equal(odd.status, 400);
+  for (const say of [odd.json.error, cli(project.root, ["say", "--from=ada", "--to=linus", "--type=status", "done"]).err]) assert.match(say, /no message type "status"\. Valid types: (?!.*human_input).*progress_report.*question.*leave it out/i);
   assert.deepEqual(project.messages(), [], "nothing was recorded");
 });
 
