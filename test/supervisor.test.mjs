@@ -226,7 +226,7 @@ test("what you asked somebody by name stays there, and you see that it isn't see
   assert.equal(p.said("moved").length, 0);
   const s = p.look();
   const [row] = requestStates(s, s.requests.find((r) => r.msg.id === q.id));
-  assert.deepEqual([row.who, row.state, row.text, row.detail], ["grace", "waiting", "Not seen yet", "Grace is closed"]);
+  assert.deepEqual([row.who, row.state, row.text, row.detail], ["grace", "waiting", "Not seen yet", "Grace is closed. It reads this when you open it"]);
 });
 
 test("an IDE that finished without an answer: its question moves, and the hold goes with it", (t) => {

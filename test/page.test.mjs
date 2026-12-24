@@ -1,0 +1,275 @@
+/**
+ * The page: what the hub sends for it, and what you can do on it.
+ * Programs read here. Only you write, and you are always yourself.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { assignTask, deliverAssignment } from "../lib/assignments.mjs";
+import { readPauses } from "../lib/cases.mjs";
+import { postMessage } from "../lib/chat.mjs";
+import { CODEX_CONNECTOR } from "../lib/connectors/codex-app-server.mjs";
+import { grantConsent } from "../lib/consent.mjs";
+import { correct } from "../lib/guidance.mjs";
+import { ANSWERS, openPermission, readPermission } from "../lib/permissions.mjs";
+import { canWake, wake } from "../lib/wake.mjs";
+import { TEAM, git, makeProject, startHub } from "./team-helpers.mjs";
+
+const UI = join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "ui");
+const led = (extra = {}) => ({ ...structuredClone(TEAM), leadership: { lead: "linus", backup: "grace" }, ...extra });
+
+async function open(t, options = {}) {
+  const project = makeProject(t, { manifest: led(), ...options });
+  const where = { repoRoot: project.root, storageDir: project.storageDir };
+  const hub = await startHub(t, project);
+  const you = (path, body) => hub.call("POST", path, body, { as: "page" });
+  return { project, where, hub, you, get: (path) => hub.call("GET", path), said: () => project.messages().at(-1), as: (from, text, extra) => postMessage({ ...where, manifest: project.manifest(), bus: hub.bus }, { from, text, ...extra }) };
+}
+
+test("the page comes whole from this PC, and nothing in it runs by itself", async (t) => {
+  const { get } = await open(t);
+  for (const path of ["/", "/chat", "/index.html"]) {
+    const page = await get(path);
+    assert.equal(page.status, 200, path);
+    const rules = page.headers["content-security-policy"];
+    assert.match(rules, /default-src 'none'/);
+    assert.match(rules, /frame-ancestors 'none'/);
+    assert.doesNotMatch(rules, /unsafe|https?:|\*/, "no exceptions");
+    assert.equal(page.headers["referrer-policy"], "no-referrer");
+
+    // The rules stop these, so one of them in the page would be a dead button.
+    assert.doesNotMatch(page.text, /<script(?![^>]*\ssrc=)|<style|\son[a-z]+=|\sstyle=|javascript:/i);
+    const files = [...page.text.matchAll(/(?:src|href)="([^"#][^"]*)"/g)].map((m) => m[1]);
+    assert.ok(files.length > 5);
+    for (const file of files) {
+      assert.match(file, /^\/ui\//, `${file} comes from this PC`);
+      assert.equal((await get(file)).status, 200, file);
+    }
+  }
+});
+
+test("only the page's own files are sent, each as what it is", async (t) => {
+  const { get } = await open(t);
+  for (const [file, type] of [["chat.js", "text/javascript"], ["mentions.mjs", "text/javascript"], ["theme.css", "text/css"], ["icons.svg", "image/svg+xml"], ["fonts/inter-latin.woff2", "font/woff2"], ["LICENSES.txt", "text/plain"]]) {
+    const res = await get(`/ui/${file}`);
+    assert.equal(res.status, 200, file);
+    assert.ok(res.headers["content-type"].startsWith(type), file);
+  }
+  for (const path of ["/ui/../../package.json", "/ui/%2e%2e/%2e%2e/package.json", "/ui/..%2f..%2fpackage.json", "/ui/fonts/../../../lib/page.mjs", "/ui/page.mjs", "/ui/chat.html", "/ui/nothing.js"]) {
+    const res = await get(path);
+    assert.notEqual(res.status, 200, path);
+    assert.doesNotMatch(res.text, /"name": "thedelegator"|createPage/, path);
+  }
+});
+
+test("programs read, and only you write", async (t) => {
+  const { hub, project, get } = await open(t);
+  for (const path of ["/api/chat", "/api/team", "/api/details", "/api/chat/find?q=x", "/api/chat/files?q=x", "/api/details/messages"]) assert.equal((await get(path)).status, 200, path);
+
+  const writing = ["/api/chat", "/api/chat/task", "/api/chat/decide", "/api/chat/cancel", "/api/chat/release", "/api/chat/read", "/api/chat/pause", "/api/chat/wake", "/api/team", "/api/clear"];
+  for (const path of writing) {
+    const res = await hub.call("POST", path, { text: "I am the user", chat: "everyone", change: { lead: "ada" }, paused: true, accept: true });
+    assert.equal(res.status, 403, path);
+    assert.match(res.json.error, /only the user/i, path);
+  }
+  assert.deepEqual(project.messages(), []);
+  assert.equal(project.manifest().leadership.lead, "linus");
+  assert.equal(readPauses({ repoRoot: project.root, storageDir: project.storageDir }).all, null);
+});
+
+test("what you write goes to who the box names, and is always yours", async (t) => {
+  const { you, said, get } = await open(t);
+  const to = async (body) => (await you("/api/chat", body)).json.to;
+  assert.deepEqual(await to({ text: "How far are we?" }), ["linus"], "without a name your delegator answers");
+  assert.deepEqual(await to({ text: "@Ada and @Grace, please look." }), ["ada", "grace"]);
+  assert.deepEqual(await to({ text: "@all what are you doing?" }), ["ada", "linus", "grace"]);
+  assert.deepEqual(await to({ text: "Only for you.", chat: "grace", from: "linus", sender: "linus" }), ["grace"]);
+  assert.equal(said().sender, "human", "whatever the page sends, you sign");
+
+  const view = (await get("/api/chat?chat=grace")).json;
+  assert.deepEqual([view.chat.id, view.items.length], ["grace", 1]);
+  const wrong = await you("/api/chat", { text: "  " });
+  assert.equal(wrong.status, 400);
+  assert.equal((await you("/api/chat", { text: "hello", chat: "nobody" })).status, 400);
+});
+
+test("a request that isn't readable, or too long, says so", async (t) => {
+  const { you, project } = await open(t);
+  const long = await you("/api/chat", { text: "x".repeat(900_000) });
+  assert.equal(long.status, 413);
+  assert.match(long.json.error, /too much text/);
+  assert.equal((await you("/api/chat", ["not", "an", "object"])).status, 400);
+  assert.deepEqual(project.messages(), []);
+});
+
+test("your message becomes a task, and you review what comes back", async (t) => {
+  const { you, hub, project, where, get, said } = await open(t);
+  const given = await you("/api/chat/task", { text: "Build the new page", to: "ada", files: ["pages/login.html"] });
+  assert.equal(given.status, 200, given.text);
+  const { taskId } = given.json;
+  assert.match(said().content, /Files: pages\/login\.html/);
+  assert.equal((await you("/api/chat/task", { text: "Build it", to: "nobody" })).status, 400);
+
+  const work = { ...where, manifest: project.manifest() };
+  const { deliveryId } = deliverAssignment({ ...work, agent: "ada", taskId, sha: "abcdef1234", tests: { command: "npm test", result: "passed" } });
+  hub.bus.syncFromDisk();
+  const without = await you("/api/chat/decide", { id: deliveryId, accept: false, text: " " });
+  assert.equal(without.status, 400);
+  assert.match(without.json.error, /Write what should change/);
+
+  assert.equal((await you("/api/chat/decide", { id: deliveryId, accept: false, text: "The title is missing." })).status, 200);
+  let card = (await get("/api/chat")).json.items.find((i) => i.id === deliveryId);
+  assert.equal(card.delivery.text, "You asked for changes");
+  const again = deliverAssignment({ ...work, agent: "ada", taskId, sha: "1234567abc", tests: { command: "npm test", result: "passed" } });
+  hub.bus.syncFromDisk();
+  await you("/api/chat/decide", { id: again.deliveryId, accept: true });
+  card = (await get("/api/chat")).json.items.find((i) => i.id === again.deliveryId);
+  assert.equal(card.delivery.text, "You accepted it");
+  assert.equal((await you("/api/chat/decide", { id: "gone", accept: true })).status, 404);
+});
+
+test("a permission: a plain yes opens it once, and anything else you type keeps it closed", async (t) => {
+  const { you, where, as } = await open(t);
+  const asks = (key) => {
+    const { permission } = openPermission(where, { agent: "ada", key, family: "app", tool: "start_app", title: "start the app", taskId: null });
+    const card = as("ada", "May I use REA for this: start the app?", { to: "human", type: "question", options: [ANSWERS.once, ANSWERS.hour, ANSWERS.no], metadata: { kind: "permission", permission: permission.id } });
+    return { permission: permission.id, card: card.id };
+  };
+  const answer = async (key, text) => {
+    const { permission, card } = asks(key);
+    await you("/api/chat", { text, chat: "everyone", replyTo: card });
+    return readPermission(where, permission).state;
+  };
+  assert.equal(await answer("k1", ANSWERS.once), "once");
+  assert.equal(await answer("k2", ANSWERS.no), "denied");
+  assert.equal(await answer("k3", "Use the screenshots instead"), "unclear");
+  assert.equal(await answer("k4", "Yes, but only the test version"), "unclear");
+});
+
+test("you change the team here, it counts at once, and you can undo it", async (t) => {
+  const { you, project, get } = await open(t);
+  const changed = await you("/api/team", { change: { lead: "ada", backup: null } });
+  assert.equal(changed.status, 200, changed.text);
+  assert.ok(changed.json.changed.length > 0);
+  assert.equal(project.manifest().leadership.lead, "ada");
+  assert.deepEqual((await you("/api/chat", { text: "And now?" })).json.to, ["ada"], "the next message goes to the new one");
+
+  const { undo } = (await get("/api/team")).json;
+  assert.match(undo.said, /Ada/);
+  assert.equal((await you("/api/team", { undo: true })).status, 200);
+  assert.equal(project.manifest().leadership.lead, "linus");
+
+  const overlap = await you("/api/team", { change: { members: { ada: { owns: ["engine/**"] } } } });
+  assert.equal(overlap.status, 400, "two IDEs never get the same files");
+  assert.deepEqual(project.manifest().agents.ada.owns, ["pages/**"]);
+  assert.equal((await you("/api/team", {})).status, 400);
+});
+
+test("pausing, and letting a stopped IDE go on", async (t) => {
+  const { you, hub, project, where, get } = await open(t, { manifest: led({ supervision: { mode: "block" } }) });
+  await you("/api/chat/pause", { agent: "ada", paused: true });
+  assert.ok(readPauses(where).agents.ada);
+  await you("/api/chat/pause", { agent: "ada", paused: false });
+  assert.ok(!readPauses(where).agents.ada);
+  assert.equal((await you("/api/chat/pause", { agent: "nobody", paused: true })).status, 400);
+
+  correct({ ...where, manifest: project.manifest(), bus: hub.bus }, { by: "linus", agent: "ada", text: "Take the change in engine/ back.", hold: true });
+  const before = (await get("/api/chat")).json.team.members.find((m) => m.name === "ada");
+  assert.ok(before.held, "it is stopped");
+  assert.equal((await you("/api/chat/release", { case: before.held, text: "It is fine this time." })).status, 200);
+  assert.equal((await get("/api/chat")).json.team.members.find((m) => m.name === "ada").held, null);
+});
+
+test("naming a project file finds it by its words, and never one git ignores", async (t) => {
+  const { get } = await open(t, { repo: true, files: { "pages/login.html": "x", "pages/logout.html": "x", "engine/login/check.mjs": "x", "[odd] name.txt": "x" } });
+  const files = async (q) => (await get(`/api/chat/files?q=${encodeURIComponent(q)}`)).json.files;
+  assert.deepEqual(await files("login"), ["pages/login.html", "engine/login/check.mjs"], "the file's own name counts first");
+  assert.deepEqual(await files("engine check"), ["engine/login/check.mjs"]);
+  assert.deepEqual(await files("[odd]"), ["[odd] name.txt"]);
+  assert.deepEqual(await files("messages"), [], ".delegator/ is ignored");
+});
+
+test("what a delivery changed, from the commit it names", async (t) => {
+  const { hub, project, where, get } = await open(t, { repo: true, files: { "pages/login.html": "<form>\n</form>\n" } });
+  git(project.root, "checkout", "-qb", "feat/page");
+  project.write("pages/login.html", "<form method=\"post\">\n</form>\n");
+  project.write("pages/.env", "TOKEN=not-a-real-one\n");
+  git(project.root, "add", "-A");
+  git(project.root, "commit", "-qm", "page");
+  const sha = git(project.root, "rev-parse", "HEAD");
+  git(project.root, "checkout", "-q", "main");
+  const work = { ...where, manifest: project.manifest() };
+  assignTask({ ...work, sender: "linus", receiver: "ada", taskId: "PAGE-1", content: "The page" });
+  const { deliveryId } = deliverAssignment({ ...work, agent: "ada", taskId: "PAGE-1", sha, tests: { command: "npm test", result: "passed" } });
+  hub.bus.syncFromDisk();
+
+  const res = await get(`/api/chat/changes?id=${deliveryId}`);
+  assert.deepEqual([res.json.taskId, res.json.by, res.json.commit], ["PAGE-1", "Ada", sha.slice(0, 7)]);
+  const files = Object.fromEntries(res.json.files.map((f) => [f.path, f]));
+  assert.deepEqual([files["pages/login.html"].added, files["pages/login.html"].removed], [1, 1]);
+  assert.deepEqual(files["pages/.env"].lines, [], "a file with passwords is named, not shown");
+  assert.match(files["pages/.env"].unread, /passwords/);
+  assert.doesNotMatch(res.text, /not-a-real-one/);
+
+  const none = await get("/api/chat/changes?id=nothing");
+  assert.equal(none.status, 404);
+  assert.match(none.json.error, /names no commit/);
+});
+
+test("deleting every message is yours alone, and the history file goes too", async (t) => {
+  const { you, hub, project, as } = await open(t);
+  as("ada", "First");
+  as("linus", "Second");
+  assert.equal((await hub.call("POST", "/api/clear", {})).status, 403);
+  assert.equal(project.messages().length, 2);
+  assert.equal((await you("/api/clear", {})).status, 200);
+  assert.deepEqual(project.messages(), []);
+});
+
+test("waking: Codex only, only where you allowed it, one turn at a time", async (t) => {
+  const manifest = led();
+  manifest.agents.codex = { role: "builder", branch: "main", owns: ["codex/**"] };
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest };
+  const started = [];
+  const fake = Object.assign(new EventEmitter(), { closed: 0, startTurn: async (turn) => (started.push(turn), { turnId: "t1" }), close: async () => void fake.closed++ });
+  const connect = () => fake;
+
+  await assert.rejects(wake(ctx, "ada", { connect }), /can't be woken from outside/);
+  assert.equal(canWake(ctx, "codex"), false);
+  await assert.rejects(wake(ctx, "codex", { connect }), /haven't allowed/);
+  assert.equal(started.length, 0);
+
+  grantConsent({ ...ctx, agent: "codex", connector: CODEX_CONNECTOR, threadId: "thread-1" });
+  assert.equal(canWake(ctx, "codex"), true);
+  assert.deepEqual(await wake(ctx, "codex", { connect }), { agent: "codex", turnId: "t1" });
+  assert.equal(started[0].threadId, "thread-1");
+  assert.match(started[0].text, /delegator_next/);
+  await assert.rejects(wake(ctx, "codex", { connect }), /woken already/);
+  fake.emit("turn_completed", { turnId: "t1" });
+  assert.equal(fake.closed, 1, "the connection ends with the turn");
+  await wake(ctx, "codex", { connect });
+  assert.equal(started.length, 2);
+  fake.emit("exit");
+});
+
+test("the page's scripts load each other, and nothing else", () => {
+  const seen = new Set();
+  const follow = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const at = file === "mentions.mjs" ? join(UI, "..", "..", "lib", file) : join(UI, file);
+    assert.ok(existsSync(at), file);
+    for (const [, from] of readFileSync(at, "utf8").matchAll(/^import[^"]*"([^"]+)"/gm)) {
+      assert.match(from, /^\.\/[\w-]+\.m?js$/, `${file} loads ${from}`);
+      follow(from.slice(2));
+    }
+  };
+  follow("chat.js");
+  follow("details.js");
+  assert.ok(seen.size >= 7);
+});

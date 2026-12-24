@@ -1,0 +1,684 @@
+/**
+ * The page: where you are, what you do, and when to look again.
+ *
+ * What it shows comes from the hub (`v`), so this file decides nothing about
+ * duties, reviews or the team. It asks again after every change it hears of.
+ */
+
+import { $, fill, fillPart, h, icon } from "./chat-dom.js";
+import { askCard, chatList, chips, head, settingsPage, sidePanel, strip, talk, taskList, teamPage, toLine } from "./chat-screens.js";
+import { copy, hub, kept, listen, look, menu, toast } from "./common.js";
+import { YOU, mentionsIn, partName, whoGets } from "./mentions.mjs";
+
+const ui = {
+  section: "chats",
+  chat: "everyone",
+  task: null,
+  /** Message to go to once it is loaded. */
+  goTo: null,
+  /** What you opened: long texts, checks, notices. */
+  open: new Set(),
+  /** From when on you see the conversation, once you went further back. */
+  from: null,
+  /** Where "New" starts, and whether to work that out again. */
+  newFrom: null,
+  fresh: true,
+  /** The card above the box, a review you took over, and what the box does. */
+  ask: 0,
+  review: null,
+  mode: null,
+  replyTo: null,
+  files: [],
+  drafts: new Map(),
+  editing: null,
+  sure: null,
+  wrong: null,
+  side: null,
+  found: null,
+  activity: kept.get("activity", "all"),
+  notify: kept.get("notify") === "yes" && globalThis.Notification?.permission === "granted",
+  notifyBlocked: !globalThis.Notification || Notification.permission === "denied",
+  get look() {
+    return look.chosen;
+  },
+  get dark() {
+    return look.dark;
+  },
+  find: () => [],
+};
+
+/** What the hub said last, and what the Team screen needs besides. */
+let v = null;
+let extra = null;
+
+const text = $("text");
+/** With a finger, the keyboard on the screen only opens when you ask for it. */
+const finePointer = matchMedia("(pointer: fine)");
+const scroll = $("scroll");
+
+// ── talking to the hub ───────────────────────────────────────────────────────
+
+let turn = 0;
+async function load() {
+  const mine = ++turn;
+  const q = new URLSearchParams({ chat: ui.chat });
+  const { goTo, older } = ui;
+  if (ui.section === "tasks" && ui.task) q.set("task", ui.task);
+  if (goTo) q.set("around", goTo);
+  if (older || ui.from) q.set("from", ui.from ?? v?.from ?? "");
+  if (older) q.set("earlier", "1");
+  try {
+    const [view, more] = await Promise.all([hub(`/api/chat?${q}`), ui.section === "team" ? hub("/api/team") : null]);
+    if (mine !== turn) return;
+    tellYou(view);
+    v = view;
+    if (goTo || older) ui.from = v.from;
+    if (more) extra = more;
+    const people = v.team.members.map(({ name, show }) => ({ name, show }));
+    ui.find = (words) => mentionsIn(words, people).spots;
+    $("offline").hidden = true;
+    $("start").textContent = `${v.command} open`;
+    render();
+    if (ui.goTo) {
+      ui.goTo = null;
+      toast("That message isn't in this chat any more.");
+    }
+  } catch (err) {
+    if (mine !== turn) return;
+    // No answer at all: it was stopped. Anything else is said as it is.
+    if (err instanceof TypeError) $("offline").hidden = false;
+    else toast(err.message);
+  }
+}
+
+let waiting = null;
+const soon = () => {
+  clearTimeout(waiting);
+  waiting = setTimeout(load, 150);
+};
+
+/** Do one thing on the hub, then look again. Errors are said where you are looking. */
+let busy = false;
+/** What opened the panel on the right. */
+let opener = null;
+async function act(path, body, { done = null, at = null } = {}) {
+  if (busy) return null;
+  busy = true;
+  document.body.setAttribute("aria-busy", "true");
+  ui.wrong = null;
+  try {
+    const said = await hub(path, body);
+    if (done) toast(typeof done === "function" ? done(said) : done);
+    return said;
+  } catch (err) {
+    const say = err instanceof TypeError ? "TheDelegator isn't running, so nothing was sent." : err.message;
+    if (at) ui.wrong = { at, say };
+    else toast(say);
+    return null;
+  } finally {
+    busy = false;
+    document.body.removeAttribute("aria-busy");
+    await load();
+    // The button you pressed is gone: go on writing.
+    if (document.activeElement === document.body && finePointer.matches && !$("chat").hidden) text.focus({ preventScroll: true });
+  }
+}
+
+// ── drawing ──────────────────────────────────────────────────────────────────
+
+const REVIEW = [{ label: "Approve", act: "approve" }, { label: "Ask for changes", act: "changes" }];
+
+/** The cards for where you are. A review you take over comes first. */
+function asksHere() {
+  const mine = ui.section === "tasks" ? v.asks.filter((a) => ui.task && a.taskId === ui.task) : v.asks.filter((a) => a.chat === ui.chat);
+  const item = ui.review && !mine.some((a) => a.id === ui.review) ? v.items.find((i) => i.id === ui.review && i.delivery?.state === "waiting") : null;
+  if (!item) return mine;
+  const who = v.people[item.by];
+  return [{ id: item.id, kind: "review", from: item.by, show: who.show, ide: who.ide, taskId: item.taskId, title: `You review ${item.taskId}, by ${who.show}`, text: "Is it good, or should something change?", options: REVIEW, hint: null }, ...mine];
+}
+
+/** The card you are looking at. The box answers this one, unless you are writing something else. */
+function askNow() {
+  const asks = ui.mode || ui.replyTo ? [] : asksHere();
+  if (asks.length && ui.ask >= asks.length) ui.ask = asks.length - 1;
+  return { asks, ask: asks[ui.ask] ?? null };
+}
+
+/** What Send does right now, and who gets it. */
+function planFor(words) {
+  const people = v.team.members.map(({ name, show }) => ({ name, show }));
+  if (!people.length) return { how: "say", names: [], problem: "Nobody is in the team yet" };
+  const said = mentionsIn(words, people);
+  const named = said.names.filter((n) => n !== YOU);
+  // Not while you are still typing the name.
+  const unknown = over.kind === "names" ? null : (said.unknown[0] ?? null);
+  const { ask } = askNow();
+  if (ui.mode?.how === "changes") return { how: "changes", names: [ui.mode.who] };
+  if (ui.mode?.how === "task") {
+    const who = ui.mode.who ?? (named.length === 1 ? named[0] : ui.chat !== "everyone" && ui.section === "chats" ? ui.chat : null);
+    return { how: "task", names: who ? [who] : [], problem: who ? null : "Pick who gets the task" };
+  }
+  if (ui.replyTo && !named.length && !said.all) return { how: "say", names: [ui.replyTo.by], unknown };
+  if (ask?.kind === "case" && ask.about.length && !named.length && !said.all) return { how: "case", names: ask.about, ask };
+  const task = ui.section === "tasks" ? v.tasks.find((t) => t.id === ui.task) : null;
+  const asker = ["question", "permission"].includes(ask?.kind) ? ask.from : null;
+  const who = whoGets({ text: words, people, lead: task && !asker ? task.who : v.team.leads, chat: ui.section === "chats" ? ui.chat : "everyone", asker });
+  return { ...who, how: who.answers ? "answer" : "say", ask, unknown, task };
+}
+
+function drawBox() {
+  if (!v) return;
+  const { ask } = askNow();
+  const plan = planFor(text.value);
+  const lead = v.people[v.team.leads]?.show;
+  text.placeholder =
+    ui.mode?.how === "changes" ? "Write what should change"
+    : ui.mode?.how === "task" ? "Describe the task: what should be true when it's done"
+    : ui.replyTo ? "Write your reply"
+    : (ask?.hint ?? (ui.section === "tasks" && plan.task ? `Write to ${plan.task.show} about ${plan.task.id}` : ui.section === "chats" && ui.chat !== "everyone" ? `Write to ${v.chat.show}` : lead ? "Write to the team, or @ to pick one" : "Write to the team, or @ to pick one of them"));
+  fill($("to"), [toLine(v, plan)].flat());
+  fill($("chips"), chips(ui, v));
+  $("send").disabled = !text.value.trim() || Boolean(plan.problem);
+  $("box").toggleAttribute("data-typing", Boolean(text.value));
+  $("wrong").hidden = ui.wrong?.at !== "box";
+  $("wrong").textContent = ui.wrong?.at === "box" ? ui.wrong.say : "";
+  text.style.height = "auto";
+  text.style.height = `${Math.min(text.scrollHeight, 220)}px`;
+}
+
+const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48;
+/** You are at the newest message, so that is where you stay, until you scroll up. */
+let following = true;
+const follow = () => following && (scroll.scrollTop = scroll.scrollHeight);
+const sizeNow = () => `${scroll.scrollHeight} ${scroll.clientHeight}`;
+let size = "";
+let shownLast = null;
+
+function render() {
+  if (!v) return;
+  const { section } = ui;
+  const screen = section === "team" || section === "settings";
+  document.body.dataset.section = section;
+  $("chat").hidden = screen;
+  $("page").hidden = !screen;
+  $("side-left").hidden = screen;
+  fill($("strip"), strip(ui, v));
+  const count = v.asks.length;
+  document.title = `${count ? `(${count}) ` : ""}TheDelegator${v.project ? `, ${v.project}` : ""}`;
+  if (screen) return fillPart($("page"), section === "team" ? teamPage(ui, v, extra) : settingsPage(ui, v));
+
+  const tasks = section === "tasks";
+  $("list-title").textContent = tasks ? "Tasks" : "Chats";
+  $("side-left").setAttribute("aria-label", tasks ? "Tasks" : "Chats");
+  $("find").setAttribute("aria-label", tasks ? "Search the tasks" : "Search the messages");
+  fill($("rows"), [tasks ? taskList(ui, v) : chatList(ui, v)].flat(Infinity));
+
+  if (ui.fresh && !v.stale) {
+    ui.newFrom = tasks ? null : (v.chats.find((c) => c.id === ui.chat)?.readUpTo ?? null);
+    ui.fresh = false;
+  }
+  fill($("head"), head(ui, v));
+  const last = v.items.at(-1)?.id ?? null;
+  const fromEnd = scroll.scrollHeight - scroll.scrollTop;
+  const older = ui.older;
+  ui.older = false;
+  fill($("talk"), v.stale ? null : tasks && !ui.task ? h("div", { class: "nothing", key: "pick" }, h("h2", null, v.tasks.length ? "Pick a task" : "No tasks yet"), h("p", null, v.tasks.length ? "You see what was said about it, what was delivered, and the review." : "Write in Chats and choose “Make it a task” behind the +."), v.tasks.length > 0 && h("button", { type: "button", class: "button only-narrow", act: "menu" }, "Show the tasks")) : talk(ui, v));
+
+  const { asks } = askNow();
+  // With nobody in the team there is nobody to write to.
+  $("foot").hidden = (tasks && !ui.task) || !v.team.members.length;
+  fill($("ask"), [askCard(ui, v, asks, ui.ask)].filter(Boolean));
+  drawBox();
+  if (older) scroll.scrollTop = scroll.scrollHeight - fromEnd;
+  else if (ui.goTo && $(ui.goTo)) goToMessage();
+  else follow();
+  $("down").hidden = atEnd() || last === shownLast || !shownLast;
+  if (atEnd()) shownLast = last;
+
+  fill($("side"), [sidePanel(ui)].flat(Infinity).filter(Boolean));
+  $("side").hidden = !ui.side;
+  markRead();
+}
+
+function goToMessage() {
+  const el = $(ui.goTo);
+  ui.goTo = null;
+  following = false;
+  el.scrollIntoView({ block: "center" });
+  el.classList.add("found");
+  setTimeout(() => el.classList.remove("found"), 1600);
+}
+
+/** Read means: this chat is open, you are looking at the page, and you see its end. */
+let marking = null;
+function markRead() {
+  if (ui.section !== "chats" || document.visibilityState !== "visible" || !document.hasFocus() || !atEnd()) return;
+  const chat = v.chats.find((c) => c.id === ui.chat);
+  if (!chat?.last || (chat.readUpTo && chat.readUpTo >= chat.last) || marking === `${chat.id} ${chat.last}`) return;
+  marking = `${chat.id} ${chat.last}`;
+  hub("/api/chat/read", { chat: chat.id, upTo: chat.last }).catch(() => (marking = null));
+}
+
+// ── telling you ──────────────────────────────────────────────────────────────
+
+/** One notification per new question, only while you look elsewhere. */
+function tellYou(next) {
+  if (!v || !ui.notify || document.visibilityState === "visible") return;
+  const known = new Set(v.asks.map((a) => a.id));
+  for (const a of next.asks.filter((x) => !known.has(x.id)).slice(0, 3)) {
+    const note = new Notification(a.title, { body: a.text, tag: a.id, icon: "/ui/mark.svg" });
+    note.onclick = () => {
+      focus();
+      location.hash = `#chat/${a.chat}`;
+      note.close();
+    };
+  }
+}
+
+// ── where you are ────────────────────────────────────────────────────────────
+
+const draftKey = () => (ui.section === "tasks" ? `task:${ui.task}` : ui.chat);
+
+function goWhere() {
+  const [section = "", what = "", message = ""] = decodeURIComponent(location.hash.slice(1)).split("/");
+  const before = `${ui.section}/${ui.section === "tasks" ? ui.task : ui.chat}`;
+  ui.drafts.set(draftKey(), text.value);
+  ui.section = ["tasks", "team", "settings"].includes(section) ? section : "chats";
+  ui.task = (section === "tasks" && what) || null;
+  if (ui.section === "chats") ui.chat = what || "everyone";
+  ui.goTo = section === "chat" && message ? message : null;
+  // In a narrow window the tasks are in the menu, so it stays until you pick one.
+  if (ui.section !== "tasks" || ui.task) document.body.classList.remove("menu");
+  if (before !== `${ui.section}/${ui.section === "tasks" ? ui.task : ui.chat}`) {
+    Object.assign(ui, { from: null, older: false, fresh: true, ask: 0, review: null, mode: null, replyTo: null, files: [], side: null, wrong: null, editing: null, sure: null });
+    following = true;
+    shownLast = null;
+    text.value = ui.drafts.get(draftKey()) ?? "";
+    closeOver();
+    // What was said there isn't said here: nothing, until the hub answers.
+    if (v) v = { ...v, items: [], more: false, stale: true, chat: { id: ui.chat, show: v.chats.find((c) => c.id === ui.chat)?.show ?? "", sub: "" } };
+  }
+  render();
+  load().then(() => {
+    if (ui.section === "team" || ui.section === "settings") $("page").focus({ preventScroll: true });
+    else if (finePointer.matches && !document.activeElement?.closest?.("#side-left, #strip")) text.focus({ preventScroll: true });
+  });
+}
+
+// ── the list over the box: names, files, what the + does ─────────────────────
+
+const over = { kind: null, from: 0, hits: [], at: 0 };
+
+function closeOver() {
+  over.kind = null;
+  $("over").hidden = true;
+  $("plus").setAttribute("aria-expanded", "false");
+  text.removeAttribute("aria-activedescendant");
+}
+
+function drawOver() {
+  const el = $("over");
+  el.hidden = !over.kind;
+  if (!over.kind) return;
+  const option = (n, act, data, ...inside) => h("button", { type: "button", class: "row", id: `over-${n}`, role: over.kind === "plus" ? "menuitem" : "option", "aria-selected": over.kind === "plus" ? null : String(n === over.at), tabindex: over.kind === "plus" ? null : "-1", act, data, key: `${over.kind}-${data?.name ?? data?.file ?? n}` }, inside);
+  el.setAttribute("role", over.kind === "plus" ? "menu" : "listbox");
+  el.setAttribute("aria-label", { plus: "Add to the message", names: "Who", files: "Files" }[over.kind]);
+  if (over.kind === "names") fill(el, over.hits.map((p, n) => option(n, "take-name", { name: p.show }, faceOf(p.name), h("span", { class: "row-name" }, p.name === "all" ? "Everyone" : p.show), h("small", null, p.name === "all" ? "each one answers" : (v.team.members.find((m) => m.name === p.name)?.role ?? "")))));
+  if (over.kind === "plus") fill(el, [option(0, "make-task", null, icon("list-check"), h("span", { class: "row-name" }, "Make it a task", h("small", null, "One IDE gets it, with a review at the end"))), option(1, "name-file", null, icon("file"), h("span", { class: "row-name" }, "Name a file", h("small", null, "The IDE sees which one you mean")))]);
+  if (over.kind === "files") fill(el, [h("label", { class: "search", key: "file-search" }, icon("search"), h("input", { type: "search", id: "file-words", placeholder: "Search a project file", "aria-label": "Search a project file", autocomplete: "off", spellcheck: "false" })), ...over.hits.map((f, n) => option(n, "take-file", { file: f }, icon("file"), h("span", { class: "row-name" }, f))), over.asked && !over.hits.length && h("p", { class: "hint", key: "no-file" }, "No file is called that.")]);
+  if (over.kind === "names") text.setAttribute("aria-activedescendant", `over-${over.at}`);
+}
+
+const faceOf = (name) => {
+  const p = name === "all" ? { ide: "all" } : v.people[name];
+  return h("span", { class: "who" }, p.ide === "all" ? h("span", { class: "face plain" }, icon("users")) : p.ide ? h("span", { class: "face" }, h("img", { src: `/ui/logos/${p.ide}.svg`, alt: "" })) : h("span", { class: "face plain" }, p.show[0]));
+};
+
+function lookForName() {
+  const part = v ? partName(text.value.slice(0, text.selectionStart), v.team.members) : null;
+  if (!part) {
+    if (over.kind === "names") closeOver();
+    return;
+  }
+  Object.assign(over, { kind: "names", from: part.from, hits: part.hits, at: 0 });
+  drawOver();
+}
+
+let fileTimer = null;
+function lookForFiles(words) {
+  clearTimeout(fileTimer);
+  fileTimer = setTimeout(async () => {
+    const got = await hub(`/api/chat/files?q=${encodeURIComponent(words)}`).catch(() => ({ files: [] }));
+    if (over.kind !== "files") return;
+    Object.assign(over, { hits: got.files.filter((f) => !ui.files.includes(f)), asked: true, at: 0 });
+    drawOver();
+  }, 120);
+}
+
+function takeName(show) {
+  const end = text.selectionStart;
+  text.setRangeText(`@${show} `, over.from, end, "end");
+  closeOver();
+  drawBox();
+  text.focus();
+}
+
+// ── sending ──────────────────────────────────────────────────────────────────
+
+async function send() {
+  const words = text.value.trim();
+  if (!v || !words || busy) return;
+  const plan = planFor(words);
+  if (plan.problem) return;
+  const { files } = ui;
+  const chat = ui.section === "chats" ? ui.chat : "everyone";
+  const ways = {
+    say: () => ["/api/chat", { text: words, chat, files, ...(ui.replyTo ? { replyTo: ui.replyTo.id } : {}), ...(plan.task ? { taskId: plan.task.id, to: plan.names } : {}) }],
+    answer: () => ["/api/chat", { text: words, chat, files, replyTo: plan.ask.id }],
+    task: () => ["/api/chat/task", { text: words, to: plan.names[0], files }],
+    changes: () => ["/api/chat/decide", { id: ui.mode.id, accept: false, text: words }],
+    case: () => ["/api/chat/release", { case: plan.ask.case, text: words }],
+  };
+  const [path, body] = ways[plan.how]();
+  const before = { mode: ui.mode, replyTo: ui.replyTo, files, review: ui.review };
+  // The box is empty at once, and full again if it didn't work.
+  text.value = "";
+  Object.assign(ui, { mode: null, replyTo: null, files: [], review: null, newFrom: null });
+  following = true;
+  const done = await act(path, body, { at: "box", done: plan.how === "task" ? (said) => `${said.taskId} is with ${v.people[plan.names[0]]?.show ?? plan.names[0]}` : null });
+  if (!done) {
+    text.value = words;
+    Object.assign(ui, before);
+  } else if (plan.how === "task" && ui.section === "chats" && ui.chat !== "everyone") location.hash = `#tasks/${done.taskId}`;
+  render();
+  text.focus();
+}
+
+// ── what the buttons do ──────────────────────────────────────────────────────
+
+const again = () => (render(), undefined);
+
+const ACTS = {
+  toggle: ({ what }) => (ui.open.has(what) ? ui.open.delete(what) : ui.open.add(what), again()),
+  look: () => setLook(ui.dark ? "light" : "dark"),
+  menu,
+  down() {
+    following = true;
+    follow();
+    $("down").hidden = true;
+  },
+  earlier() {
+    ui.older = true;
+    load();
+  },
+  show({ id }) {
+    ui.goTo = id;
+    if ($(id)) goToMessage();
+    else load(); // it is further back
+  },
+  "next-ask"({ step }) {
+    const { asks } = askNow();
+    ui.ask = (ui.ask + Number(step) + asks.length) % asks.length;
+    ui.mode = null;
+    again();
+  },
+  choose({ ask: id, option }) {
+    const a = asksHere().find((x) => x.id === id);
+    const o = a?.options[option];
+    if (!o) return;
+    const words = text.value.trim();
+    if (o.act === "answer") act("/api/chat", { text: o.label, chat: a.chat, replyTo: a.id }, { at: "box" });
+    if (o.act === "accept" || o.act === "decline") act("/api/team", { proposal: a.proposal, accept: o.act === "accept" }, { at: "box" });
+    if (o.act === "keep") act("/api/chat/cancel", { id: a.id }, { at: "box" });
+    if (o.act === "go-on") act("/api/chat/release", { case: a.case, text: words }, { at: "box" }).then((ok) => ok && words && ((text.value = ""), again()));
+    if (o.act === "approve") act("/api/chat/decide", { id: a.id, accept: true }, { at: "box" }).then((ok) => ok && (ui.review = null));
+    if (o.act === "changes") {
+      ui.mode = { how: "changes", id: a.id, who: a.from, taskId: a.taskId };
+      again();
+      text.focus();
+    }
+  },
+  cancel: ({ id }) => act("/api/chat/cancel", { id }),
+  wake: ({ agent }) => act("/api/chat/wake", { agent }, { done: `${v.people[agent].show} is reading its messages` }),
+  "go-on": ({ agent }) => act("/api/chat/release", { agent }),
+  reply({ id }) {
+    const item = v.items.find((i) => i.id === id);
+    if (!item) return;
+    const line = item.text.replace(/\s+/g, " ").trim();
+    ui.replyTo = { id, by: item.by, text: line.length > 60 ? `${line.slice(0, 60)}…` : line };
+    ui.mode = null;
+    again();
+    text.focus();
+  },
+  review({ id }) {
+    ui.review = id;
+    ui.ask = 0;
+    again();
+    // On the card and not on "Approve": a second Enter must not decide anything.
+    $("ask").querySelector(".ask")?.focus();
+  },
+  async changes({ id }) {
+    opener = document.activeElement;
+    ui.side = { id };
+    again();
+    const side = await hub(`/api/chat/changes?id=${encodeURIComponent(id)}`).catch((err) => ({ id, problem: err.message }));
+    if (ui.side?.id !== id) return;
+    ui.side = side;
+    again();
+    $("side").querySelector("button")?.focus();
+  },
+  "close-side"() {
+    ui.side = null;
+    again();
+    (opener?.isConnected ? opener : text).focus({ preventScroll: true });
+  },
+  copy: ({ text: words }) => copy(words),
+  plus() {
+    if (over.kind === "plus") return closeOver();
+    over.kind = "plus";
+    $("plus").setAttribute("aria-expanded", "true");
+    drawOver();
+    $("over").querySelector("button").focus();
+  },
+  "make-task"() {
+    ui.mode = { how: "task", who: null };
+    ui.replyTo = null;
+    closeOver();
+    again();
+    text.focus();
+  },
+  "name-file"() {
+    Object.assign(over, { kind: "files", hits: [], asked: false, at: 0 });
+    drawOver();
+    $("file-words").focus();
+    lookForFiles("");
+  },
+  "take-name": ({ name }) => takeName(name),
+  "take-file"({ file }) {
+    ui.files = [...ui.files, file].slice(0, 20);
+    closeOver();
+    drawBox();
+    text.focus();
+  },
+  "drop-file": ({ file }) => ((ui.files = ui.files.filter((f) => f !== file)), drawBox()),
+  "drop-mode": () => ((ui.mode = null), again(), text.focus()),
+  "drop-reply": () => ((ui.replyTo = null), again(), text.focus()),
+
+  "edit-member": ({ name }) => ((ui.editing = ui.editing === name ? null : name), (ui.sure = null), (ui.wrong = null), again()),
+  async "remove-member"({ name }) {
+    if (ui.sure !== name) {
+      ui.sure = name;
+      return again();
+    }
+    if (await act("/api/team", { change: { members: { [name]: { remove: true } } } }, { at: `member:${name}`, done: "Taken out. You can undo it at the end of this page." })) ui.editing = null;
+    ui.sure = null;
+    again();
+  },
+  pause: ({ agent = null, paused }) => act("/api/chat/pause", { agent, paused: paused === "true" }),
+  "team-file": ({ file }) => act("/api/team", { file }, { at: "team" }),
+  proposal: ({ id, accept }) => act("/api/team", { proposal: id, accept: accept === "true" }, { at: "team" }),
+  undo: () => act("/api/team", { undo: true }, { at: "team", done: "Undone" }),
+};
+
+const teamChange = (change) => act("/api/team", { change }, { at: "team", done: ({ changed }) => changed.join(" ") });
+
+function setLook(which) {
+  look.choose(which);
+  again();
+}
+
+const CHANGES = {
+  lead: (el) => teamChange({ lead: el.value || null }),
+  backup: (el) => teamChange({ backup: el.value || null }),
+  reviewer: (el) => teamChange({ reviewer: el.value || null }),
+  sharedOwner: (el) => teamChange({ sharedOwner: el.value || null }),
+  mode: (el) => teamChange({ supervision: { mode: el.value } }),
+  look: (el) => setLook(el.value),
+  activity(el) {
+    ui.activity = el.value;
+    kept.set("activity", el.value);
+    again();
+  },
+  async notify(el) {
+    const wanted = el.checked;
+    const may = wanted ? await Notification.requestPermission() : null;
+    ui.notify = wanted && may === "granted";
+    ui.notifyBlocked = Notification.permission === "denied";
+    kept.set("notify", ui.notify ? "yes" : "no");
+    again();
+  },
+  "task-who"(el) {
+    ui.mode = { how: "task", who: el.value || null };
+    drawBox();
+    text.focus();
+  },
+};
+
+const SUBMITS = {
+  async "save-member"(form) {
+    const { name } = form.dataset;
+    const said = Object.fromEntries(new FormData(form));
+    const change = { members: { [name]: { job: said.job, owns: said.owns.split(/\r?\n/).map((l) => l.trim()).filter(Boolean), model: said.model.trim(), worktree: said.worktree.trim() } } };
+    if (await act("/api/team", { change }, { at: `member:${name}`, done: ({ changed }) => (changed.length ? changed.join(" ") : "Nothing changed") })) ui.editing = null;
+    again();
+  },
+  async "add-member"(form) {
+    const { ide, name } = Object.fromEntries(new FormData(form));
+    const wanted = (name.trim() || { claude_code: "claude", dsh: "deepseek" }[ide] || ide).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+    if (!wanted) {
+      ui.wrong = { at: "add", say: "Give it a name." };
+      return again();
+    }
+    if (await act("/api/team", { change: { members: { [wanted]: { ...(ide ? { ide } : {}), owns: [] } } } }, { at: "add" })) {
+      form.reset();
+      ui.editing = wanted;
+    }
+    again();
+  },
+  minutes: (form) => teamChange({ supervision: Object.fromEntries([...new FormData(form)].map(([k, n]) => [k, Number(n)])) }),
+};
+
+// ── listening ────────────────────────────────────────────────────────────────
+
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-act]");
+  if (over.kind && !e.target.closest("#write")) closeOver();
+  if (!el) return;
+  if (el.tagName === "A") e.preventDefault();
+  if (!v && el.dataset.act !== "look") return;
+  ACTS[el.dataset.act]?.({ ...el.dataset });
+});
+document.addEventListener("change", (e) => CHANGES[e.target.dataset?.change]?.(e.target));
+document.addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (e.target.id === "box") send();
+  else SUBMITS[e.target.dataset.submit]?.(e.target);
+});
+
+let findTimer = null;
+document.addEventListener("input", (e) => {
+  if (e.target === text) {
+    lookForName();
+    drawBox();
+  } else if (e.target.id === "file-words") lookForFiles(e.target.value);
+  else if (e.target.id === "find") {
+    const words = e.target.value.trim();
+    clearTimeout(findTimer);
+    ui.found = words ? { words, items: ui.found?.items ?? null } : null;
+    render();
+    if (!words) return;
+    findTimer = setTimeout(async () => {
+      const got = await hub(`/api/chat/find?q=${encodeURIComponent(words)}`).catch(() => ({ items: [] }));
+      if (ui.found?.words === words) ui.found.items = got.items;
+      render();
+    }, 160);
+  }
+});
+
+const step = (n) => {
+  over.at = (over.at + n + over.hits.length) % over.hits.length;
+  drawOver();
+  $(`over-${over.at}`)?.scrollIntoView({ block: "nearest" });
+};
+
+document.addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  const { key } = e;
+  if (key === "Escape") {
+    if (over.kind) closeOver(), text.focus();
+    else if (document.body.classList.contains("menu")) menu();
+    else if (ui.side) ACTS["close-side"]();
+    else if (ui.mode || ui.replyTo) (ui.mode = null), (ui.replyTo = null), again();
+    else return;
+    return e.preventDefault();
+  }
+  const picking = (over.kind === "names" && e.target === text) || (over.kind === "files" && e.target.id === "file-words");
+  if (picking && over.hits.length) {
+    if (key === "ArrowDown") return step(1), e.preventDefault();
+    if (key === "ArrowUp") return step(-1), e.preventDefault();
+    if ((key === "Enter" && !e.shiftKey) || (key === "Tab" && !e.shiftKey)) {
+      e.preventDefault();
+      return over.kind === "names" ? takeName(over.hits[over.at].show) : ACTS["take-file"]({ file: over.hits[over.at] });
+    }
+  }
+  if (over.kind === "plus" && ["ArrowDown", "ArrowUp"].includes(key)) {
+    const all = [...$("over").querySelectorAll("button")];
+    all[(all.indexOf(document.activeElement) + (key === "ArrowDown" ? 1 : -1) + all.length) % all.length].focus();
+    return e.preventDefault();
+  }
+  if (e.target === text && key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    send();
+  }
+  if (e.target.id === "file-words" && key === "Enter") e.preventDefault();
+});
+
+scroll.addEventListener("scroll", () => {
+  // With a new size it wasn't you who moved: the end did.
+  if (sizeNow() === size) following = atEnd();
+  if (!atEnd()) return;
+  $("down").hidden = true;
+  shownLast = v?.items.at(-1)?.id ?? null;
+  if (v) markRead();
+}, { passive: true });
+// The font arrives, an answer opens, the box grows: the end moves, and you with it.
+const sizes = new ResizeObserver(() => {
+  follow();
+  size = sizeNow();
+});
+sizes.observe(scroll);
+sizes.observe($("talk"));
+addEventListener("hashchange", goWhere);
+addEventListener("focus", () => v && markRead());
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  // What came while you were away is new again.
+  ui.fresh = true;
+  load();
+});
+look.follow(again);
+listen(soon);
+// Who is listening and how long something waits change without any message.
+setInterval(() => document.visibilityState === "visible" && load(), 30_000);
+
+goWhere();

@@ -1,0 +1,530 @@
+/**
+ * What is on the page, from what the hub says (`v`) and where you are (`ui`).
+ *
+ * Every function here only returns elements. The words come from the hub, see
+ * lib/chat-view.mjs; what a button does is in chat.js.
+ */
+
+import { face, h, icon, keep } from "./chat-dom.js";
+import { draw, read, shorten } from "./chat-text.js";
+
+const STATE = { waiting: "circle-dashed", working: "progress", done: "circle-check", "needs-you": "alert-circle", stopped: "ban" };
+export const state = (name, cls = "") => icon(STATE[name] ?? STATE.waiting, `is-${name} ${cls}`);
+
+export const quiet = (act, say, data = {}, extra = {}) => h("button", { type: "button", class: "quiet", act, data, ...extra }, say);
+const button = (act, say, data = {}, extra = {}) => h("button", { type: "button", class: "button", act, data, ...extra }, say);
+/** The one thing to do here. */
+const strong = (act, say, data = {}) => button(act, say, data, { class: "button strong" });
+const badge = (say) => h("span", { class: "badge" }, say);
+
+// ── time ─────────────────────────────────────────────────────────────────────
+
+const hour = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
+const weekday = new Intl.DateTimeFormat("en", { weekday: "long", day: "numeric", month: "long" });
+const date = new Intl.DateTimeFormat("en", { day: "numeric", month: "short" });
+const full = new Intl.DateTimeFormat([], { dateStyle: "full", timeStyle: "short" });
+const dayOf = (at) => new Date(at).toDateString();
+
+export function daySay(at, now = Date.now()) {
+  const day = dayOf(at);
+  if (day === dayOf(now)) return "Today";
+  if (day === dayOf(now - 24 * 3600_000)) return "Yesterday";
+  return weekday.format(new Date(at));
+}
+
+export const clock = (at) => h("time", { datetime: at, title: full.format(new Date(at)) }, hour.format(new Date(at)));
+const whenSay = (at) => (dayOf(at) === dayOf(Date.now()) ? hour : date).format(new Date(at));
+
+// ── the strip and the list ───────────────────────────────────────────────────
+
+export function strip(ui, v) {
+  // Details is a page of its own, so from there the others are a way back.
+  const nav = (id, say, pic, dot, href = `${ui.section === "details" ? "/" : ""}#${id}`) => h("a", { class: "nav", href, "aria-current": ui.section === id ? "page" : null }, h("span", null, icon(pic), dot && h("i", { class: "dot" })), say, dot && h("b", { class: "unseen" }, ", something needs you"));
+  return [
+    h("span", { class: "mark", title: v?.project ? `TheDelegator, ${v.project}` : "TheDelegator" }, icon("arrows-split-2")),
+    nav("chats", "Chats", "message-circle", v?.asks.length > 0 && ui.section !== "chats", ui.section === "details" ? "/#chat/everyone" : "#chat/everyone"),
+    nav("tasks", "Tasks", "checklist"),
+    nav("team", "Team", "users", Boolean(v?.team.notice) && ui.section !== "team"),
+    nav("details", "Details", "activity", false, "/index.html"),
+    h("span", { class: "gap" }),
+    nav("settings", "Settings", "settings"),
+  ];
+}
+
+const AWAKE = { working: "Working", listening: "Listening" };
+
+function chatRow(ui, v, c) {
+  const member = v.team.members.find((m) => m.name === c.id);
+  const awake = AWAKE[member?.state] ? member.state : null;
+  return h(
+    "a",
+    { class: c.unread > 0 ? "row fresh" : "row", key: c.id, href: `#chat/${c.id}`, "aria-current": ui.section === "chats" && ui.chat === c.id ? "true" : null, title: member ? `${c.show}: ${member.say}` : null },
+    h("span", { class: `who ${awake ? `is-${awake}` : ""}`.trim() }, face(c.id === "everyone" ? { ide: "all" } : c)),
+    h("span", { class: "row-name" }, c.show, c.needs && h("small", { class: "waits" }, c.needs.say), awake && h("b", { class: "unseen" }, `, ${AWAKE[awake].toLowerCase()}`)),
+    c.role && h("small", null, c.role),
+    c.needs ? h("i", { class: "dot" }) : c.unread > 0 && h("i", { class: "dot unread", title: `${c.unread} new` }, h("b", { class: "unseen" }, `${c.unread} new`)),
+  );
+}
+
+export function chatList(ui, v) {
+  if (ui.found) return found(ui, v);
+  const waiting = v.chats.filter((c) => c.needs);
+  const [everyone, ...ides] = v.chats;
+  const rest = ides.filter((c) => !c.needs);
+  return [
+    waiting.length > 0 && h("p", { class: "group", key: "g-you" }, "Needs you"),
+    waiting.map((c) => chatRow(ui, v, c)),
+    !everyone.needs && chatRow(ui, v, everyone),
+    rest.length > 0 && h("p", { class: "group", key: "g-ides" }, "IDEs"),
+    rest.map((c) => chatRow(ui, v, c)),
+  ];
+}
+
+function found(ui, v) {
+  const { words, items } = ui.found;
+  if (!items) return h("p", { class: "hint" }, "Looking…");
+  if (!items.length) return h("p", { class: "hint" }, `Nothing says “${words}”.`);
+  return items.map((m) =>
+    h("a", { class: "row tall", key: m.id, href: `#chat/${m.chat}/${m.id}` }, h("span", { class: "who" }, face(v.people[m.by] ?? { show: m.show })), h("span", { class: "row-name" }, h("span", { class: "row-top" }, m.show, h("small", null, whenSay(m.at))), h("small", { class: "two" }, m.text))),
+  );
+}
+
+const GROUPS = [["you", "Needs you"], ["open", "Open"], ["done", "Done"]];
+
+export function taskList(ui, v) {
+  const wanted = (ui.found?.words ?? "").toLowerCase().split(/\s+/);
+  const tasks = v.tasks.filter((t) => wanted.every((w) => `${t.id} ${t.title} ${t.show} ${t.text}`.toLowerCase().includes(w)));
+  if (v.tasks.length && !tasks.length) return h("p", { class: "hint" }, `No task says “${ui.found.words}”.`);
+  return GROUPS.map(([id, say]) => {
+    const mine = tasks.filter((t) => t.group === id);
+    if (!mine.length) return null;
+    return [
+      h("p", { class: "group", key: `g-${id}` }, say),
+      mine.map((t) =>
+        h("a", { class: "row tall", key: t.assignmentId, href: `#tasks/${t.id}`, "aria-current": ui.task === t.id ? "true" : null }, h("span", { class: "who" }, face(v.people[t.who])), h("span", { class: "row-name" }, h("span", { class: "two" }, t.title), h("small", null, t.id, " ", h("span", { class: `is-${t.state}` }, t.text)))),
+      ),
+    ];
+  });
+}
+
+// ── the conversation ─────────────────────────────────────────────────────────
+
+const opened = (ui, what) => ui.open.has(what);
+const toggle = (what, say, open, extra = {}) => quiet("toggle", say, { what }, { "aria-expanded": String(open), ...extra });
+
+function words(ui, id, text) {
+  if (!text) return null;
+  const blocks = read(text);
+  const what = `text:${id}`;
+  const short = shorten(blocks);
+  const open = opened(ui, what);
+  return h("div", { class: "text" }, draw(short && !open ? short : blocks, ui.find), short && toggle(what, open ? "Show less" : "Show all of it", open));
+}
+
+/** What an IDE looked at before it answered: one line, the rest behind it. */
+function checked(ui, item) {
+  const c = item.checked;
+  if (!c) return null;
+  const what = `check:${item.id}`;
+  const open = opened(ui, what);
+  return [
+    h("button", { type: "button", class: "step", act: "toggle", data: { what }, "aria-expanded": String(open) }, icon("tool"), c.say, c.tools.map((t) => h("span", { class: "chip" }, t)), icon("chevron-down", "turns")),
+    open && h("dl", { class: "steps" }, c.lines.map((l) => h("div", null, h("dt", null, l.name), h("dd", null, l.text)))),
+  ];
+}
+
+/** What can be done about a request that waits: wake Codex, or let a stopped IDE go on. */
+function stateActs(v, st) {
+  const member = v.team.members.find((m) => m.name === st.who);
+  if (st.state === "stopped" && member?.held) return quiet("go-on", "Let it go on", { agent: st.who });
+  if (st.state === "waiting" && member?.wake && ["idle", "closed", "unknown"].includes(member.state)) return quiet("wake", "Wake it", { agent: st.who });
+  return null;
+}
+
+function statesCard(ui, v, item) {
+  return h(
+    "ul",
+    { class: "card states" },
+    item.states.map((st) =>
+      h(
+        "li",
+        { key: st.who },
+        face(v.people[st.who], "small"),
+        h("b", null, st.show),
+        h("div", { class: "state" }, state(st.state), h("span", { class: `is-${st.state}` }, st.text), (st.detail || st.taskId) && h("small", null, st.detail, st.detail && st.taskId && ui.task !== st.taskId && ". ", st.taskId && ui.task !== st.taskId && h("a", { href: `#tasks/${st.taskId}` }, `Open ${st.taskId}`)), stateActs(v, st)),
+      ),
+    ),
+  );
+}
+
+function stateLine(ui, v, item) {
+  const [st] = item.states;
+  const waits = item.kind === "you" && ["waiting", "working"].includes(st.state) && !st.taskId;
+  // Why nothing happens yet, and what makes it go on.
+  const why = st.state === "waiting" || st.state === "stopped" ? st.detail : "";
+  return h("div", { class: "under" }, state(st.state), h("span", { title: st.detail || null }, st.say), st.taskId && ui.task !== st.taskId && h("a", { href: `#tasks/${st.taskId}` }, `Open ${st.taskId}`), stateActs(v, st), waits && quiet("cancel", "No longer needed", { id: item.id }), why && h("small", { class: "why" }, `${why}.`));
+}
+
+const states = (ui, v, item) => (!item.states.length ? null : item.states.length > 1 ? statesCard(ui, v, item) : stateLine(ui, v, item));
+
+function delivery(ui, item) {
+  const d = item.delivery;
+  if (!d) return null;
+  return h(
+    "div",
+    { class: "card delivery" },
+    ui.task !== d.taskId && h("p", { class: "delivery-title" }, h("a", { href: `#tasks/${d.taskId}` }, d.title), h("small", null, d.taskId)),
+    d.tests && h("p", { class: "fact" }, state(d.tests.ok ? "done" : "stopped"), h("span", null, d.tests.say, d.tests.command && [" with ", h("code", null, d.tests.command)])),
+    d.untested && h("p", { class: "fact" }, icon("info-circle"), h("span", null, `Not tested: ${d.untested}`)),
+    h("p", { class: "fact" }, state(d.state), h("span", null, d.text)),
+    h("p", { class: "acts" }, d.commit && button("changes", "See what changed", { id: d.id }), !d.yours && d.state === "waiting" && d.commit && quiet("review", "Review it yourself", { id: d.id })),
+  );
+}
+
+const files = (list) => list?.length > 0 && h("p", { class: "files" }, list.map((f) => h("span", { class: "chip file" }, icon("file"), f)));
+const quote = (q) => q && h("a", { class: "quote", href: "#", act: "show", data: { id: q.id } }, h("b", null, q.by), " ", q.text);
+
+function yours(ui, v, item) {
+  const { verdict } = item;
+  return h(
+    "article",
+    { class: "you", key: item.id, id: item.id },
+    item.label && h("p", { class: "over" }, `${item.label}${item.to.length ? ` for ${item.to.join(" and ")}` : ""}`),
+    quote(item.quote),
+    h("div", { class: "bubble", title: full.format(new Date(item.at)) }, item.text ? words(ui, item.id, item.text) : verdict?.say, files(item.files)),
+    verdict && item.text && h("p", { class: "under" }, state(verdict.accepted ? "done" : "needs-you"), verdict.say),
+    states(ui, v, item),
+  );
+}
+
+function theirs(ui, v, item, joined) {
+  const { show } = v.people[item.by] ?? { show: item.by };
+  return h(
+    "article",
+    { class: `said ${joined ? "joined" : ""}`.trim(), key: item.id, id: item.id },
+    joined ? h("span") : face(v.people[item.by]),
+    h(
+      "div",
+      null,
+      h("h3", { class: joined ? "unseen" : null }, show, " ", h("small", null, clock(item.at), item.to.length > 0 && ` to ${item.to.join(" and ")}`), item.label && !(ui.task && item.label === `Task ${ui.task}`) && badge(item.label)),
+      quote(item.quote),
+      words(ui, item.id, item.text),
+      item.answered && h("p", { class: "under" }, state("done"), h("span", null, `You answered: ${item.answered}`)),
+      item.verdict && h("p", { class: "fact" }, state(item.verdict.accepted ? "done" : "needs-you"), h("span", null, item.verdict.say)),
+      checked(ui, item),
+      files(item.files),
+      delivery(ui, item),
+      states(ui, v, item),
+      h("button", { type: "button", class: "icon-button reply", act: "reply", data: { id: item.id }, title: `Reply to ${show}`, "aria-label": `Reply to ${show}` }, icon("arrow-back-up")),
+    ),
+  );
+}
+
+const noteLine = (ui, item) => h("p", { class: "note", key: item.id, id: item.id }, icon(item.note.icon, item.note.tone === "plain" ? "" : `is-${item.note.tone}`), h("span", { title: full.format(new Date(item.at)) }, draw(read(item.text), ui.find)));
+
+/** More than two of the program's lines in a row are one line until you open them. */
+function notes(ui, group) {
+  if (group.length < 3) return group.map((n) => noteLine(ui, n));
+  const what = `notes:${group[0].id}`;
+  const open = opened(ui, what);
+  const last = group.at(-1);
+  return [
+    h("p", { class: "note", key: what }, icon("info-circle"), h("span", null, toggle(what, open ? "Hide the notices" : `${group.length} notices`, open), !open && ` The last one: ${last.text}`)),
+    open && group.map((n) => noteLine(ui, n)),
+  ];
+}
+
+const TOGETHER_MS = 5 * 60_000;
+
+/** What you see of the conversation: everything, or only what you wrote and what came of it. */
+const wanted = (ui, item) => ui.activity !== "results" || (item.kind === "note" ? item.note.tone !== "plain" : item.result);
+
+export function talk(ui, v) {
+  const items = v.items.filter((i) => wanted(ui, i));
+  const out = [];
+  // Besides itself, a message shows names, and what its IDEs do now when it waits for them.
+  const names = JSON.stringify(v.people);
+  const doing = JSON.stringify(v.team.members.map((m) => [m.name, m.state, m.held, m.wake]));
+  if (v.more) out.push(h("p", { class: "earlier", key: "earlier" }, button("earlier", "Show earlier messages")));
+  let day = null;
+  let before = null;
+  let fresh = false;
+  for (let n = 0; n < items.length; n++) {
+    const item = items[n];
+    if (dayOf(item.at) !== day) {
+      day = dayOf(item.at);
+      before = null;
+      out.push(h("p", { class: "day", key: `day-${day}` }, daySay(item.at)));
+    }
+    if (!fresh && ui.newFrom && item.at > ui.newFrom && item.kind === "ide") {
+      fresh = true;
+      before = null;
+      out.push(h("p", { class: "new", key: "new" }, "New"));
+    }
+    if (item.kind === "note") {
+      const group = [item];
+      while (items[n + 1]?.kind === "note" && dayOf(items[n + 1].at) === day) group.push(items[++n]);
+      out.push(...notes(ui, group));
+      before = null;
+      continue;
+    }
+    const joined = item.kind === "ide" && before?.by === item.by && Date.parse(item.at) - Date.parse(before.at) < TOGETHER_MS && !item.to.length && !item.label && !item.quote && !item.verdict;
+    const parts = [item, joined, ui.task, names, item.states.length ? doing : "", [...ui.open].filter((what) => what.endsWith(item.id))];
+    out.push(keep(item.id, parts, () => (item.kind === "you" ? yours(ui, v, item) : theirs(ui, v, item, joined))));
+    before = item;
+  }
+  if (!items.length) out.push(nothing(ui, v));
+  return out;
+}
+
+function nothing(ui, v) {
+  const lead = v.team.members.find((m) => m.name === v.team.leads);
+  const say =
+    ui.section === "tasks"
+      ? ["Nothing was said about this task yet", ""]
+      : v.items.length
+        ? ["Only results are shown", "Nothing here is a result yet. Settings shows all activity again."]
+        : ui.chat !== "everyone"
+          ? [`Write to ${v.chat.show}`, "Only this IDE answers here. What the whole team should know goes in Everyone."]
+          : !v.team.members.length
+            ? ["Add your IDEs first", "Then you write here, and they answer."]
+            : ["Write to your team", `Name an IDE with @ and it has to answer. @all asks each one. ${lead ? `With no name, ${lead.show} answers.` : "You have no delegator yet, so with no name each one answers."}`];
+  return h("div", { class: "nothing", key: "nothing" }, h("h2", null, say[0]), say[1] && h("p", null, say[1]), !v.team.members.length && h("a", { class: "button strong", href: "#team" }, "Open the team"), v.team.members.length > 0 && !v.team.lead && ui.chat === "everyone" && !v.items.length && h("a", { class: "button", href: "#team" }, "Choose a delegator"));
+}
+
+// ── the header ───────────────────────────────────────────────────────────────
+
+export const menuButton = () => h("button", { type: "button", class: "icon-button only-narrow", act: "menu", "aria-label": "Open the menu", "aria-expanded": String(document.body.classList.contains("menu")), "aria-controls": "side-left" }, icon("menu-2"));
+export const lookButton = (ui) => h("button", { type: "button", class: "icon-button", act: "look", "aria-label": ui.dark ? "Switch to light" : "Switch to dark", title: ui.dark ? "Light" : "Dark" }, icon(ui.dark ? "sun" : "moon"));
+
+export function head(ui, v) {
+  if (ui.section === "tasks") {
+    const task = v.tasks.find((t) => t.id === ui.task);
+    if (!task) return [menuButton(), h("h1", null, "Tasks"), h("span", { class: "sub" }, ""), lookButton(ui)];
+    return [menuButton(), face(v.people[task.who]), h("h1", null, task.id), h("span", { class: "sub", title: task.title }, task.title), lookButton(ui)];
+  }
+  const { chat } = v;
+  const member = v.team.members.find((m) => m.name === chat.id);
+  return [
+    menuButton(),
+    face(member ?? { ide: "all" }),
+    h("h1", null, chat.show),
+    h("span", { class: "sub", title: chat.sub }, chat.sub),
+    member?.held && quiet("go-on", "Let it go on", { agent: member.name }),
+    member?.wake && !["working", "listening"].includes(member.state) && quiet("wake", "Wake it", { agent: member.name }),
+    lookButton(ui),
+  ];
+}
+
+// ── what waits for you ───────────────────────────────────────────────────────
+
+export function askCard(ui, v, asks, n) {
+  const a = asks[n];
+  if (!a) return null;
+  // "Codex asks you": the name first, then what it wants.
+  const by = a.title.startsWith(`${a.show} `) ? a.show : "";
+  const [before, after] = a.taskId && a.title.includes(a.taskId) ? a.title.slice(by.length).split(a.taskId) : [a.title.slice(by.length), null];
+  const task = a.taskId && (ui.task === a.taskId ? (after === null ? null : a.taskId) : h("a", { href: `#tasks/${a.taskId}` }, a.taskId));
+  const choose = (o, i) => ({ act: "choose", data: { ask: a.id, option: i }, say: o.label });
+  const extra = [a.kind === "review" && quiet("changes", "See what changed", { id: a.id }), a.long && quiet("show", "Read all of it", { id: a.id })].filter(Boolean);
+  return h(
+    "section",
+    { class: "ask", key: a.id, "aria-label": a.title, tabindex: "-1" },
+    h(
+      "h2",
+      null,
+      a.from === "delegator" ? h("span", { class: "face small mark", "aria-hidden": "true" }, icon("arrows-split-2")) : face(a, "small"),
+      h("span", null, by && h("b", null, by), before, after !== null && [task, after]),
+      after === null && task,
+      h("span", { class: "gap" }),
+      asks.length > 1 && h("span", { class: "of" }, `${n + 1} of ${asks.length}`),
+      asks.length > 1 && h("button", { type: "button", class: "icon-button", act: "next-ask", data: { step: -1 }, "aria-label": "The question before" }, icon("chevron-left")),
+      asks.length > 1 && h("button", { type: "button", class: "icon-button", act: "next-ask", data: { step: 1 }, "aria-label": "The next question" }, icon("chevron-right")),
+    ),
+    h("p", { class: "question" }, a.text),
+    a.more && h("p", { class: "ask-more" }, a.more),
+    // Answers to a question are words to read, one under the other. The rest is a yes or a no.
+    a.kind === "question" && a.options.length > 0 && h("div", { class: "options" }, a.options.map(choose).map((o) => h("button", { type: "button", class: "option", act: o.act, data: o.data }, o.say))),
+    a.kind === "question" ? extra.length > 0 && h("div", { class: "acts" }, extra) : (a.options.length > 0 || extra.length > 0) && h("div", { class: "acts" }, a.options.map(choose).map((o, i) => (i ? button : strong)(o.act, o.say, o.data)), extra),
+  );
+}
+
+// ── who gets it ──────────────────────────────────────────────────────────────
+
+export function toLine(v, plan) {
+  if (plan.how === "task") {
+    const [who = ""] = plan.names;
+    return [who && face(v.people[who], "small"), pick("task-who", who, [["", "Pick who gets the task"], ...v.team.members.map((m) => [m.name, `Task for ${m.show}`])], "task-who", "Who gets the task")];
+  }
+  if (plan.problem) return h("span", { class: "is-needs-you" }, plan.problem);
+  const missing = plan.unknown && h("small", { class: "is-needs-you" }, `nobody here is called “${plan.unknown}”`);
+  if (plan.all) return [face({ ide: "all" }, "small"), h("span", null, "Everyone"), missing || h("small", null, "each one answers")];
+  const shows = plan.names.map((n) => v.people[n] ?? { show: n });
+  const extra = { answer: "gets your answer", changes: "makes the changes", case: "hears what you decide" }[plan.how];
+  return [shows.slice(0, 3).map((p) => face(p, "small")), h("span", null, shows.map((p) => p.show).join(" and ")), missing || (extra && h("small", null, extra))];
+}
+
+/** What goes with the message: that it is a task or a change, whose words it answers, and files. */
+export const chips = (ui, v) => {
+  const chip = (pic, say, act, data) => h("span", { class: "chip with", key: say }, icon(pic), h("span", null, say), h("button", { type: "button", act, data, "aria-label": `Take away: ${say}` }, icon("x")));
+  return [
+    ui.mode?.how === "task" && chip("list-check", "A task", "drop-mode"),
+    ui.mode?.how === "changes" && chip("alert-circle", `Changes in ${ui.mode.taskId ?? "the work"}`, "drop-mode"),
+    ui.replyTo && chip("arrow-back-up", `${v.people[ui.replyTo.by]?.show ?? "Message"}: ${ui.replyTo.text}`, "drop-reply"),
+    ui.files.map((f) => chip("file", f, "drop-file", { file: f })),
+  ];
+};
+
+// ── what a delivery changed ──────────────────────────────────────────────────
+
+const HOW = { new: "New", deleted: "Deleted", moved: "Moved", changed: "" };
+const lineKind = (line) => (line.startsWith("@@") ? "at" : line.startsWith("+") ? "plus" : line.startsWith("-") ? "minus" : null);
+
+/** Every changed file: what happened to it, and its lines when you open it. `about` can say more under a file. */
+export function fileList(ui, { id, files, cut }, about = () => null) {
+  return [
+    files.map((f, i) => {
+      const what = `file:${id}:${f.path}`;
+      // Few files: open. Many: you pick.
+      const open = files.length <= 3 ? !opened(ui, what) : opened(ui, what);
+      return h(
+        "section",
+        { key: `${i}-${f.path}` },
+        h("button", { type: "button", class: "file-row", act: "toggle", data: { what }, "aria-expanded": String(open) }, icon("chevron-down", "turns"), h("code", null, f.path), h("span", { class: "gap" }), HOW[f.how] && h("small", null, HOW[f.how]), h("small", { class: "is-done" }, `+${f.added}`), h("small", { class: "is-stopped" }, `-${f.removed}`)),
+        about(f),
+        open && (f.lines.length ? h("pre", { class: "diff", tabindex: "0" }, f.lines.map((line) => h("span", { class: lineKind(line) }, `${line}\n`))) : h("p", { class: "hint" }, f.unread ?? "Nothing to show as text.")),
+      );
+    }),
+    cut && h("p", { class: "hint", key: "cut" }, "There is more than fits here. Look at it in your editor."),
+  ];
+}
+
+export function sidePanel(ui) {
+  const s = ui.side;
+  if (!s) return null;
+  const top = (title, sub) => h("header", { class: "head" }, h("h2", null, title), h("span", { class: "sub", title: sub }, sub), h("button", { type: "button", class: "icon-button", act: "close-side", "aria-label": "Close" }, icon("x")));
+  if (s.problem) return [top("What changed", ""), h("p", { class: "hint" }, s.problem)];
+  if (!s.files) return [top("What changed", ""), h("p", { class: "hint" }, "Reading the commit…")];
+  const n = s.files.length;
+  return [
+    top(s.taskId ? `What changed in ${s.taskId}` : s.title || "What changed", `${n} ${n === 1 ? "file" : "files"} by ${s.by}, commit ${s.commit}`),
+    h("div", { class: "changes" }, !n && h("p", { class: "hint" }, "This commit changes no text."), fileList(ui, s)),
+  ];
+}
+
+// ── team ─────────────────────────────────────────────────────────────────────
+
+const field = (label, control, help) => h("label", { class: "field" }, h("span", null, label), control, help && h("small", null, help));
+/** One row: what it is, with a line about it, and its value on the right. */
+const setting = (label, control, help, tag = "label") => h(tag, { class: "setting" }, h("span", { class: "setting-name" }, label, help && h("small", null, help)), control);
+export const pick = (name, value, options, change, label = null) => h("span", { class: "select" }, h("select", { name, "data-change": change ?? null, "aria-label": label }, options.map(([id, say]) => h("option", { value: id, selected: id === value }, say))), icon("chevron-down"));
+const input = (name, value, extra = {}) => h("input", { type: "text", name, value: value ?? "", autocomplete: "off", spellcheck: "false", ...extra });
+
+const CONTROL = [
+  ["off", "Off", "Nobody is guided and nothing is blocked. Messages still work."],
+  ["guide", "Guide", "Everybody is told the right next step, and what would have been blocked."],
+  ["block", "Block", "The same, and edits in somebody else's files are stopped."],
+];
+const MINUTES = [["answerMinutes", "Answer a question"], ["reviewMinutes", "Review or finish changes"], ["leadSilentMinutes", "Delegator silent, the backup leads"], ["listenMinutes", "A finished IDE keeps listening"], ["loopMessages", "Messages without progress before two IDEs are stopped"]];
+
+const segments = (name, value, options, change, label) => h("div", { class: "segments", role: "radiogroup", "aria-label": label }, options.map(([id, say]) => h("label", null, h("input", { type: "radio", name, value: id, checked: id === value, "data-change": change }), h("span", null, say))));
+
+function memberRow(ui, v, extra, m) {
+  const open = ui.editing === m.name;
+  const tools = extra?.tools?.[m.name];
+  return h(
+    "li",
+    { key: m.name },
+    h("button", { type: "button", class: "member", act: "edit-member", data: { name: m.name }, "aria-expanded": String(open) }, face(m, "big"), h("span", { class: "member-name" }, h("b", null, m.show), h("small", null, m.job || "No job written down yet")), m.role && badge(m.role), h("span", { class: "member-state" }, m.paused ? "Control paused" : m.say), icon("chevron-down", "turns")),
+    open &&
+      h(
+        "form",
+        { class: "member-form", "data-submit": "save-member", data: { name: m.name } },
+        field("What it does", input("job", m.job, { maxlength: "160", placeholder: "For example: builds the pages" })),
+        field("Files it may edit", h("textarea", { name: "owns", rows: String(Math.max(2, m.files.length)), spellcheck: "false" }, m.files.join("\n")), "One per line, for example pages/**. Two IDEs can't have the same file."),
+        field("Model", input("model", m.model, { placeholder: "Any" }), m.running ? `It runs ${m.running} now. TheDelegator can't switch it: with another model this IDE keeps its files, but doesn't lead or review.` : "Leave it empty unless only one model will do."),
+        field("Its own folder", input("worktree", m.folder, { placeholder: "None, it works in the project folder" })),
+        ui.wrong?.at === `member:${m.name}` && h("p", { class: "wrong", role: "alert" }, ui.wrong.say),
+        h("div", { class: "acts" }, h("button", { type: "submit", class: "button strong" }, "Save"), quiet("edit-member", "Cancel", { name: m.name }), h("span", { class: "gap" }), quiet("pause", m.paused ? "Turn control on again" : "Pause control", { agent: m.name, paused: String(!m.paused) }), quiet("remove-member", ui.sure === m.name ? "Yes, take it out" : "Take out of the team", { name: m.name }, { class: ui.sure === m.name ? "quiet is-stopped" : "quiet" })),
+        !m.connected && m.ide && h("div", { class: "how" }, h("p", null, "Not connected yet. Run this once in the project folder, then start the IDE again:"), command(`${v.command} install-hooks --ide=${m.ide}`)),
+        tools?.add && h("div", { class: "how" }, h("p", null, "REA, for checks with real tools, isn't in its settings. REA shows its plan and asks before it changes anything:"), command(tools.add)),
+      ),
+  );
+}
+
+const command = (text) => h("p", { class: "command" }, h("code", null, text), h("button", { type: "button", class: "icon-button", act: "copy", data: { text }, "aria-label": "Copy the command", title: "Copy" }, icon("copy")));
+
+export function teamPage(ui, v, extra) {
+  const { team } = v;
+  const names = team.members.map((m) => [m.name, m.show]);
+  const nobody = (say) => ["", say];
+  const missing = (extra?.ides ?? []).filter((i) => !team.members.some((m) => m.ide === i.id));
+  return h(
+    "div",
+    { class: "sheet" },
+    h("header", { class: "sheet-head" }, menuButton(), h("h1", null, "Team"), lookButton(ui)),
+    h("p", { class: "lead" }, team.members.length ? "You choose who leads and who does what. A change counts at each IDE's next step." : "Add the IDEs you work with. Then you choose who leads and who does what."),
+    team.notice && h("section", { class: "card box-note" }, h("p", null, icon("alert-circle", "is-needs-you"), h("span", null, "agents.manifest.json was changed outside this page. It says ", team.notice.changes, ". Your choice counts until you accept that.")), h("div", { class: "acts" }, strong("team-file", "Keep my choice", { file: "keep" }), button("team-file", "Use what the file says", { file: "accept" }))),
+    team.seat && h("section", { class: "card box-note" }, h("p", null, icon("info-circle"), h("span", null, team.seat))),
+    team.proposals.map((p) => h("section", { class: "card box-note", key: `p-${p.id}` }, h("p", null, icon("users"), h("span", null, h("b", null, `${p.by} proposes: `), p.said, p.why && ` ${p.why}`)), h("div", { class: "acts" }, strong("proposal", "Accept", { id: p.id, accept: "true" }), button("proposal", "Keep the team as it is", { id: p.id, accept: "false" })))),
+    ui.wrong?.at === "team" && h("p", { class: "wrong", role: "alert" }, ui.wrong.say),
+
+    team.members.length > 0 && h("h2", null, "Who leads"),
+    team.members.length > 0 && h(
+      "div",
+      { class: "card" },
+      setting("Delegator", pick("lead", team.lead ?? "", [nobody("Nobody, I decide"), ...names], "lead"), "Answers when you name nobody, splits the work and guides the others."),
+      setting("Backup", pick("backup", team.backup ?? "", [nobody("Nobody"), ...names.filter(([n]) => n !== team.lead)], "backup"), "Leads while the delegator is silent."),
+      setting("Reviewer", pick("reviewer", team.reviewer ?? "", [nobody("Whoever gave the task"), ...names], "reviewer"), "Nobody reviews its own work."),
+      setting("Shared files", pick("sharedOwner", team.shared.owner ?? "", [nobody("Nobody"), ...names], "sharedOwner"), team.shared.files.length ? `Who edits ${team.shared.files.join(", ")}.` : "Who edits files that belong to everybody."),
+    ),
+
+    h("h2", null, "IDEs"),
+    h(
+      "div",
+      { class: "card team" },
+      team.members.length > 0 && h("ul", { class: "members" }, team.members.map((m) => memberRow(ui, v, extra, m))),
+      h("form", { class: "add", "data-submit": "add-member" }, pick("ide", (missing[0]?.id ?? ""), [...missing.map((i) => [i.id, i.label]), ["", "Another one"]], null, "Which IDE"), input("name", "", { placeholder: missing.length ? "Name, if it needs one" : "Name", "aria-label": "Name", maxlength: "40" }), h("button", { type: "submit", class: "button" }, icon("plus"), "Add")),
+      ui.wrong?.at === "add" && h("p", { class: "wrong", role: "alert" }, ui.wrong.say),
+    ),
+
+    h("h2", null, "Control"),
+    h(
+      "div",
+      { class: "card" },
+      setting("When somebody goes wrong", segments("mode", team.control.mode, CONTROL, "mode", "Control"), CONTROL.find(([id]) => id === team.control.mode)[2], "div"),
+      team.paused && setting("Paused for everybody", button("pause", "Turn it on again", { paused: "false" }), "Nobody is guided or stopped now.", "div"),
+      h("details", { class: "more" }, h("summary", null, "Waiting times", icon("chevron-down", "turns")), h("form", { class: "minutes", "data-submit": "minutes" }, MINUTES.map(([id, say]) => h("label", null, h("span", null, say), h("input", { type: "number", name: id, value: String(team.control[id]), min: "1", max: "1440", required: true }), h("small", null, id === "loopMessages" ? "messages" : "minutes"))), h("div", { class: "acts" }, h("button", { type: "submit", class: "button" }, "Save the times")))),
+    ),
+
+    extra?.undo && h("div", { class: "acts undo" }, button("undo", "Undo the last change"), h("span", { class: "sub" }, extra.undo.said)),
+  );
+}
+
+// ── settings ─────────────────────────────────────────────────────────────────
+
+function controlRow({ paused, control }) {
+  if (paused) return setting("Control is paused", button("pause", "Turn it on again", { paused: "false" }), "Nobody is guided or stopped now. Messages still work.", "div");
+  if (control.mode === "off") return setting("Control is off", h("a", { class: "button", href: "#team" }, "Open the team"), "Nobody is guided or stopped. You turn it on in Team.", "div");
+  return setting("Control is on", button("pause", "Pause for everybody", { paused: "true" }), "Pausing stops guiding and blocking at once. Messages still work.", "div");
+}
+
+export function settingsPage(ui, v) {
+  return h(
+    "div",
+    { class: "sheet" },
+    h("header", { class: "sheet-head" }, menuButton(), h("h1", null, "Settings"), lookButton(ui)),
+    h("p", { class: "lead" }, "The first three stay in this browser. The last one is for the whole team."),
+    h("h2", null, "This page"),
+    h(
+      "div",
+      { class: "card" },
+      setting("Look", segments("look", ui.look, [["", "Like this PC"], ["light", "Light"], ["dark", "Dark"]], "look", "Look"), null, "div"),
+      setting("What the chat shows", segments("activity", ui.activity, [["all", "All activity"], ["results", "Only results"]], "activity", "What the chat shows"), ui.activity === "results" ? "What you wrote, what came of it, and what was stopped." : "Everything the IDEs and TheDelegator say.", "div"),
+      setting("Notifications", h("input", { type: "checkbox", role: "switch", class: "switch", name: "notify", checked: ui.notify, "data-change": "notify", disabled: ui.notifyBlocked }), ui.notifyBlocked ? "This browser doesn't allow them from this page. You can allow them next to the address." : "When something needs you and this page is in the background."),
+    ),
+    h("h2", null, "Control"),
+    h("div", { class: "card" }, controlRow(v.team)),
+    h("p", { class: "help" }, "TheDelegator runs on this PC only. ", h("a", { href: "/index.html" }, "Every message, the folders and the numbers"), " are in Details. ", h("a", { href: "/ui/LICENSES.txt" }, "Font, icons and logos")),
+  );
+}
