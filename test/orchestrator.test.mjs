@@ -4,6 +4,7 @@ import { Orchestrator, SESSION_STATUS } from "../lib/orchestrator.mjs";
 import { MockAdapter } from "../lib/adapters/mock.mjs";
 import { createBridgeServer } from "../lib/server.mjs";
 import { ROLES, MESSAGE_TYPES } from "../lib/protocol.mjs";
+import { emptyFolder } from "./helpers.mjs";
 
 const testManifest = {
   defaultBranch: "main",
@@ -23,9 +24,10 @@ const testManifest = {
   },
 };
 
-test("orchestrator runs autonomous turn loop between architect and worker until completion", async () => {
+test("orchestrator runs autonomous turn loop between architect and worker until completion", async (t) => {
   const orchestrator = new Orchestrator({
     manifest: testManifest,
+    repoRoot: emptyFolder(t),
     architect: "claude",
     maxTurns: 5,
     autoVerify: false,
@@ -73,9 +75,10 @@ test("orchestrator runs autonomous turn loop between architect and worker until 
   assert.equal(history[3].sender, "claude");
 });
 
-test("orchestrator pauses and emits escalation when agent requests @human guidance", async () => {
+test("orchestrator pauses and emits escalation when agent requests @human guidance", async (t) => {
   const orchestrator = new Orchestrator({
     manifest: testManifest,
+    repoRoot: emptyFolder(t),
     architect: "claude",
     maxTurns: 5,
     autoVerify: false,
@@ -115,9 +118,10 @@ test("orchestrator pauses and emits escalation when agent requests @human guidan
   assert.equal(escalated, true);
 });
 
-test("bridge server provides HTTP status and message history API endpoints", async () => {
+test("bridge server provides HTTP status and message history API endpoints", async (t) => {
   const orchestrator = new Orchestrator({
     manifest: testManifest,
+    repoRoot: emptyFolder(t),
     architect: "claude",
     autoVerify: false,
   });

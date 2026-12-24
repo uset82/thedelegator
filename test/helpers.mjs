@@ -4,6 +4,8 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AGENT_ENV } from "../lib/team.mjs";
@@ -16,6 +18,13 @@ export function childEnv() {
   delete env.NODE_TEST_CONTEXT;
   for (const key of AGENT_ENV) delete env[key];
   return env;
+}
+
+/** A folder of its own. Without one, a test writes into the project it runs in. */
+export function emptyFolder(t) {
+  const dir = mkdtempSync(join(tmpdir(), "delegator-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  return dir;
 }
 
 /** Publish one message as a separate script would: its own process, its own MessageBus. */

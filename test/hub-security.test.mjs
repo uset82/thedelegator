@@ -20,7 +20,7 @@ import { MessageBus } from "../lib/bus.mjs";
 import { createBridgeServer } from "../lib/server.mjs";
 import { createMcpServer } from "../lib/mcp.mjs";
 import { allowedHostnames, createRequestGuard, exposureWarning } from "../lib/security.mjs";
-import { childEnv, eventually, postFromAnotherProcess } from "./helpers.mjs";
+import { childEnv, emptyFolder, eventually, postFromAnotherProcess } from "./helpers.mjs";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "delegator.mjs");
 
@@ -112,7 +112,8 @@ test("the chat hub listens on 127.0.0.1 unless told otherwise", async (t) => {
   assert.equal(url, `http://127.0.0.1:${port}`);
 
   // A taken port is an error to report, not a promise that never settles.
-  const clash = createBridgeServer({ orchestrator: new Orchestrator({ manifest: structuredClone(manifest) }) });
+  const clash = createBridgeServer({ orchestrator: new Orchestrator({ manifest: structuredClone(manifest), repoRoot: emptyFolder(t) }) });
+  t.after(() => clash.close());
   await assert.rejects(clash.listen(port), { code: "EADDRINUSE" });
 });
 
