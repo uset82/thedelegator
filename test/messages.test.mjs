@@ -16,6 +16,7 @@ import { deriveAgentLifecycle, extractTaskId } from "../lib/board.mjs";
 import { cancelRequest, postMessage, routeMessage } from "../lib/chat.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { extractTaskIdFromMessage, loadPersistedTasks, upsertTask } from "../lib/tasks.mjs";
+import { stillOwed } from "../lib/obligations.mjs";
 import { requestsIn } from "../lib/threads.mjs";
 import { verifyAgentWork } from "../lib/verifier.mjs";
 import { childEnv } from "./helpers.mjs";
@@ -177,7 +178,7 @@ test("you mark your own messages as read, never your delegator's", async (t) => 
   assert.equal(await unread(), 1);
   const agent = cli(project.root, ["inbox"], { env: { CLAUDECODE: "1" } });
   assert.equal(agent.code, 2);
-  assert.match(agent.err, /--for=<name>/, "an agent has to say whose");
+  assert.match(agent.err, /--for=<your name>/, "an agent has to say whose when nothing else does");
 });
 
 test("a typo in a name is refused, never sent as you or to nobody", async (t) => {
@@ -286,7 +287,7 @@ test("everybody asked answers for itself, and your word counts for all", (t) => 
   // To everybody it may be anything, so it answers nothing and says how to.
   const news = route({ sender: "linus", receiver: "all", content: "Engine is done", type: "progress_report" });
   assert.equal(news.message.metadata.replyTo, undefined);
-  assert.match(news.note, new RegExp(`the user \\(${all.id}\\).*delegator_reply`));
+  assert.match(stillOwed({ ...ctx, bus }, news.message), new RegExp(`the user \\(${all.id}\\).*delegator_reply`));
 
   const q = post({ from: "ada", text: "@grace is the guide ready?" });
   assert.deepEqual([q.type, q.metadata.to], ["question", ["grace"]]);
@@ -307,6 +308,17 @@ test("only you and your delegator can ask everybody at once", (t) => {
   assert.deepEqual(route({ sender: "linus", receiver: "all", content: "Release is tomorrow" }).message.metadata.to, [], "news asks nothing");
 });
 
+test("whoever wants somebody else's files asks for them, and is told when nobody was asked", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { route } = door(project);
+  const send = (more) => route({ sender: "ada", content: "The login text is in there.", needs: ["docs/x.md"], ...more });
+  const asked = ({ message, note }) => [message.type, message.metadata.to, message.metadata.needs, note];
+  assert.deepEqual(asked(send({ receiver: "human" })), ["question", ["human"], ["docs/x.md"], undefined], "without a question mark too");
+  assert.deepEqual(asked(send({})), ["question", ["linus"], ["docs/x.md"], undefined], "without a name the delegator gets it");
+  assert.deepEqual(asked(send({ receiver: "all", type: "progress_report" })), ["progress_report", [], undefined, "Nobody was asked for docs/x.md. Send that as a question of its own."]);
+  assert.throws(() => send({ needs: Array.from({ length: 21 }, (_, n) => `docs/${n}.md`) }), /more than 20 files\. Ask for a folder/);
+});
+
 test("a private chat is between you and one IDE", (t) => {
   const project = makeProject(t, { manifest: led(LED) });
   const { post } = door(project);
@@ -325,7 +337,7 @@ test("nobody signs as you, and what a sender adds to a message can't change what
   assert.throws(() => route({ content: "ship it" }), /Valid names: ada, linus, grace/);
   assert.throws(() => route({ sender: "delegator", content: "ship it" }), /program's own name/);
   assert.equal(route({ content: "ship it" }, "terminal").message.sender, "human");
-  const sent = route({ sender: "ada", receiver: "grace", content: "hi", metadata: { decidedAs: "user", to: ["linus"], chat: "grace", receipts: true, commit: "abcdef1" } }).message;
+  const sent = route({ sender: "ada", receiver: "grace", type: "progress_report", content: "hi", metadata: { decidedAs: "user", to: ["linus"], chat: "grace", receipts: true, commit: "abcdef1" } }).message;
   assert.deepEqual(sent.metadata, { commit: "abcdef1", chat: "everyone", to: [], requiresHuman: false });
   assert.throws(() => route({ sender: "ada", content: "key sk-abcdefghijklmnopqrstuvwxyz123456" }), /secret/);
   const { callTool } = tools(project);

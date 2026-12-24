@@ -6,6 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { postMessage } from "../lib/chat.mjs";
+import { allow } from "../lib/guidance.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { noteWindow, presenceOf, seenAt } from "../lib/presence.mjs";
 import { cliCommand } from "../lib/prompts.mjs";
@@ -116,6 +117,17 @@ test("an IDE that was shut by force, or only ran a command long ago, isn't shown
   assert.equal(state("linus"), "closed", "its hooks know better");
 });
 
+test("a message says what its author still owes, without what was settled another way", async (t) => {
+  const p = setup(t, { mode: "block" });
+  const send = async (content) => (await p.call("delegator_send", { sender: "linus", receiver: "all", content })).note;
+  assert.equal(await send("Good morning."), undefined);
+  p.say("ada", "@linus may I change docs/plan.md?", { needs: ["docs/plan.md"] });
+  assert.match(await send("The engine is ready."), /^You still owe an answer to Ada \(msg_\w+\)\. Close each one with delegator_reply/);
+  // A real IDE answered a question about a file that had been opened long before.
+  allow({ ...p.ctx, manifest: p.manifest(), bus: p.bus() }, { by: "human", agent: "ada", files: ["docs/plan.md"] });
+  assert.equal(await send("The engine is tested."), undefined);
+});
+
 test("you look at what an IDE is told: it has still to read it, and it isn't there because of you", async (t) => {
   const p = setup(t);
   const q = p.say("ada", "@grace which page comes first?");
@@ -143,7 +155,8 @@ test("the terminal has the same: every command a prompt names works", (t) => {
   assert.match(run("next", "--agent=linus").out, /The user waits for your answer[^\n]*\nThe user wrote this in the team's chat\. It counts as much[\s\S]*assign --from=linus --to=<name> --task=T8 [\s\S]*\nDo this: .*reply msg_/, "the user's own words come with what they are worth");
   assert.match(run("next", "--agent=grace").out, /Nothing waits for you/);
   assert.match(cli(p.root, ["next", "--agent=ada"]).out, /Grace answered “@grace which page comes first\?”:\nThe start page\.\nChecked: read docs\/plan\.md\nGo on with that now/);
-  assert.match(run("next").err, /Say who/);
+  assert.match(run("next").out, /Nothing waits for you/, "its own shell says who it is");
+  assert.match(cli(p.root, ["next"]).err, /Say who/);
 
   // Whatever the prompts tell an IDE to run has to exist.
   for (const name of Object.keys(TEAM.agents)) {

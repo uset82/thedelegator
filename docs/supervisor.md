@@ -84,6 +84,10 @@ Each connected IDE calls TheDelegator by itself, also when the page is closed.
 | After a tool | Its line in the chat changes, and urgent things reach it |
 | It wants to finish | Something is open: it goes back to it, twice at most. Then it listens |
 
+**An answer stays** the next step of the IDE that asked, until something comes of
+it: it says something, changes a file or runs something. After half an hour it is
+over.
+
 **Listening:** an IDE that has finished waits about 10 minutes for messages and
 goes on when one comes. After that it reads them at its next turn. TheDelegator
 starts no new turns by itself. Only Codex has a **Wake** button, for one turn,
@@ -124,7 +128,8 @@ your delegator decides, or you do when it is one of the two.
 
 **Somebody is blocked.** An IDE that can't go on says why, and that becomes a
 question to whoever gave it the task, or to your delegator. When that is the
-blocked one, or nobody leads, it waits for you above the box.
+blocked one, or nobody leads, it waits for you above the box. When the IDE has
+another question open about the same task, both stand there together.
 
 **A task in the wrong hands.** Your delegator takes it back and gives it to
 somebody else. So can you, with **Take it back** in the task. If an IDE leaves the
@@ -179,6 +184,9 @@ checked by `delegator check`.
   again, because each folder has settings of its own.
 - **Several IDEs in one folder** are fine. Each answers only for the files that
   it edited itself.
+- **Codex asks you before it commits**, because its own protection keeps `.git`
+  closed. Allow it in Codex's window. Started with `codex exec` it can't ask, so
+  it says that it is blocked, and you commit for it.
 
 ## The off switch, and what it never does
 
@@ -236,11 +244,19 @@ Each IDE gets these as tools (MCP), and has the same in the terminal.
 | --- | --- | --- |
 | `delegator_next` | `delegator next --agent=<name>` | the one next step, and new answers |
 | `delegator_reply` | `delegator reply <id> --agent=<name> --text="…"` | answer one message, which closes it |
-| `delegator_send` | `delegator say --from=<name> --to=<name> --text="…"` | ask or tell somebody |
+| `delegator_send` | `delegator say --from=<name> --to=<name> --text="…"` | ask or tell somebody, or ask for files with `--needs="docs/x.md"` |
 | `delegator_receipt` | `delegator receipts ack …` | say that a task is started, or what blocks it: whoever can help is asked |
 | `delegator_deliver` | `delegator deliver …` | hand in a commit with its tests |
 | `delegator_assign` | `delegator assign …` | give out a task |
 | `delegator_decide` | `delegator decide …` | accept a delivery, or ask for changes |
+
+- What goes to one IDE alone has to be answered. To everybody, or with
+  `--type=progress_report`, it is news.
+- In an IDE's own shell a command knows whose it is, so the name can be left out.
+- Whoever answers a question for files opens them with `delegator_allow`. A yes in
+  words opens nothing.
+- From your own terminal, `delegator next --agent=<name>` is only a look: the IDE
+  still gets it as new.
 
 And for you, your delegator, and the backup while it leads:
 

@@ -35,6 +35,7 @@ import { askForTeam, createTeamCommands, writeEmptyTeam } from "../lib/team-cli.
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { createHookCommands } from "../lib/hooks/cli.mjs";
 import { readArgs } from "../lib/args.mjs";
+import { signer } from "../lib/shell.mjs";
 import { freePort, openInBrowser, runningHub } from "../lib/browser.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -739,29 +740,39 @@ function parseKv(argv) {
   );
 }
 
-/**
- * Whose name a command uses: the one given, or yours. In a shell an agent
- * runs, it has to give its own: its words were recorded as yours.
- */
-function whose(given, m, flag) {
-  const shell = agentShell();
-  const wanted = typeof given === "string" ? given.trim().toLowerCase() : "";
-  const found = findMember(wanted, m);
-  if (found) return found;
-  if (!shell && (!wanted || wanted === HUMAN)) return HUMAN;
-  const names = Object.keys(m.agents).join(", ");
-  console.error(C.red(wanted && wanted !== HUMAN ? `Nobody here is called "${given}". Valid names: ${validNames(m)}.` : `An agent runs this shell (${shell}), so say which one: --${flag}=<name>. The names are: ${names}.`));
-  process.exit(2);
+/** Whose name a command uses: the one given, the IDE's whose shell this is, or yours. */
+function whose(given, m, flag, root) {
+  try {
+    const name = signer(given, { manifest: m, root, storageDir: join(root, ".delegator", "messages") }, flag);
+    const found = name === HUMAN ? HUMAN : findMember(name, m);
+    if (found) return found;
+    throw new Error(`Nobody here is called "${name}". Valid names: ${validNames(m)}.`);
+  } catch (err) {
+    console.error(C.red(err.message));
+    process.exit(2);
+  }
+}
+
+/** `say claude --text="…"`: a real IDE wrote it like that, and its request went to everybody. */
+function toAndText(kv, words, m) {
+  const names = (list) => list.flatMap((w) => w.split(",")).filter(Boolean);
+  const text = typeof kv.text === "string" ? kv.text : "";
+  if (typeof kv.to === "string") return { to: names([kv.to]), text: text || words.join(" ") };
+  if (text || kv.file) return { to: words.length ? names(words) : undefined, text };
+  const [first, ...rest] = words;
+  const isName = rest.length && names([first]).every((w) => findMember(w.replace(/^@/, ""), m) || ["all", "everyone", "human", "user", "delegator"].includes(w.replace(/^@/, "").toLowerCase()));
+  return isName ? { to: names([first]), text: rest.join(" ") } : { to: undefined, text: words.join(" ") };
 }
 
 async function cmdSay(argv) {
   const { manifest: m, root } = loadManifest();
-  const kv = readArgs(argv).flags;
+  const { flags: kv, words } = readArgs(argv);
   const storageDir = join(root, ".delegator", "messages");
   const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir, caller: agentShell() ? "agent" : "terminal" });
-  const from = whose(kv.from, m, "from");
+  const from = whose(kv.from ?? kv.agent, m, "from", root);
+  const said = toAndText(kv, words, m);
 
-  let content = typeof kv.text === "string" ? kv.text : kv.file ? readFileSync(kv.file, "utf8") : "";
+  let content = said.text || (kv.file ? readFileSync(kv.file, "utf8") : "");
   if (!content && !process.stdin.isTTY) content = readFileSync(0, "utf8");
   content = content.replace(/^\uFEFF/, "").trim();
   if (!content) {
@@ -773,9 +784,10 @@ async function cmdSay(argv) {
     process.exit(2);
   }
   const text = (v) => (typeof v === "string" ? v : undefined);
-  const res = await handler.callTool("delegator_send", {
+  const send = (args) => handler.callTool("delegator_send", args).catch((err) => (console.error(C.red(`say: ${err.message}`)), process.exit(2)));
+  const res = await send({
     sender: from,
-    receiver: text(kv.to),
+    receiver: said.to,
     type: text(kv.type),
     replyTo: text(kv.reply),
     content,
@@ -794,7 +806,7 @@ async function cmdInbox(argv) {
   const kv = parseKv(argv);
   const storageDir = join(root, ".delegator", "messages");
   const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
-  const agent = whose(kv.for ?? kv.agent, m, "for");
+  const agent = whose(kv.for ?? kv.agent, m, "for", root);
   const res = await handler.callTool("delegator_inbox", { agent, peek: Boolean(kv.peek), limit: Number(kv.limit) || 25, messageId: typeof kv.id === "string" ? kv.id : undefined });
   if (!res.messages.length) {
     console.log(C.dim(`(no unread messages for ${agent === HUMAN ? "you" : agent})`));
@@ -815,7 +827,7 @@ async function cmdWait(argv) {
   const kv = parseKv(argv);
   const storageDir = join(root, ".delegator", "messages");
   const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
-  const agent = whose(kv.for ?? kv.agent, m, "for");
+  const agent = whose(kv.for ?? kv.agent, m, "for", root);
   const types = typeof kv.types === "string" ? kv.types.split(",").filter(Boolean) : undefined;
   const res = await handler.callTool("delegator_wait", {
     agent,
@@ -890,7 +902,13 @@ async function cmdTelemetry(argv) {
 
 /* ── entry ────────────────────────────────────────────────────────────────── */
 
-const [, , cmd, ...argv] = process.argv;
+/** An IDE that knows the tool delegator_send tries `delegator send` as well. */
+const SAME = { send: "say", message: "say", receipt: "receipts", assignments: "receipts" };
+
+const [, , typed, ...argv] = process.argv;
+const word = typed?.replace(/^delegator_/, "");
+const cmd = SAME[word] ?? word;
+if (word === "receipt" && !["ack", "release", "cancel"].includes(argv[0])) argv.unshift("ack");
 const contract = createContractCommands({ loadManifest: () => loadManifest(), C });
 const team = createTeamCommands({ loadManifest: () => loadManifest(), C });
 const supervision = createSupervisionCommands({ loadManifest: () => loadManifest(), C });
@@ -979,7 +997,7 @@ if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a ==
 }
 
 if (!commands[cmd]) {
-  console.error(C.red(`Unknown command "${cmd}". Try --help.`));
+  console.error(C.red(`Unknown command "${typed}". Try --help.`));
   process.exit(2);
 }
 commands[cmd](argv);

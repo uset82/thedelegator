@@ -198,6 +198,8 @@ small {
   border-radius: var(--r-card);
 }
 .chip {
+  min-width: 0;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -213,6 +215,10 @@ small {
 .chip .icon {
   width: 13px;
   height: 13px;
+}
+.chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .badge {
   display: inline-flex;
@@ -859,6 +865,12 @@ small {
   border-radius: var(--r-chip);
   color: var(--muted);
 }
+.step > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .step .icon {
   width: 15px;
   height: 15px;
@@ -893,12 +905,7 @@ small {
   gap: 6px;
   margin-top: 7px;
 }
-.file {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.bubble .file {
+.bubble .chip {
   background: var(--card);
 }
 
@@ -1164,13 +1171,8 @@ small {
   margin-bottom: 8px;
 }
 .with {
-  max-width: 100%;
   height: 24px;
   padding-right: 3px;
-}
-.with > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .with button {
   width: 18px;
