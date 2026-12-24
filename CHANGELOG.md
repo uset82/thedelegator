@@ -34,6 +34,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `delegator_watch`, `delegator_correct`, `delegator_release`, `delegator_allow`,
   with the same commands in the terminal.
 
+### Added — tokens, two PCs and hand-overs
+
+- **Tokens per task and IDE**: `delegator usage` and the page `/tokens.html`. The hub
+  reads the logs your IDEs keep on this PC and saves only numbers, never your chats.
+  `--no-telemetry-logs` turns it off.
+- **Two PCs** (`delegator device`, docs/devices.md): pair them, reserve separate tasks,
+  go on without a connection and bring the results together later. Needs Node 22.15.
+- **Hand-overs**: `delegator checkpoint`, `recover`, `reassign` and `transfer-lead` pass
+  a task or the shared files to another IDE, so that two never own the same files.
+- A project can have a report of its own, `lib/report.local.mjs`. Git and the npm
+  package leave it out.
+
 ### Changed
 
 - The page at `/` is the team chat. The former console is **Details**, at

@@ -138,6 +138,65 @@ The same actions are MCP tools: `delegator_assign`, `delegator_receipt`, `delega
 
 ---
 
+## Project token dashboard
+
+Working from a PC and a laptop? [Pair two devices, reserve offline work and reconcile token usage](docs/devices.md).
+
+From the project with `agents.manifest.json`, start `delegator chat`. For a sibling checkout use
+`node ../thedelegator/bin/delegator.mjs chat`. Open **Tokens** or
+[the local dashboard](http://127.0.0.1:4141/tokens.html). No API key or agent turns are required.
+Use Node 22.15+ with SQLite and Zstandard for all five readers. The dashboard polls every 15 seconds.
+The local hub scans every 30 seconds while running and imports available history on startup.
+It does not install a system service. Use `--no-telemetry-logs` to disable native collection.
+
+The dashboard sums measured input and output once per event. Cached reads are part of
+input, reasoning is part of output. These are processed tokens, not a monetary bill.
+The time controls use local calendar days. Click a task for its sources, or export the
+filtered table as CSV. A dash means no measurement was available.
+
+| IDE | Local measurement source |
+| --- | --- |
+| Codex | Session JSONL token counters, including scoped subagent sessions |
+| Claude Code | Assistant message usage, including cache writes and reads |
+| WorkBuddy | Project event log, provider message usage |
+| DeepSeek Desktop | Session steps in Zstandard logs, with cumulative summary fallback |
+| Antigravity | Checkpointed conversation SQLite step metadata, read-only |
+
+The readers check the recorded workspace against the project root and registered
+worktrees. Numeric samples, timestamps and hashed event/session identifiers persist
+in `.delegator/usage-local/`. The readers do not copy chats, tool payloads, keys or
+raw log files into the ledger. Keep `.delegator/` outside Git. A missing native log,
+an unsupported format, an uncheckpointed database write or a missing workspace
+can leave gaps. A session-only snapshot cannot identify historical calls.
+
+Task attribution uses explicit task or assignment IDs first. With no ID, the report
+infers a task only during one active start-receipt interval or a directed review
+that received a matching decision. Overlaps and other unknowns remain in
+**Sin asignar**. They still contribute to the project total. Review decisions can
+therefore improve earlier attribution without increasing consumption. Preserve
+assignment receipts and message history for this reconstruction.
+
+```bash
+delegator usage                       # project, task and IDE totals
+delegator usage --scan --json         # refresh native history once without a running hub
+delegator usage --from=2026-12-18T09:00:00+01:00 --to=2026-12-18T15:48:00+01:00
+```
+
+The loopback endpoint `GET /api/usage` and MCP tool `delegator_usage` accept optional
+ISO `from` (inclusive) and `to` (exclusive). For a source without native logs, use
+`delegator_record_usage`, `POST /api/usage` or `delegator usage report`. Supply one
+measurement per call with a stable unique `sampleId`. Do not send a second copy of
+a native event under a different ID. An example of the numeric payload follows.
+
+```json
+{"agent":"deepseek","taskId":"REF-01","sampleId":"example-42","scope":"call","kind":"delta","inputTokens":150,"cachedInputTokens":80,"outputTokens":25}
+```
+
+For cumulative measurements use `kind: "cumulative"`, `scope: "session"` and a stable
+`streamId`. Specify `newStream: true` only for a known zero baseline, or pass the
+prior counters as `previous`. Otherwise the first observation is an unknown baseline.
+Counter differences are computed before filtering dates or grouping tasks.
+
 ## The problem
 
 You have four capable AI coding agents. They cannot talk to each other — different vendors, different processes, no shared memory, no message bus. Point them at one repository and you get:
@@ -279,6 +338,7 @@ Now an agent writing outside its lane fails the pull request. The ownership map 
 | `board` | Live multi-agent snapshot (Git branches, `merge-tree` conflict check, inbox cursors, Kanban tasks, telemetry); supports `--json` | `0` |
 | `say` / `inbox` / `wait` | Built-in CLI mailbox commands (secret-scanned send, cursor-tracked inbox, reactive `fs.watch` wait) without per-repo wrapper scripts | `0` |
 | `telemetry` | Shows live per-agent `tok/s`, `tok/min`, and active status, or records a turn via `telemetry report --agent=...` | `0` |
+| `usage` | Project and task totals per IDE, optional `--scan` and `--json` | `0` |
 | `loop` | Older mode: starts agent CLIs in turns by itself until a goal is reached (`--goal="…"`) | `0` / `1` |
 | `join` | One-second terminal command to register an agent and its lanes into the active workspace | `0` |
 | `doctor` | Checks agent CLI binaries, worktree status, and GitHub CLI auth | `1` if anything is broken |

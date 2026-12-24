@@ -5,12 +5,16 @@
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AGENT_ENV } from "../lib/team.mjs";
 
 const BUS = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "bus.mjs")).href;
+
+/** The reason to skip a test whose records are in SQLite. Node 18 and 20 don't have it. */
+export const noSqlite = !isBuiltin("node:sqlite") && "this version of Node has no node:sqlite";
 
 /** Environment for child processes: no API keys, no test-runner context, and not an agent's shell. */
 export function childEnv() {
