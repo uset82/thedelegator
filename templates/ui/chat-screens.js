@@ -128,7 +128,7 @@ function checked(ui, item) {
   const what = `check:${item.id}`;
   const open = opened(ui, what);
   return [
-    h("button", { type: "button", class: "step", act: "toggle", data: { what }, "aria-expanded": String(open) }, icon("tool"), c.say, c.tools.map((t) => h("span", { class: "chip" }, t)), icon("chevron-down", "turns")),
+    h("button", { type: "button", class: "step", act: "toggle", data: { what }, "aria-expanded": String(open) }, icon("tool"), h("span", null, c.say), c.tools.map((t) => h("span", { class: "chip" }, h("span", null, t))), icon("chevron-down", "turns")),
     open && h("dl", { class: "steps" }, c.lines.map((l) => h("div", null, h("dt", null, l.name), h("dd", null, l.text)))),
   ];
 }
@@ -183,7 +183,7 @@ function delivery(ui, item) {
   );
 }
 
-const files = (list) => list?.length > 0 && h("p", { class: "files" }, list.map((f) => h("span", { class: "chip file" }, icon("file"), f)));
+const files = (list) => list?.length > 0 && h("p", { class: "files" }, list.map((f) => h("span", { class: "chip" }, icon("file"), h("span", null, f))));
 const quote = (q) => q && h("a", { class: "quote", href: "#", act: "show", data: { id: q.id } }, h("b", null, q.by), " ", q.text);
 
 function yours(ui, v, item) {

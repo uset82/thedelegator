@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { listCases, setPaused } from "../lib/cases.mjs";
-import { postMessage } from "../lib/chat.mjs";
+import { postMessage, routeMessage } from "../lib/chat.mjs";
 import { judgeCommit } from "../lib/commit-rules.mjs";
 import { judgeEdit, realPath, refusal } from "../lib/edit-rules.mjs";
 import { allow, correct, decideCase, release, renderWatch, reportTask, watchAgent, withdraw } from "../lib/guidance.mjs";
@@ -403,6 +403,45 @@ test("asking for a file is a request of its own: a yes opens it and answers ever
   assert.equal(stepsFor(p.look(), "linus").length, 1, "and asking again is a new question");
 });
 
+test("a question that names a file which is open already is still a question", (t) => {
+  const p = team(t);
+  NAMES.forEach((n) => p.here(n));
+  allow(p.now(), { by: "human", agent: "ada", files: ["docs/x.md"] });
+  p.clock.minutes(1);
+  // A real IDE wrote this, and it counted as settled: nobody was ever asked.
+  const { message, note } = routeMessage(p.now(), { sender: "ada", receiver: "linus", type: "question", content: "Which price goes in there?", needs: ["docs/x.md", "pages/a.js"] });
+  assert.equal(message.metadata.needs, undefined);
+  assert.equal(note, "You can edit docs/x.md and pages/a.js already, so nobody has to open that. Your question was sent.");
+  assert.deepEqual(stepsFor(p.look(), "linus").map((x) => x.messageId), [message.id]);
+  p.clock.minutes(1);
+  allow(p.now(), { by: "human", agent: "ada", files: ["docs/**"] });
+  assert.equal(stepsFor(p.look(), "linus").length, 1, "and more files are no answer to it");
+});
+
+test("what blocks an IDE is asked, unless its own question about that task still waits", (t) => {
+  const p = team(t);
+  NAMES.forEach((n) => p.here(n));
+  assignTask({ ...p.now(), sender: "human", receiver: "ada", taskId: "T1", content: "Fix the total" });
+  const blocked = (note) => reportTask({ ...p.now(), agent: "ada", taskId: "T1", state: "blocked", note, key: note });
+  const steps = () => stepsFor(p.look(), "linus");
+
+  // You opened the file, so that question is over: what blocks it now is another one.
+  p.say("ada", "The total is in there too.", { to: "linus", type: "question", taskId: "T1", needs: ["docs/x.md"] });
+  p.clock.minutes(1);
+  allow(p.now(), { by: "human", agent: "ada", files: ["docs/x.md"] });
+  assert.deepEqual(steps(), []);
+  assert.match(blocked("The sandbox doesn't let me commit.").help, /^Linus got this/);
+  assert.match(steps()[0].text, /T1 is blocked\. The sandbox/);
+
+  // One open question is enough, and whoever answers it sees the rest too.
+  p.say("linus", "The user does that.", { replyTo: steps()[0].messageId });
+  p.clock.minutes(1);
+  const price = p.say("ada", "Which price is right?", { to: "linus", type: "question", taskId: "T1" });
+  assert.match(blocked("The commit is refused, and I need the price.").help, /^Linus got this/);
+  assert.deepEqual(steps().map((x) => x.messageId), [price.id]);
+  assert.match(stepText(p.look(), steps()[0]), /\nIt also says that T1 is blocked: “The commit is refused, and I need the price\.”\nIt can't go on without you\./);
+});
+
 test("while it waits whether its change may stay, an IDE isn't pushed; without a yes it takes it back", (t) => {
   const p = team(t, { repo: true, files: { "docs/x.md": "old\n" }, agents: { ada: { worktree: "ada-asks" } } });
   const folder = join(dirname(p.root), "ada-asks");
@@ -761,6 +800,26 @@ test("what the user writes to a blocked IDE counts as help, whoever it had asked
   assert.equal(p.messages().filter((m) => m.metadata.blocked).length, 1);
   assert.equal(task(), "Blocked, waits for Linus");
   assert.equal(mine().includes("go on with T1"), false);
+});
+
+test("an answer to something it asked before it was blocked is no help with that", (t) => {
+  const p = team(t);
+  NAMES.forEach((n) => p.here(n));
+  const before = p.say("ada", "Which colour do you want?", { to: "human", type: "question" });
+  p.clock.minutes(1);
+  assignTask({ ...p.now(), sender: "human", receiver: "ada", taskId: "T1", content: "Fix the total" });
+  reportTask({ ...p.now(), agent: "ada", taskId: "T1", state: "blocked", note: "Which price is right?" });
+  const task = () => taskState(p.look(), p.look().work.find((a) => a.taskId === "T1")).text;
+  p.clock.minutes(1);
+  p.say("human", "Blue.", { replyTo: before.id });
+  assert.equal(task(), "Blocked, waits for Linus");
+  assert.deepEqual(stepsFor(p.look(), "ada").map((x) => x.kind), ["answered"]);
+
+  // What it asked afterwards can be about that, so the answer is.
+  const after = p.say("ada", "Is it 3 or 4 euros?", { to: "human", type: "question" });
+  p.clock.minutes(1);
+  p.say("human", "3 euros.", { replyTo: after.id });
+  assert.equal(task(), "Has an answer, not started again yet");
 });
 
 test("what blocks an IDE comes to you without a delegator, and is settled when it goes on or loses the task", (t) => {

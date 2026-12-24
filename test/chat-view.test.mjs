@@ -116,6 +116,15 @@ test("a blocked task says why, and what an IDE needs from you waits above the bo
   assert.equal(view().tasks.find((x) => x.id === "T2").group, "you");
 });
 
+test("a question about a task that is blocked says that too", (t) => {
+  const { now, say, give, view } = start(t);
+  give("ada", "T1", "Fix the total");
+  say("ada", "Which price is right?", { to: "human", type: "question", taskId: "T1" });
+  reportTask({ ...now(), agent: "ada", taskId: "T1", state: "blocked", note: "The commit is refused, and I need the price." });
+  const { asks } = view();
+  assert.deepEqual(asks.map((a) => [a.title, a.text, a.more]), [["Ada asks you", "Which price is right?", "T1 is blocked: The commit is refused, and I need the price."]]);
+});
+
 test("an IDE that asks you for a file gets a yes or a no, not a question to type at", (t) => {
   const { say, view } = start(t);
   const asked = say("ada", "The login text is in there.", { to: "human", type: "question", needs: ["docs/x.md"] });
@@ -263,6 +272,21 @@ test("the team as it is: who leads now, and nothing preset", (t) => {
   assert.deepEqual([team.lead, team.backup, team.chosen], ["linus", "grace", true]);
   assert.deepEqual(team.members.map((m) => m.say), ["Not connected yet", "Not connected yet", "Not connected yet"]);
   assert.deepEqual(people.ada, { show: "Ada", ide: null });
+});
+
+test("how an answer was checked is one line, with the tool as it was named", (t) => {
+  const { say, view } = start(t);
+  const line = (tool, source) => {
+    const { id } = say("ada", "Done.", { checked: { tool, source, result: "2 passed" } });
+    return item(view(), id).checked;
+  };
+  assert.deepEqual(line("node --test my_file.mjs", "my_file.mjs"), {
+    say: "Checked my_file.mjs",
+    tools: ["node --test my_file.mjs"],
+    lines: [{ name: "node --test my_file.mjs", text: "my_file.mjs" }, { name: "Result", text: "2 passed" }],
+  });
+  assert.equal(line("REA inspect_web_page", "http://localhost:3000/").lines[0].name, "REA, inspect web page");
+  assert.equal(line("web_search", "nodejs.org").lines[0].name, "web search");
 });
 
 test("lines for IDEs speak to you on the page", () => {
