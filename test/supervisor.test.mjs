@@ -179,6 +179,7 @@ test("an agent can't use the off switch, and its commands say who it is", (t) =>
   assert.match(cli(project.root, ["watch", "ada", "--from=grace"], asAgent).err, /Only the user or the delegator/);
   assert.match(cli(project.root, ["correct", "ada", "--text=go"], asAgent).err, /say which one: --from=/);
   assert.equal(cli(project.root, ["pause", "ada"]).code, 0, "you can, in your own terminal");
+  assert.equal(project.messages().at(-1).content, "Somebody paused the control for Ada in a terminal.", "an IDE that doesn't mark its shell can't do it unseen");
   assert.match(cli(project.root, ["resume", "ada"]).out, /Ada is controlled again/);
   assert.match(cli(project.root, ["watch", "ada"]).out, /has never reported/);
 });

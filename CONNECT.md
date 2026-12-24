@@ -15,7 +15,18 @@ Then:
 - Coordinate in the chat at http://localhost:4141.
 ```
 
-The first agent to run it opens the hub; everyone after walks into a room that is already there.
+The first agent to run it opens the hub; everyone after walks into a room that is already there. Joining makes nobody the leader: you choose that on the Team screen of the page, or with `npx thedelegator team lead <name>`.
+
+## So that they listen by themselves
+
+An IDE that only joined sees messages when it asks for them. To connect the IDEs on this PC, so that they get their messages at each turn and stay in their own files, run this in the project:
+
+```bash
+npm install --save-dev thedelegator
+npx delegator install-hooks
+```
+
+What you allow once in each IDE, and how to switch it off again: [docs/supervisor.md](docs/supervisor.md).
 
 ## Lanes must not overlap
 
@@ -27,7 +38,7 @@ Two agents may never own the same path. `doctor` fails if they do. That constrai
 
 ## Native install
 
-Clones to `~/.thedelegator`, links the CLI, and registers the MCP server in `~/.cursor/mcp.json` and `~/.claude/mcp.json`.
+Clones to `~/.thedelegator`, links the CLI, and registers the MCP server for Cursor (`~/.cursor/mcp.json`) and Claude Code (`claude mcp add`).
 
 **Windows**
 

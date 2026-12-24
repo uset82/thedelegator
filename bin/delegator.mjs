@@ -449,7 +449,7 @@ async function cmdInit() {
   const lead = asked?.leadership.lead;
   console.log(`
 Next:
-  1. ${C.cyan("npx delegator chat")}                       open the team chat, and see or change the team there
+  1. ${C.cyan("npx delegator open")}                       open the team chat, and see or change the team there
      ${lead ? `${displayName(lead, asked)} leads.` : `Nobody leads yet: questions and reviews come to you. Choose with ${C.cyan("npx delegator team lead <name>")}`}
   2. Give each agent its own files, there or in ${MANIFEST}. ${C.bold("They must not overlap.")}
   3. ${C.cyan("npx delegator prompts --out=./prompts")}    generate each agent's prompt
@@ -917,7 +917,8 @@ const commands = {
   telemetry: cmdTelemetry,
 };
 
-if (!cmd || cmd === "--help" || cmd === "-h") {
+// `--help` after a command only explains, whatever the command would do.
+if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a === "--help" || a === "-h"))) {
   console.log(`${C.bold("the delegator")} — coordination-free parallelism for AI coding agents
 
   ${C.bold("your team")}
@@ -931,9 +932,9 @@ if (!cmd || cmd === "--help" || cmd === "-h") {
   ${C.cyan("delegator doctor")}     is every agent actually able to work?
   ${C.cyan("delegator check")}      did this branch write outside its lane?  ${C.dim("(CI gate)")}
   ${C.cyan("delegator status")}     what moved, what is stuck
-  ${C.cyan("delegator board")}      4-agent mission-control snapshot (git + inbox + tasks + telemetry)
+  ${C.cyan("delegator board")}      everything at a glance: git, messages, tasks and tokens
   ${C.cyan("delegator prompts")}    generate each agent's prompt from the manifest
-  ${C.cyan("delegator chat")}       start real-time multi-agent mission-control hub & web console
+  ${C.cyan("delegator chat")}       the same page as open, without opening the browser
   ${C.cyan("delegator loop")}       run autonomous agent execution loop until goal completion
   ${C.cyan("delegator join")}       auto-join IDE terminal session to the live chat
   ${C.cyan("delegator mcp")}        native MCP stdio server for Cursor/Claude/Codex/Antigravity (${C.dim("--http for legacy HTTP")})
@@ -961,7 +962,7 @@ if (!cmd || cmd === "--help" || cmd === "-h") {
   ${C.cyan("delegator connect")}    start an agent's assigned turns from here (${C.dim("connect codex")})
 
   ${C.dim("--goal=<text>        specify objective for chat / loop (chat also needs --allow-turns)")}
-  ${C.dim("--port=<num>         web console port (default: 4141; mcp --http: 4142)")}
+  ${C.dim("--port=<num>         the page's port (default: 4141; mcp --http: 4142)")}
   ${C.dim("--host=<addr>        interface chat / mcp listen on (default: 127.0.0.1, this machine only)")}
   ${C.dim("--replace            gracefully replace an existing hub recorded in .delegator/hub.pid")}
   ${C.dim("--no-telemetry-logs  disable read-only local Claude/Codex JSONL token log scanning")}

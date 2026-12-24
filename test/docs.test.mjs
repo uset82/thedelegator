@@ -1,0 +1,78 @@
+/**
+ * What the documents promise exists: the commands, the files they link to and
+ * the numbers. And none of them names a boss for you.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { SUPERVISION_TOOLS } from "../lib/supervision-tools.mjs";
+import { CONTROL_MODES, SUPERVISION_DEFAULTS } from "../lib/team.mjs";
+import { cli, makeProject } from "./team-helpers.mjs";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (path) => readFileSync(join(ROOT, path), "utf8");
+const DOCS = ["README.md", "CONNECT.md", "DELEGATION-PROMPT.md", "docs/supervisor.md", "docs/v2-contract.md"];
+const plain = (text) => text.replace(/\x1b\[\d+m/g, "");
+
+test("every command in the documents exists", (t) => {
+  const { root } = makeProject(t, { manifest: null });
+  const help = plain(cli(root, ["--help"]).out);
+  const usage = plain(cli(makeProject(t).root, ["team", "help"]).out);
+  const known = new Set([...help.matchAll(/^ {2}delegator ([a-z-]+)/gm)].map((m) => m[1]));
+  assert.ok(known.size > 20, "the help lists the commands");
+  for (const doc of DOCS) {
+    // Only code: "the delegator reads" in a sentence is no command.
+    for (const [code] of read(doc).matchAll(/```(?:bash|powershell|text)[\s\S]*?```|`[^`\n]+`/g)) {
+      const typed = code.replace(/(^|\s)# .*$/gm, "");
+      for (const [, name, word] of typed.matchAll(/(?:^|[\s`])(?:the)?delegator ([a-z][a-z-]*)(?: ([a-z-]+))?/g)) {
+        if (/^(?:for|on)$/.test(name)) continue;
+        const real = known.has(name) || (["pause", "resume"].includes(name) && known.has("pause"));
+        assert.ok(real, `${doc}: delegator ${name}`);
+        if (name === "team" && word) assert.match(usage, new RegExp(`\\bteam (?:[a-z-]+\\|)*${word}\\b`), `${doc}: delegator team ${word}`);
+      }
+    }
+  }
+});
+
+test("asking a command for help does nothing else", (t) => {
+  const { root } = makeProject(t, { manifest: null });
+  for (const args of [["init", "--help"], ["pause", "--help"], ["help"]]) {
+    const r = cli(root, args);
+    assert.equal(r.code, 0);
+    assert.match(plain(r.out), /delegator open/);
+  }
+  assert.equal(existsSync(join(root, "agents.manifest.json")), false);
+});
+
+test("the guide names the real settings, modes and tools", () => {
+  const guide = read("docs/supervisor.md");
+  const block = /```jsonc\n([\s\S]*?)```/.exec(guide)[1];
+  const { supervision, leadership } = JSON.parse(block.replace(/\s*\/\/.*$/gm, ""));
+  assert.deepEqual(supervision, { ...SUPERVISION_DEFAULTS });
+  assert.deepEqual(leadership, { lead: "", backup: "" });
+  for (const mode of CONTROL_MODES) assert.match(guide, new RegExp(`\\| \`${mode}\` \\|`));
+  for (const { name } of SUPERVISION_TOOLS) assert.match(guide, new RegExp(`\`${name}\``), name);
+});
+
+test("links between the documents lead somewhere", () => {
+  for (const doc of DOCS) {
+    for (const [, target] of read(doc).matchAll(/\]\((?!https?:|#)([^)#\s]+)(?:#[^)]*)?\)/g)) assert.ok(existsSync(join(ROOT, dirname(doc), target)), `${doc} → ${target}`);
+  }
+  const guide = read("docs/supervisor.md");
+  const slug = (title) => title.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
+  const heads = [...guide.matchAll(/^#+ (.+)$/gm)].map((m) => slug(m[1]));
+  for (const [, anchor] of guide.matchAll(/\]\(#([^)]+)\)/g)) assert.ok(heads.includes(anchor), `#${anchor}`);
+});
+
+test("no document names a boss for you", () => {
+  for (const doc of DOCS) {
+    const text = read(doc);
+    assert.doesNotMatch(text, /"role": "architect"|"lead": "[a-z]/, doc);
+    for (const name of ["Claude", "Codex", "Antigravity", "Cursor", "Gemini"]) {
+      assert.doesNotMatch(text, new RegExp(`${name}(?: Code)? (?:is the (?:architect|lead|boss|delegator)|\\((?:second )?lead\\)|merges|assigned you)|(?:Architect|lead) \\(${name}`, "i"), doc);
+    }
+  }
+});

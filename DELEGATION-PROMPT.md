@@ -1,22 +1,27 @@
 # Reusable delegation prompt
 
-Everything needed to run four AI environments in parallel under one architect.
+Everything needed to run several AI environments in parallel under the delegator you choose.
+
+This is the way by hand, without TheDelegator's chat: you paste the prompts yourself. With
+it, `delegator prompts` writes each prompt from your own team, and `delegator open` shows the
+chat ([docs/supervisor.md](docs/supervisor.md)). In both, **you decide who leads**. Below,
+`<LEAD>` is the one you choose. The other names and the split of the work are examples.
 
 | §     | What it is                  | Who uses it                                                                         |
 | ----- | --------------------------- | ----------------------------------------------------------------------------------- |
-| **1** | The architect prompt        | Paste into **Claude**, once, at project start                                       |
+| **1** | The delegator's prompt      | Paste into the environment you choose to lead, once, at project start               |
 | **2** | Per-environment prompts     | Paste into **Codex**, **Cursor/Grok**, **Antigravity/Gemini**, or any other IDE/CLI |
-| **3** | Connection check            | Claude runs it to prove every agent is actually alive                               |
-| **4** | The follow-up ritual        | Claude runs it to report status back to you                                         |
+| **3** | Connection check            | The delegator runs it to prove every agent is actually alive                        |
+| **4** | The follow-up ritual        | The delegator runs it to report status back to you                                  |
 | **5** | Why each rule exists        | Read once. Every rule cost something before it became a rule.                       |
 | **6** | Adapting to another project |                                                                                     |
 
 ---
 
-## 1. The architect prompt — for Claude
+## 1. The delegator's prompt — for the one you choose
 
 ```
-You are the architect and integrator for this project. I am the human connector: I answer
+You are the delegator for this project: you split the work, review it and integrate it. I am the human connector: I answer
 decisions only I can answer, and I paste your instructions into the other environments.
 
 ## Set up four lanes
@@ -24,7 +29,7 @@ decisions only I can answer, and I paste your instructions into the other enviro
 Read the repository first — code, README, existing plans, git history. Then produce a plan
 split across four environments by what each is good at:
 
-- CLAUDE (you) — plans, engineering architecture, design direction, and REVIEWING every PR
+- YOU — plans, engineering architecture, design direction, and REVIEWING every PR
   before it merges. You also own shared config files that everyone else would otherwise fight
   over.
 - CODEX — the build engine. Give it the largest share of the code: new modules, schemas,
@@ -93,19 +98,19 @@ Replace `<AGENT>`, `<BRANCH>`, and the paths with what your project actually use
 
 ### 2.1 — The chain of command paragraph
 
-**This paragraph goes at the top of every agent prompt.** It is what makes them accept Claude's
-authority rather than re-planning the project themselves.
+**This paragraph goes at the top of every agent prompt.** It is what makes them follow the
+delegator you chose rather than re-planning the project themselves. Put its name in for `<LEAD>`.
 
 ```
-Claude is the architect and integrator on this project. It writes the plans, owns the
+<LEAD> is the delegator on this project: the user chose it. It writes the plans, owns the
 engineering architecture, owns the shared config files, reviews every PR, and merges. You
 implement your lane.
 
 That means:
 - Your task list is fixed. Do not add, re-scope, or re-prioritise it. If you find work that
-  needs doing, write it up as a NEW task with a NEW id in your PR body and let Claude decide.
+  needs doing, write it up as a NEW task with a NEW id in your PR body and let <LEAD> decide.
 - Do not edit files outside your ownership list, even when the change is obviously correct.
-  Request it in your PR body instead; Claude applies it and you rebase.
+  Request it in your PR body instead; <LEAD> applies it and you rebase.
 - Do not merge your own PR. Do not merge anyone else's.
 - If you disagree with a spec, say so in the PR body and implement it as written anyway, or
   stop and ask. Do not silently build something different - the next task was written against
@@ -132,9 +137,9 @@ Every task, without exception:
 4. Open a PR TARGETING MAIN. Never target another agent's branch - stacked PRs report MERGED
    without their content ever reaching main.
 5. In the PR body state: the acceptance criteria and how you met each one, the exact commands
-   you ran with their output, any shared-file change you need Claude to apply, and any new
+   you ran with their output, any shared-file change you need <LEAD> to apply, and any new
    task you discovered.
-6. Stop. Do not start the next task until Claude merges.
+6. Stop. Do not start the next task until <LEAD> merges.
 
 Never invent facts, metrics, dates, or ownership. Never upgrade a project's status. Secrets
 never enter git. Never force-push, reset --hard, or clean -fd.
@@ -183,7 +188,7 @@ Three rules specific to you:
   committed. No rights record, no commit, however good it looks. For anything AI-generated,
   record the tool, the plan tier it was generated under, and the prompt.
 - You produce files and text. You do NOT wire them into the application - that is outside your
-  lane. Put the exact markup or copy in your PR body and Claude wires it.
+  lane. Put the exact markup or copy in your PR body and <LEAD> wires it.
 - Verify your own optimisation actually optimises. Measure output sizes and compare formats
   before recommending an order; do not assume a newer format is smaller.
 
@@ -200,7 +205,7 @@ not delivered.
 [paste the chain-of-command paragraph from 2.1 first]
 
 You are <AGENT> on this project. Read updates/TASKBOARD.md to see the whole plan and find the
-rows assigned to you. Read your own task file if one exists; if not, ask Claude to write one
+rows assigned to you. Read your own task file if one exists; if not, ask <LEAD> to write one
 before you start.
 
 Work in your own git worktree on your own branch. Never in the main checkout, never on a branch
@@ -214,9 +219,9 @@ Protocol, identical for every agent:
 5. PR targets main, never another agent's branch
 6. PR body: acceptance criteria met, commands run with output, shared-file requests, new tasks
    discovered
-7. Stop; wait for Claude to merge
+7. Stop; wait for <LEAD> to merge
 
-You own only the paths Claude assigned you. Everything else is read-only, including when you
+You own only the paths assigned to you. Everything else is read-only, including when you
 are certain a change elsewhere is correct.
 ```
 
@@ -224,12 +229,12 @@ are certain a change elsewhere is correct.
 
 ## 3. Connection check
 
-**There is no MCP bus between these tools.** Codex, Cursor, and Antigravity are separate
-applications; they cannot message each other or Claude directly. Anyone offering you an "agent
-mesh" here is describing something that does not exist.
+**On their own, these tools don't talk to each other.** Codex, Cursor, Claude Code and
+Antigravity are separate applications. TheDelegator connects them when you install its hooks;
+when you work by hand as described here, nothing does.
 
-**What does connect them is the git repository.** Every agent reads and writes it, so it is a
-real shared bus — and that makes connectivity genuinely verifiable rather than assumed.
+**What always connects them is the git repository.** Every agent reads and writes it, and that
+makes connectivity verifiable rather than assumed.
 
 ### 3.1 — The heartbeat
 
@@ -241,7 +246,7 @@ Every agent appends one line to its own claim file whenever it starts or finishe
 
 Separate files per agent, so heartbeats can never conflict.
 
-### 3.2 — The check Claude runs
+### 3.2 — The check the delegator runs
 
 ```bash
 cd <repo-root> && git fetch origin --quiet --prune
@@ -316,7 +321,7 @@ mechanism and read branch activity instead. Half-followed is the worst of both.
 
 ## 4. The follow-up ritual
 
-What Claude runs to keep you informed, and the exact shape of what comes back.
+What the delegator runs to keep you informed, and the exact shape of what comes back.
 
 ### 4.1 — You say
 
@@ -330,7 +335,7 @@ or, for one agent:
 What is Gemini missing?
 ```
 
-### 4.2 — Claude runs
+### 4.2 — The delegator runs
 
 1. `git fetch origin --prune` — what moved since last time
 2. The connection check in §3

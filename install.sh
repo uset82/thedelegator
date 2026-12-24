@@ -3,7 +3,7 @@
 set -euo pipefail
 
 echo -e "\033[1;36m===========================================================\033[0m"
-echo -e "\033[1;36m      ⚡ Installing TheDelegator Multi-Agent Bridge        \033[0m"
+echo -e "\033[1;36m  Installing TheDelegator\033[0m"
 echo -e "\033[1;36m===========================================================\033[0m"
 echo ""
 
@@ -39,13 +39,13 @@ cfg.mcpServers = cfg.mcpServers || {};
 cfg.mcpServers.thedelegator = { command: 'node', args: ['$INSTALL_DIR/bin/delegator.mjs', 'mcp'] };
 fs.writeFileSync(p, JSON.stringify(cfg, null, 2));
 "
-echo -e "\033[1;32m  ✔ Cursor MCP server registered at $CURSOR_MCP\033[0m"
+echo -e "\033[1;32m  + Cursor MCP server registered at $CURSOR_MCP\033[0m"
 
 # Claude Code keeps its servers in its own settings, so its own command adds it.
 if command -v claude > /dev/null 2>&1; then
     claude mcp remove --scope user thedelegator > /dev/null 2>&1 || true
     if claude mcp add --scope user thedelegator -- node "$INSTALL_DIR/bin/delegator.mjs" mcp > /dev/null; then
-        echo -e "\033[1;32m  ✔ Claude Code MCP server registered (see it with: claude mcp list)\033[0m"
+        echo -e "\033[1;32m  + Claude Code MCP server registered (see it with: claude mcp list)\033[0m"
     else
         echo "  - Claude Code refused. Run: claude mcp add --scope user thedelegator -- node \"$INSTALL_DIR/bin/delegator.mjs\" mcp"
     fi
@@ -55,6 +55,10 @@ fi
 
 echo ""
 echo -e "\033[1;32m===========================================================\033[0m"
-echo -e "\033[1;32m  ⚡ TheDelegator is Ready and Connected!\033[0m"
+echo -e "\033[1;32m  TheDelegator is installed.\033[0m"
 echo -e "\033[1;32m===========================================================\033[0m"
+echo ""
+echo "In your project's folder:"
+echo "    delegator open            your team chat, in the browser"
+echo "    delegator install-hooks   connect your IDEs, so they listen"
 echo ""

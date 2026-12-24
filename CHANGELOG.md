@@ -7,6 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — one chat, the team you choose, and control (docs/supervisor.md)
+
+- **You choose the delegator**, the backup and who does what: on the Team screen,
+  with `delegator team`, or with `team: lead codex` in a connected IDE's chat.
+  Nothing is preset. An IDE can only propose a change. Every change is announced
+  and can be undone.
+- **One chat for you and your IDEs** (`delegator open`). `@name` has to answer,
+  `@all` asks each one, and without a name your delegator answers. Under each
+  request the page shows who has seen it and what came of it. What an IDE asks you
+  waits above the message box. Works offline, in light and dark, on narrow windows
+  and with the keyboard.
+- **The IDEs listen by themselves** (`delegator install-hooks`): Claude Code, Codex,
+  Antigravity, Cursor and ZCode, and prepared but untested with the real apps,
+  WorkBuddy and DeepSeek. They get their messages at each turn, can't forget an open
+  question when they finish, and go on listening for about 10 minutes.
+- **A supervisor without AI tokens.** Late answers and reviews, edits in somebody
+  else's files, the same task with two IDEs, and two IDEs in circles: a correction
+  with the exact next step, two reminders, then a hold, then your delegator, then you.
+  `off` by default, `guide` explains, `block` stops. `delegator pause` ends it at once.
+- **Check before guessing.** Answers, deliveries and reviews say how they were
+  checked. In `block` the delegator can't accept work it hasn't checked. With REA
+  installed, its reading tools are free and the ones that start or change something
+  ask you first. `delegator tools` shows who has it.
+- For IDEs: `delegator_next`, `delegator_reply`, and for the one who leads
+  `delegator_watch`, `delegator_correct`, `delegator_release`, `delegator_allow`,
+  with the same commands in the terminal.
+
+### Changed
+
+- The page at `/` is the team chat. The former console is **Details**, at
+  `/index.html`: the board, all messages, the plan and the measured numbers. Its
+  message box is gone, because the chat is the one place to write.
+- Joining as `architect` no longer makes an IDE the leader, and joining again keeps
+  the role and the files you set. The starter manifest names no leader.
+- A program that posts to the hub signs with a name of the team. Unknown senders and
+  receivers are refused with the list of valid names.
+
+### Fixed
+
+- An IDE in its own git folder used a private mailbox that nobody else read. All
+  folders of a project now share one, and outside a project the tools say so instead
+  of starting a new one.
+- A review could go to its own author, one decision closed all reviews of an author,
+  and a "rework" sent with `delegator_send` was filed as accepted.
+- Any message to everyone counted as the answer to a question. Now only a reply from
+  the one who was asked closes it.
+- Approving and assigning on the page is tracked, and signed by you instead of the
+  lead.
+- Messages were marked as read without being read.
+- Task ids such as `PLAN-08` weren't recognised, a checkpoint set the task back to
+  "assigned", and the lane check read `README.md` as `EADME.md`.
+- `--help` after a command explains it instead of running it.
+- The installers registered Claude Code in a file it doesn't read.
+
+### Security
+
+- Changed files such as `.env` or private keys are listed on the page but never
+  shown.
+- What only you decide (the team, permissions, the off switch) is refused in the
+  shells that IDEs mark as their agents', and each use of the off switch shows in
+  the chat.
+
 ### Added — tracked work (docs/v2-contract.md)
 
 - **Assignment receipts.** `delegator assign` (or the MCP tool `delegator_assign`)
