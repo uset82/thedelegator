@@ -14,6 +14,7 @@ import { createMcpServer } from "../lib/mcp.mjs";
 import { Orchestrator, createAutoOrchestrator } from "../lib/orchestrator.mjs";
 import { buildTaskLedger } from "../lib/tasks.mjs";
 import {
+  acceptTeamFile,
   activeLead,
   applyApproved,
   changeTeam,
@@ -26,14 +27,13 @@ import {
   openProposals,
   proposeTeamChange,
   rememberTeam,
-  sessionFile,
   setStandIn,
   settleProposal,
   supervisionOf,
   teamFileNotice,
   undoTeamChange,
 } from "../lib/team.mjs";
-import { writeJson } from "../lib/store.mjs";
+import { noteWindow } from "../lib/presence.mjs";
 import { childEnv, eventually } from "./helpers.mjs";
 import { CLI, TEAM, atEnd, cli, makeProject, startHub, stop } from "./team-helpers.mjs";
 
@@ -245,7 +245,7 @@ test("an agent that edits the team file doesn't become the delegator", async (t)
   assert.equal(hub.orchestrator.architectName, "linus");
   const seen = cli(project.root, ["team"]);
   assert.match(seen.out, /Linus is the delegator/);
-  assert.match(seen.out, /names Ada as the delegator, and you didn't choose that/);
+  assert.match(seen.out, /names Ada as the delegator\. You didn't choose that, so it is ignored/);
 
   // Nobody chosen yet: a choice that appears in the file isn't yours either,
   // while the older settings keep working as they always did.
@@ -317,9 +317,9 @@ test("the backup leads while the delegator is silent or runs another model", (t)
   setStandIn(ctx, null);
   assert.equal(now().name, "linus");
 
-  writeJson(sessionFile(ctx, "linus"), { agent: "linus", model: "claude-haiku-5-5" });
+  noteWindow(ctx, { agent: "linus", session: "s1", model: "claude-haiku-5-5", now: Date.now() - 1000 });
   assert.deepEqual([now().name, now().reason], ["grace", "model"]);
-  writeJson(sessionFile(ctx, "linus"), { agent: "linus", model: "claude-opus-5-6" });
+  noteWindow(ctx, { agent: "linus", session: "s2", model: "claude-opus-5-6" });
   assert.equal(now().name, "linus");
   assert.equal(modelMatches("opus", null), true, "an unknown model isn't a wrong one");
 
@@ -339,4 +339,21 @@ test("names people see, and the waiting times", () => {
   assert.equal(supervisionOf({}).mode, "off", "control starts off, in every project");
   assert.equal(supervisionOf({ supervision: { mode: "block", answerMinutes: 5, reviewMinutes: -1 } }).answerMinutes, 5);
   assert.equal(supervisionOf({ supervision: { reviewMinutes: -1 } }).reviewMinutes, 45);
+});
+
+test("an agent can't switch its own control off by editing the team file", (t) => {
+  const project = makeProject(t, { manifest: led({ leadership: { lead: "ada" } }) });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  changeTeam({ ...ctx, change: { supervision: { mode: "block" } } });
+  const file = project.manifest();
+  project.write("agents.manifest.json", JSON.stringify({ ...file, supervision: { ...file.supervision, mode: "off", answerMinutes: 1000 } }));
+  const team = loadTeam(ctx);
+  assert.equal(supervisionOf(team).mode, "block");
+  assert.equal(supervisionOf(team).answerMinutes, 15);
+  assert.equal(teamFileNotice(team).says.control.mode, "off");
+  assert.match(cli(project.root, ["team"]).out, /control "off"/);
+  // You edited it yourself? Then say so.
+  acceptTeamFile(ctx);
+  assert.equal(supervisionOf(loadTeam(ctx)).mode, "off");
+  assert.equal(teamFileNotice(loadTeam(ctx)), null);
 });

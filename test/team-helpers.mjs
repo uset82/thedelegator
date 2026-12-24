@@ -46,6 +46,29 @@ export async function stop(child) {
 
 export const removeDir = (dir) => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
+const RealDate = globalThis.Date;
+let clockNow = 0;
+/**
+ * A clock the test moves by hand, so "15 minutes later" takes no time. It
+ * never goes back, not even between tests: messages are ordered by time.
+ */
+export function fakeClock(t) {
+  clockNow = Math.max(RealDate.now(), clockNow + 1000);
+  globalThis.Date = class extends RealDate {
+    constructor(...args) {
+      if (args.length) super(...args);
+      else super(clockNow);
+    }
+    static now() {
+      return clockNow;
+    }
+  };
+  t.after(() => {
+    globalThis.Date = RealDate;
+  });
+  return { minutes: (n) => (clockNow += Math.round(n * 60_000)), now: () => clockNow };
+}
+
 /** Names no code can have built in, so a test that passes proves nothing is preset. */
 export const TEAM = {
   version: 1,
