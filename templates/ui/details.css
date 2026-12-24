@@ -173,9 +173,11 @@ h2 > small {
 .log-kind {
   text-align: right;
 }
-.log-all {
+/* Under the name: half the gap between the columns, the logo, and its gap. */
+.log > li > .log-all {
+  grid-column: 2 / -1;
   max-width: 752px;
-  padding: 2px 14px 16px 42px;
+  padding: 2px 14px 16px 35px;
 }
 .log-all .acts {
   gap: 2px;
@@ -350,7 +352,8 @@ h2 > small {
   .log-row[aria-expanded="true"] .log-text {
     display: none;
   }
-  .log-all {
+  .log > li > .log-all {
+    grid-column: 1 / -1;
     padding-left: 14px;
   }
   .when-row {

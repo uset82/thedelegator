@@ -13,7 +13,8 @@ import { CONTROL_MODES, SUPERVISION_DEFAULTS } from "../lib/team.mjs";
 import { cli, makeProject } from "./team-helpers.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const read = (path) => readFileSync(join(ROOT, path), "utf8");
+/** Windows checkouts end lines in \r\n. */
+const read = (path) => readFileSync(join(ROOT, path), "utf8").replace(/\r\n/g, "\n");
 const DOCS = ["README.md", "CONNECT.md", "DELEGATION-PROMPT.md", "docs/supervisor.md", "docs/v2-contract.md"];
 const plain = (text) => text.replace(/\x1b\[\d+m/g, "");
 
