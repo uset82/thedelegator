@@ -1,0 +1,320 @@
+/**
+ * Connecting the IDEs: what is written, that it works in the shell of each
+ * IDE, that git never sees it, and that it all comes out again.
+ */
+
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { applyPlan, isConnected, isTemporaryCopy, planHooks } from "../lib/hooks/install.mjs";
+import { childEnv } from "./helpers.mjs";
+import { CLI, atEnd, cli, git, makeProject, removeDir, stop } from "./team-helpers.mjs";
+
+/** The settings and programs of this PC stay out of it. */
+const alone = (home) => ({ USERPROFILE: home, HOME: home, LOCALAPPDATA: home, APPDATA: home });
+
+const SIX = { ada: "claude_code", linus: "codex", grace: "antigravity", alan: "cursor", edsger: "zcode", barbara: "workbuddy" };
+const team = (ides, more = {}) => ({
+  version: 1, project: "demo", defaultBranch: "main",
+  shared: { owner: "", paths: ["package.json"] },
+  agents: Object.fromEntries(Object.entries(ides).map(([name, ide]) => [name, { role: "builder", ide, branch: "main", owns: [`${name}/**`], ...more[name] }])),
+});
+
+/** A home folder with no settings in it, so the ones on this PC don't count. */
+function emptyHome(t) {
+  const home = mkdtempSync(join(tmpdir(), "delegator-home-"));
+  atEnd(t, () => removeDir(home));
+  return home;
+}
+
+function setUp(t, ides, { files, more, repo = true, prefix } = {}) {
+  const project = makeProject(t, { manifest: team(ides, more), files, repo, prefix });
+  const home = emptyHome(t);
+  const where = { home, env: {} };
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  const plan = (opts = {}) => planHooks({ ...ctx, manifest: project.manifest(), where, ...opts });
+  const go = (opts = {}) => applyPlan({ ...ctx, plan: plan(opts) });
+  return {
+    ...project, home, where, ctx, plan, go,
+    json: (path) => JSON.parse(project.read(path)),
+    has: (path) => existsSync(join(project.root, path)),
+    states: (p) => Object.fromEntries(p.files.map((f) => [f.path, f.state])),
+    status: () => git(project.root, "status", "--porcelain", "--untracked-files=all"),
+    exclude: () => readFileSync(join(project.root, ".git", "info", "exclude"), "utf8"),
+  };
+}
+
+/** Every hook in a file, whatever the shape around it. */
+function hooksIn(value, out = []) {
+  if (Array.isArray(value)) value.forEach((v) => hooksIn(v, out));
+  else if (value && typeof value === "object") {
+    if (typeof value.command === "string" && /hook\.mjs/.test(JSON.stringify(value))) out.push(value);
+    else Object.values(value).forEach((v) => hooksIn(v, out));
+  }
+  return out;
+}
+
+test("each IDE gets its hooks and tools, and git sees none of it", (t) => {
+  const p = setUp(t, SIX);
+  p.go();
+  for (const path of [
+    ".claude/settings.local.json", ".mcp.json", ".codex/hooks.json", ".codex/config.toml", ".agents/hooks.json", ".agents/mcp_config.json",
+    ".cursor/hooks.json", ".cursor/mcp.json", ".zcode/config.json", ".codebuddy/settings.local.json",
+  ]) assert.ok(p.has(path), path);
+  assert.equal(p.status(), "", "git status stays empty");
+  for (const name of Object.keys(SIX)) assert.ok(isConnected({ repoRoot: p.root, manifest: p.manifest(), name }), name);
+
+  const root = p.root.replaceAll("\\", "/");
+  assert.deepEqual(p.json(".mcp.json").mcpServers.thedelegator, { command: "node", args: [CLI.replaceAll("\\", "/"), "mcp", `--root=${root}`] });
+  assert.deepEqual(p.json(".zcode/config.json").mcp.servers.thedelegator.args.slice(1), ["mcp", `--root=${root}`]);
+  assert.match(p.read(".codex/config.toml"), /\[mcp_servers\.thedelegator\]\ncommand = "node"\nargs = \[".*delegator\.mjs", "mcp", "--root=.*"\]/);
+});
+
+test("the lines work as each IDE starts them: in its shell, with its input", (t) => {
+  // A space in the path is what breaks a line that isn't quoted.
+  const p = setUp(t, SIX, { prefix: "delegator team (it's mine) ", files: { "ada/a.txt": "a\n", "linus/b.txt": "b\n" } });
+  p.go();
+  const edit = {
+    linus: { file: ".codex/hooks.json", input: { session_id: "s", cwd: p.root, model: "gpt", hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: join(p.root, "ada", "a.txt") } } },
+    alan: { file: ".cursor/hooks.json", input: { conversation_id: "s", workspace_roots: [p.root], cursor_version: "3", hook_event_name: "preToolUse", tool_name: "Write", tool_input: { file_path: join(p.root, "ada", "a.txt") } } },
+    grace: { file: ".agents/hooks.json", input: { conversationId: "s", workspacePaths: [p.root], toolCall: { name: "write_file", args: { TargetFile: join(p.root, "ada", "a.txt") } } } },
+    barbara: { file: ".codebuddy/settings.local.json", input: { session_id: "s", cwd: p.root, hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: join(p.root, "ada", "a.txt") } } },
+    ada: { file: ".claude/settings.local.json", input: { session_id: "s", cwd: p.root, hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: join(p.root, "linus", "b.txt") } } },
+    edsger: { file: ".zcode/config.json", input: { session_id: "s", cwd: p.root, hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: join(p.root, "ada", "a.txt") } } },
+  };
+  // Explaining mistakes is enough here; blocking has its own tests.
+  p.write("agents.manifest.json", JSON.stringify({ ...p.manifest(), supervision: { mode: "block" } }));
+  const shells = process.platform === "win32" ? [["cmd.exe", "/d", "/s", "/c"], ["powershell.exe", "-NoProfile", "-Command"]] : [["/bin/sh", "-c"]];
+  for (const [name, { file, input }] of Object.entries(edit)) {
+    const before = hooksIn(p.json(file)).find((h) => /--event=before/.test(JSON.stringify(h)));
+    const runs = before.args ? [[before.command, before.args, {}]] : shells.map(([shell, ...how]) => [shell, [...how, shell === "cmd.exe" ? `"${before.command}"` : before.command], { windowsVerbatimArguments: shell === "cmd.exe" }]);
+    for (const [command, args, opts] of runs) {
+      const said = spawnSync(command, args, { cwd: p.root, input: JSON.stringify(input), encoding: "utf8", env: { ...childEnv(), ...alone(p.home) }, windowsHide: true, ...opts });
+      assert.match(`${said.stdout}${said.stderr}`, /deny|block/i, `${name} through ${command}: ${said.stdout} ${said.stderr}`);
+    }
+  }
+});
+
+test("what was in the settings stays, written the way it was", (t) => {
+  const claude = { permissions: { allow: ["Bash(npm test)"] }, hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "./mine.sh" }] }], Stop: [{ hooks: [{ type: "command", command: "say done" }] }] } };
+  const text = JSON.stringify(claude, null, "\t").replaceAll("\n", "\r\n");
+  const p = setUp(t, { ada: "claude_code", linus: "codex" });
+  p.write(".claude/settings.local.json", text);
+  p.write(".codex/config.toml", 'model = "x"\n\n[mcp_servers.other]\ncommand = "o"\n');
+  p.go();
+  const now = p.read(".claude/settings.local.json");
+  assert.match(now, /\r\n\t"hooks"/, "tabs and line ends stay");
+  assert.doesNotMatch(now, /[^\r]\n/);
+  const data = JSON.parse(now);
+  assert.deepEqual(data.permissions, claude.permissions);
+  assert.equal(data.hooks.PreToolUse[0].hooks[0].command, "./mine.sh");
+  assert.equal(data.hooks.Stop[0].hooks[0].command, "say done");
+  assert.match(p.read(".codex/config.toml"), /^model = "x"\n\n\[mcp_servers\.other\]\ncommand = "o"\n\n# >>> thedelegator/);
+
+  // The backup is the file as it was.
+  const backups = join(p.root, ".delegator", "backups");
+  const [when] = readdirSync(backups);
+  const [name] = readdirSync(join(backups, when));
+  assert.equal(readFileSync(join(backups, when, name, ".claude", "settings.local.json"), "utf8"), text);
+
+  p.go({ remove: true });
+  assert.equal(p.read(".claude/settings.local.json"), text, "byte for byte");
+  assert.equal(p.read(".codex/config.toml"), 'model = "x"\n\n[mcp_servers.other]\ncommand = "o"\n');
+});
+
+test("installing twice changes nothing the second time", (t) => {
+  const p = setUp(t, SIX);
+  p.go();
+  const states = p.states(p.plan());
+  assert.deepEqual([...new Set(Object.values(states))], ["same"], JSON.stringify(states));
+  const exclude = p.exclude();
+  p.go();
+  assert.equal(p.exclude(), exclude);
+});
+
+test("a moved TheDelegator replaces its old lines instead of adding more", (t) => {
+  const p = setUp(t, { linus: "codex", ada: "claude_code" });
+  p.go({ pkg: join(p.home, "old") });
+  p.go();
+  const text = p.read(".codex/hooks.json") + p.read(".claude/settings.local.json") + p.read(".mcp.json") + p.read(".codex/config.toml");
+  assert.doesNotMatch(text, /old\/bin/);
+  assert.equal(hooksIn(p.json(".codex/hooks.json")).filter((h) => /--event=start/.test(h.command)).length, 1);
+  p.go({ remove: true });
+  assert.ok(!p.has(".codex") && !p.has(".claude") && !p.has(".mcp.json"), "and all of it still comes out");
+});
+
+test("taking them out leaves the project as it was, git's list too", (t) => {
+  const p = setUp(t, SIX);
+  const exclude = p.exclude();
+  p.go();
+  assert.notEqual(p.exclude(), exclude);
+  p.go({ remove: true });
+  assert.equal(p.exclude(), exclude);
+  assert.deepEqual(readdirSync(p.root).sort(), [".delegator", ".git", ".gitignore", "agents.manifest.json"]);
+  for (const name of Object.keys(SIX)) assert.ok(!isConnected({ repoRoot: p.root, manifest: p.manifest(), name }), name);
+});
+
+test("after you changed the file, only TheDelegator's entries come out", (t) => {
+  const p = setUp(t, { ada: "claude_code", alan: "cursor" });
+  p.go();
+  const mine = p.json(".claude/settings.local.json");
+  mine.permissions = { deny: ["WebFetch"] };
+  mine.hooks.PreToolUse[0].hooks.push({ type: "command", command: "./also.sh" });
+  p.write(".claude/settings.local.json", JSON.stringify(mine, null, 2));
+  p.write(".cursor/mcp.json", JSON.stringify({ mcpServers: { ...p.json(".cursor/mcp.json").mcpServers, other: { command: "o" } } }));
+  p.go({ remove: true });
+  assert.deepEqual(p.json(".claude/settings.local.json"), {
+    permissions: { deny: ["WebFetch"] },
+    hooks: { PreToolUse: [{ matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell", hooks: [{ type: "command", command: "./also.sh" }] }] },
+  });
+  assert.deepEqual(p.json(".cursor/mcp.json"), { mcpServers: { other: { command: "o" } } });
+  assert.ok(!p.has(".cursor/hooks.json"));
+});
+
+test("a file that git tracks isn't touched, and the lines to add are printed", (t) => {
+  const p = setUp(t, { alan: "cursor", ada: "claude_code" }, { files: { ".cursor/hooks.json": '{ "version": 1, "hooks": {} }\n' } });
+  const run = cli(p.root, ["install-hooks"], { env: alone(p.home) });
+  assert.equal(run.code, 0, run.err);
+  assert.equal(p.read(".cursor/hooks.json"), '{ "version": 1, "hooks": {} }\n');
+  assert.match(run.out, /\.cursor\/hooks\.json: git tracks this file/);
+  assert.match(run.out, /add this yourself:[\s\S]*"beforeSubmitPrompt"/);
+  assert.equal(p.status(), "");
+  assert.ok(p.has(".cursor/mcp.json"), "the file next to it is local, so it is written");
+});
+
+test("settings that can't be read, or are switched off, stay as they are", (t) => {
+  const p = setUp(t, { linus: "codex", edsger: "zcode" });
+  p.write(".codex/hooks.json", "{ // mine\n}");
+  p.write(".zcode/config.json", '{"hooks":{"enabled":false,"events":{}}}');
+  const done = p.go();
+  assert.equal(p.read(".codex/hooks.json"), "{ // mine\n}");
+  assert.equal(p.read(".zcode/config.json"), '{"hooks":{"enabled":false,"events":{}}}');
+  const zcode = done.files.find((f) => f.path === ".zcode/config.json");
+  assert.equal(zcode.state, "unreadable");
+  assert.match(zcode.why, /switched off/);
+  assert.match(zcode.snippet, /"PreToolUse"/);
+});
+
+test("an IDE that works in its own git folder gets its settings there", (t) => {
+  const p = setUp(t, { linus: "codex", ada: "claude_code", grace: "antigravity" }, { more: { linus: { worktree: "linus-tree", branch: "linus" }, grace: { worktree: "not-there", branch: "grace" } } });
+  const manifest = p.manifest();
+  manifest.worktreeRoot = "trees";
+  p.write("agents.manifest.json", JSON.stringify(manifest));
+  p.write(".git/info/exclude", "trees/\n");
+  git(p.root, "worktree", "add", "-q", join(p.root, "trees", "linus-tree"), "-b", "linus");
+  const done = p.go();
+  assert.ok(existsSync(join(p.root, "trees", "linus-tree", ".codex", "hooks.json")));
+  assert.ok(!p.has(".codex/hooks.json"));
+  assert.equal(git(join(p.root, "trees", "linus-tree"), "status", "--porcelain", "--untracked-files=all"), "");
+  assert.equal(done.jobs.find((j) => j.ide === "antigravity").missing, true);
+  assert.match(p.exclude(), /^trees\/\n/);
+  p.go({ remove: true });
+  assert.ok(!existsSync(join(p.root, "trees", "linus-tree", ".codex")));
+  assert.equal(p.exclude(), "trees/\n");
+});
+
+test("tools an IDE already has for the whole PC aren't added again", (t) => {
+  const p = setUp(t, { ada: "claude_code", alan: "cursor", linus: "codex" });
+  const global = { mcpServers: { thedelegator: { command: "node", args: ["x/delegator.mjs", "mcp"] } } };
+  writeFileSync(join(p.home, ".claude.json"), JSON.stringify(global));
+  mkdirSync(join(p.home, ".cursor"));
+  writeFileSync(join(p.home, ".cursor", "mcp.json"), JSON.stringify(global));
+  mkdirSync(join(p.home, ".codex"));
+  writeFileSync(join(p.home, ".codex", "config.toml"), `[mcp_servers.thedelegator]\ncommand = "node"\nargs = ["x/delegator.mjs", "mcp", "--root=${p.root.replaceAll("\\", "/")}"]\n`);
+  p.go();
+  assert.ok(!p.has(".mcp.json"), "Claude Code tells its servers which project is open");
+  assert.ok(p.has(".cursor/mcp.json"), "Cursor doesn't, so this project's address is added");
+  assert.ok(!p.has(".codex/config.toml"), "Codex has this very project already");
+});
+
+test("two IDEs that share a file: it stays until both are out", (t) => {
+  const p = setUp(t, { ada: "claude_code", barbara: "workbuddy" });
+  p.go();
+  p.go({ remove: true, ide: "workbuddy" });
+  assert.ok(p.has(".mcp.json") && !p.has(".codebuddy"));
+  p.go({ remove: true, ide: "claude_code" });
+  assert.ok(!p.has(".mcp.json"));
+});
+
+test("--dry-run shows it all and changes nothing", (t) => {
+  const p = setUp(t, SIX);
+  const exclude = p.exclude();
+  const run = cli(p.root, ["install-hooks", "--dry-run"], { env: alone(p.home) });
+  assert.match(run.out, /\.codex\/hooks\.json\s+would be written/);
+  assert.match(run.out, /Nothing was changed\.\s*$/);
+  assert.equal(p.exclude(), exclude);
+  assert.deepEqual(readdirSync(p.root).sort(), [".delegator", ".git", ".gitignore", "agents.manifest.json"]);
+});
+
+test("the command says what is left for you, for one IDE or for all", (t) => {
+  const p = setUp(t, { linus: "codex", ada: "claude_code", kay: null, dennis: "dsh" });
+  const env = alone(p.home);
+  const one = cli(p.root, ["install-hooks", "--ide=codex"], { env });
+  assert.equal(one.code, 0, one.err);
+  assert.match(one.out, /You, once: .*trust the new hooks/);
+  assert.match(one.out, /Control is off/);
+  assert.ok(p.has(".codex/hooks.json") && !p.has(".claude"));
+
+  const all = cli(p.root, ["install-hooks"], { env });
+  assert.match(all.out, /Kay: which IDE is that\?/);
+  assert.match(all.out, /dsh-hooks-claude-code'\s+config:\s+configPath: '.*\.delegator\/hooks-dsh\.json'/);
+  assert.ok(!hooksIn(p.json(".delegator/hooks-dsh.json")).some((h) => h.command.includes("--root=")), "it runs in every project, so it looks where it is");
+  assert.match(cli(p.root, ["install-hooks", "--ide=emacs"], { env }).err, /Unknown IDE "emacs"/);
+});
+
+test("the team list says who isn't connected yet", (t) => {
+  const p = setUp(t, { linus: "codex", ada: "claude_code" });
+  p.go({ ide: "codex" });
+  const { out } = cli(p.root, ["team"], { env: alone(p.home) });
+  assert.match(out, /Not connected yet: Claude Code \(ada\)\./);
+});
+
+test("an agent's shell can't take the hooks out", (t) => {
+  const p = setUp(t, { linus: "codex" });
+  p.go();
+  const env = alone(p.home);
+  const asAgent = cli(p.root, ["install-hooks", "--remove"], { env: { ...env, CODEX_THREAD_ID: "t" } });
+  assert.equal(asAgent.code, 2);
+  assert.match(asAgent.err, /Only the user/);
+  assert.ok(p.has(".codex/hooks.json"));
+  assert.equal(cli(p.root, ["install-hooks", "--remove"], { env }).code, 0);
+  assert.ok(!p.has(".codex"));
+});
+
+test("a copy that npx throws away later isn't connected", () => {
+  assert.ok(isTemporaryCopy("C:\\Users\\a\\AppData\\Local\\npm-cache\\_npx\\ab12\\node_modules\\thedelegator"));
+  assert.ok(!isTemporaryCopy("/home/a/project/node_modules/thedelegator"));
+});
+
+test("without git the files are written just the same", (t) => {
+  const p = setUp(t, { linus: "codex" }, { repo: false });
+  p.go();
+  assert.ok(p.has(".codex/hooks.json"));
+  p.go({ remove: true });
+  assert.ok(!p.has(".codex"));
+});
+
+test("delegator open starts one hub for the project, then only opens the page", async (t) => {
+  const p = setUp(t, { linus: "codex" });
+  const env = { ...childEnv(), ...alone(p.home), BROWSER: "none" };
+  const hub = spawn(process.execPath, [CLI, "open", "--no-telemetry-logs"], { cwd: p.root, env, stdio: ["ignore", "pipe", "pipe"] });
+  atEnd(t, () => stop(hub));
+  let said = "";
+  await new Promise((done, fail) => {
+    const late = setTimeout(() => fail(new Error(`no hub: ${said}`)), 15_000);
+    const see = (d) => {
+      said += d;
+      if (/Ctrl\+C/.test(said)) (clearTimeout(late), done());
+    };
+    hub.stdout.on("data", see);
+    hub.stderr.on("data", see);
+  });
+  const { url, pid } = p.json(".delegator/hub.pid");
+  assert.equal(pid, hub.pid);
+  assert.ok(said.includes(url));
+  const again = execFileSync(process.execPath, [CLI, "open"], { cwd: p.root, env, encoding: "utf8" });
+  assert.ok(again.includes(`Your team chat:`) && again.includes(url), again);
+});
