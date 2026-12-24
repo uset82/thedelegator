@@ -517,6 +517,7 @@ const ACTS = {
     again();
   },
   pause: ({ agent = null, paused }) => act("/api/chat/pause", { agent, paused: paused === "true" }),
+  "keep-lead": ({ lead }) => teamChange({ lead }),
   "team-file": ({ file }) => act("/api/team", { file }, { at: "team" }),
   proposal: ({ id, accept }) => act("/api/team", { proposal: id, accept: accept === "true" }, { at: "team" }),
   undo: () => act("/api/team", { undo: true }, { at: "team", done: "Undone" }),

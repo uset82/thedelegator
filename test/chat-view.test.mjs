@@ -269,7 +269,7 @@ test("the team as it is: who leads now, and nothing preset", (t) => {
   assert.equal(empty.view().chat.sub, "Nobody is in the team yet");
 
   const { team, people } = start(t).view();
-  assert.deepEqual([team.lead, team.backup, team.chosen], ["linus", "grace", true]);
+  assert.deepEqual([team.lead, team.backup, team.chosen, team.older], ["linus", "grace", true, null]);
   assert.deepEqual(team.members.map((m) => m.say), ["Not connected yet", "Not connected yet", "Not connected yet"]);
   assert.deepEqual(people.ada, { show: "Ada", ide: null });
 });
