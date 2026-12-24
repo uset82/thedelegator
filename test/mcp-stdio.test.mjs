@@ -140,6 +140,12 @@ test("native MCP stdio server handles handshake, all 9 tools, reactive wait, sec
   ]) {
     assert.ok(toolNames.includes(expected), `Missing MCP tool: ${expected}`);
   }
+  // Codex asks the user before each tool that doesn't say it does no harm.
+  const talk = ["next", "reply", "send", "inbox", "wait", "heartbeat", "assign", "receipt", "deliver", "decide", "watch", "correct", "release", "allow", "whoami", "board"];
+  for (const name of talk) {
+    const { annotations } = listRes.result.tools.find((tool) => tool.name === `delegator_${name}`);
+    assert.ok(annotations.readOnlyHint || annotations.destructiveHint === false, `delegator_${name} would need an OK for every call`);
+  }
 
   // 3. delegator_whoami
   const whoami = await client.callTool("delegator_whoami", { agent: "codex" });

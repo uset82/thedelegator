@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { postMessage } from "../lib/chat.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
-import { presenceOf } from "../lib/presence.mjs";
+import { noteWindow, presenceOf } from "../lib/presence.mjs";
 import { cliCommand } from "../lib/prompts.mjs";
 import { rememberTeam } from "../lib/team.mjs";
 import { eventually } from "./helpers.mjs";
@@ -94,6 +94,23 @@ test("every tool ends with what waits, and shows who is there", async (t) => {
   assert.equal(presenceOf(p.ctx, "ada").state, "closed", "its server was closed, so it left");
 });
 
+test("an IDE that was shut by force, or only ran a command long ago, isn't shown as there", (t) => {
+  const p = setup(t);
+  const clock = fakeClock(t);
+  const state = (agent) => presenceOf(p.ctx, agent).state;
+  noteWindow(p.ctx, { agent: "ada", session: "one", turn: "listening" });
+  clock.minutes(2);
+  assert.equal(state("ada"), "listening");
+  clock.minutes(2);
+  assert.equal(state("ada"), "idle", "who listens says so all the time");
+
+  noteWindow(p.ctx, { agent: "linus", turn: "working" });
+  assert.equal(state("linus"), "working", "without hooks, a command is all there is");
+  clock.minutes(1);
+  noteWindow(p.ctx, { agent: "linus", session: "two", turn: "closed" });
+  assert.equal(state("linus"), "closed", "its hooks know better");
+});
+
 test("the terminal has the same: every command a prompt names works", (t) => {
   const p = setup(t);
   const run = (...args) => cli(p.root, args, { env: { DELEGATOR_AGENT: "grace" } });
@@ -102,6 +119,11 @@ test("the terminal has the same: every command a prompt names works", (t) => {
   assert.match(next.out, /Ada waits for your answer/);
   assert.match(next.out, new RegExp(`Do this: .*reply ${q.id} --agent=grace`));
   assert.match(run("reply", q.id, "--agent=grace", "--text=The start page.", "--checked=read docs/plan.md").out, /answered msg_/);
+  run("assign", "--from=grace", "--to=ada", "--task=T7", "--text=Look at the start page");
+  assert.match(run("withdraw", "ada", "--from=grace", "--task=T7").out, /Ada no longer has T7/);
+  assert.match(run("withdraw", "ada", "--from=grace", "--task=T7").err, /Ada has no open task T7/);
+  p.say("human", "The total is wrong. Get it fixed.");
+  assert.match(run("next", "--agent=linus").out, /The user waits for your answer[^\n]*\nThe user wrote this in the team's chat\. It counts as much[\s\S]*assign --from=linus --to=<name> --task=T8 [\s\S]*\nDo this: .*reply msg_/, "the user's own words come with what they are worth");
   assert.match(run("next", "--agent=grace").out, /Nothing waits for you/);
   assert.match(cli(p.root, ["next", "--agent=ada"]).out, /grace answered you:\nThe start page\./);
   assert.match(run("next").err, /Say who/);

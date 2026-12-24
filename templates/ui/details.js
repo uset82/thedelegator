@@ -80,7 +80,7 @@ function taskCard(t) {
     h("a", { href: known ? `/#tasks/${t.id}` : `#messages/${t.id}` }, t.title),
     h("p", { class: "fact" }, state(how), h("span", null, say)),
     t.merges && h("p", { class: "fact" }, state(t.merges.clean ? "done" : "stopped"), h("span", null, t.merges.clean ? `Fits into ${all.main} as it is` : `Conflicts with ${all.main}${t.merges.files.length ? ` in ${t.merges.files.join(", ")}` : ""}`)),
-    h("p", { class: "task-foot" }, who && face(who, "small"), h("span", { class: "sub" }, who?.show ?? "Nobody yet", ", ", t.id), t.commit && quiet("commit", t.commit.slice(0, 7), { sha: t.commit, of: t.who ?? "" }, { class: "quiet sha", "aria-label": `What changed in commit ${t.commit.slice(0, 7)}` })),
+    h("p", { class: "task-foot" }, who && face(who, "small"), h("span", { class: "sub" }, who?.show ?? "Nobody yet", t.title !== t.id && `, ${t.id}`), t.commit && quiet("commit", t.commit.slice(0, 7), { sha: t.commit, of: t.who ?? "" }, { class: "quiet sha", "aria-label": `What changed in commit ${t.commit.slice(0, 7)}` })),
     !known && t.column !== "done" && quiet("off-board", ui.sure === t.id ? "Yes, take it off" : "Take it off the board", { id: t.id }, { class: ui.sure === t.id ? "quiet is-stopped" : "quiet sub" }),
   );
 }

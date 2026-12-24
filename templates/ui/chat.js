@@ -439,6 +439,7 @@ const ACTS = {
     }
   },
   cancel: ({ id }) => act("/api/chat/cancel", { id }),
+  withdraw: ({ task, agent }) => act("/api/chat/withdraw", { task, agent }, { done: `${v.people[agent]?.show ?? "It"} no longer has ${task}` }),
   wake: ({ agent }) => act("/api/chat/wake", { agent }, { done: `${v.people[agent].show} is reading its messages` }),
   "go-on": ({ agent }) => act("/api/chat/release", { agent }),
   reply({ id }) {

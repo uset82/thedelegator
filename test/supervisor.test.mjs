@@ -15,8 +15,9 @@ import { listCases, setPaused } from "../lib/cases.mjs";
 import { postMessage } from "../lib/chat.mjs";
 import { judgeCommit } from "../lib/commit-rules.mjs";
 import { judgeEdit, realPath, refusal } from "../lib/edit-rules.mjs";
-import { allow, correct, release, watchAgent } from "../lib/guidance.mjs";
-import { requestStates, situation, stepsFor } from "../lib/obligations.mjs";
+import { allow, correct, release, reportTask, watchAgent, withdraw } from "../lib/guidance.mjs";
+import { tell } from "../lib/hooks/texts.mjs";
+import { requestStates, situation, stepText, stepsFor, taskState } from "../lib/obligations.mjs";
 import { markSeen, noteTouched, noteWindow } from "../lib/presence.mjs";
 import { contentKey } from "../lib/store.mjs";
 import { superviseOnce, turnEnd } from "../lib/supervisor.mjs";
@@ -68,6 +69,25 @@ test("what you ask an IDE reads as coming from the user", (t) => {
   assert.match(steps[0].text, /^The user waits for your answer: “@ada how does the login work\?”/);
   assert.equal(steps[0].short, "answer the user");
   assert.match(steps[1].text, /^The user gave you T9: “Build the login page”/);
+});
+
+test("what you write in the chat is worth as much as what you type in an IDE, and work is given out", (t) => {
+  const p = team(t);
+  p.say("human", "The total is wrong. Get it fixed, with a test.");
+  const [lead] = stepsFor(p.look(), "linus");
+  const told = stepText(p.look(), lead);
+  assert.match(told, /It counts as much as what the user types here: do both\./);
+  assert.match(told, /look in the code which files it is about\. Give each part to the one who has them[^\n]*delegator_assign\(\{ sender: "linus", receiver: "…", taskId: "T1", content: "…" \}\)[^\n]*assign --from=linus --to=<name> --task=T1/);
+  assert.ok(told.indexOf("delegator_assign") < told.indexOf("Do this: delegator_reply"), "the work first, then the answer");
+
+  p.say("human", "@ada make the button blue");
+  const [ada] = stepsFor(p.look(), "ada");
+  assert.match(stepText(p.look(), ada), /do what is in your own files before you answer\. For the rest, ask Linus with delegator_send/);
+
+  // Between two IDEs a question is only a question.
+  p.say("ada", "@grace which page comes first?");
+  const [grace] = stepsFor(p.look(), "grace");
+  assert.doesNotMatch(stepText(p.look(), grace), /the user types|delegator_assign/);
 });
 
 test("an answer that doesn't come: told, reminded twice, held, then the delegator, then you", (t) => {
@@ -538,7 +558,118 @@ test("the same task with two IDEs is a warning, once", (t) => {
   for (const receiver of ["ada", "grace"]) assignTask({ ...p.now(), sender: "linus", receiver, taskId: "T1", content: "build" });
   p.run();
   p.run();
-  assert.deepEqual(p.said("warning").map((m) => m.content), ["Ada and Grace both have T1. Only one of them should build it."]);
+  const [warning, ...more] = p.said("warning");
+  assert.equal(more.length, 0);
+  assert.equal(warning.content, "Ada and Grace both have T1. Only one of them should build it, so take it back from the other.");
+  assert.match(tell(p.look(), "linus").text, /both have T1[\s\S]*Do this: delegator_withdraw\(\{ sender: "linus", agent: "…", taskId: "T1"[^\n]*withdraw <name> --from=linus --task=T1/, "the delegator gets the way to do it with it");
+});
+
+test("a task is taken back by whoever gave it, the delegator or you, and its IDE is told while it works", (t) => {
+  const p = team(t);
+  NAMES.forEach((n) => p.here(n));
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T1", content: "Build the login page" });
+  const mine = () => stepsFor(p.look(), "ada").map((x) => x.taskId);
+  assert.deepEqual(mine(), ["T1"]);
+  assert.throws(() => withdraw(p.now(), { by: "grace", agent: "ada", taskId: "T1" }), /Only the user or Linus can do that/);
+  assert.throws(() => withdraw(p.now(), { by: "ada", agent: "ada", taskId: "T1" }), /Only the user or Linus can do that/);
+  assert.throws(() => withdraw(p.now(), { by: "linus", agent: "ada", taskId: "T2" }), /Ada has no open task T2/);
+
+  withdraw(p.now(), { by: "linus", agent: "Ada", taskId: "t1", text: "Grace does it now." });
+  assert.deepEqual(mine(), [], "nothing waits for it any more");
+  assert.match(tell(p.look(), "ada", { which: "urgent" }).text, /Linus wrote to you about T1:\nGrace does it now\./);
+  assert.equal(tell(p.look(), "ada", { which: "awaited" }).text, null, "but it isn't worth a new turn");
+  assignTask({ ...p.now(), sender: "linus", receiver: "grace", taskId: "T1", content: "Build the login page" });
+  p.run();
+  assert.equal(p.said("warning").length, 0, "one owner: nothing to warn about");
+
+  // What is delivered is reviewed, not taken back.
+  deliverAssignment({ ...p.now(), agent: "grace", taskId: "T1", sha: "abcdef1" });
+  assert.throws(() => withdraw(p.now(), { by: "human", agent: "grace", taskId: "T1" }), /Grace has no open task T1/);
+});
+
+test("a blocked IDE asks once, whoever can help owes the answer, and then it goes on", (t) => {
+  const p = team(t);
+  NAMES.forEach((n) => p.here(n));
+  assignTask({ ...p.now(), sender: "human", receiver: "ada", taskId: "T1", content: "Fix the total" });
+  const report = (state, note) => reportTask({ ...p.now(), agent: "ada", taskId: "T1", state, note, key: `${state}:${note}` });
+  const task = () => taskState(p.look(), p.look().work.find((a) => a.taskId === "T1"));
+  report("started");
+  p.clock.minutes(1);
+  const { help } = report("blocked", "The sandbox doesn't let me commit.");
+  assert.equal(help, "Linus got this as a question, so don't ask again. The answer comes with delegator_next.");
+  assert.equal(report("blocked", "The sandbox doesn't let me commit.").help, undefined, "said twice, asked once");
+
+  // Your delegator has it in front of it, with what it can do about it.
+  const asked = p.messages().filter((m) => m.type === "question");
+  assert.deepEqual(asked.map((m) => [m.sender, m.metadata.to, m.content]), [["ada", ["linus"], "T1 is blocked. The sandbox doesn't let me commit."]]);
+  const [step] = stepsFor(p.look(), "linus");
+  assert.match(stepText(p.look(), step), /^Ada waits for your answer: “T1 is blocked\. [^\n]*”\nIt can't go on without you\.[^\n]*delegator_watch[^\n]*delegator_allow[^\n]*delegator_withdraw[^\n]*\nDo this: delegator_reply/);
+  assert.deepEqual([task().state, task().text, task().detail], ["waiting", "Blocked, waits for Linus", "The sandbox doesn't let me commit."]);
+  assert.deepEqual(stepsFor(p.look(), "ada"), [], "nothing is late while it waits for help");
+
+  // The answer is its next step, and it says when it goes on.
+  p.clock.minutes(1);
+  p.say("linus", "The user commits it for you. Deliver that commit.", { replyTo: asked[0].id });
+  const [next, ...more] = stepsFor(p.look(), "ada");
+  assert.equal(more.length, 0);
+  assert.match(stepText(p.look(), next), /^Linus answered about T1: “The user commits it for you\. Deliver that commit\.” Go on with it/);
+  assert.equal(tell(p.look(), "ada").text.match(/The user commits it/g).length, 1, "the answer isn't news as well");
+  assert.deepEqual([task().state, task().text], ["waiting", "Has an answer, not started again yet"]);
+  report("started", "again");
+  assert.deepEqual(stepsFor(p.look(), "ada").map((x) => x.kind), ["work"]);
+  assert.equal(task().state, "working");
+});
+
+test("what blocks an IDE comes to you without a delegator, and is settled when it goes on or loses the task", (t) => {
+  const p = team(t, { lead: "" });
+  NAMES.forEach((n) => p.here(n));
+  assignTask({ ...p.now(), sender: "human", receiver: "ada", taskId: "T1", content: "Fix the total" });
+  const report = (state, note) => reportTask({ ...p.now(), agent: "ada", taskId: "T1", state, note, key: `${state}:${note}` });
+  const yours = () => p.look().duties.filter((d) => d.who === "human").map((d) => d.taskId);
+  const task = () => taskState(p.look(), p.look().work.find((a) => a.taskId === "T1"));
+  assert.match(report("blocked", "Which price is right?").help, /^The user got this as a question/);
+  assert.deepEqual(yours(), ["T1"]);
+  assert.deepEqual([task().state, task().text], ["needs-you", "Blocked, needs you"]);
+  // It found the answer itself.
+  p.clock.minutes(1);
+  report("started", "found it");
+  assert.deepEqual(yours(), []);
+  const asked = () => p.look().requests.findLast((r) => r.msg.metadata.blocked);
+  assert.deepEqual(requestStates(p.look(), asked()).map((r) => r.text), ["Settled"]);
+
+  // Blocked again, and asked with a question of its own before that.
+  p.clock.minutes(1);
+  p.say("ada", "@grace may I change the price list?", { taskId: "T1" });
+  assert.match(report("blocked", "The price list isn't mine.").help, /^Grace got this/, "it has asked already");
+  assert.deepEqual([task().state, task().text], ["waiting", "Blocked, waits for Grace"]);
+  p.clock.minutes(1);
+  p.say("grace", "Yes.", { replyTo: p.messages().at(-1).id });
+  p.clock.minutes(1);
+  assert.match(report("blocked", "The price list is locked.").help, /^The user got this/, "that answer didn't help: a new question");
+  assert.deepEqual(yours(), ["T1"]);
+  withdraw(p.now(), { by: "human", agent: "ada", taskId: "T1" });
+  assert.deepEqual(yours(), [], "without the task there is nothing to help with");
+});
+
+test("work of an IDE that left the team isn't forgotten, and ends when somebody else has it", (t) => {
+  const p = team(t);
+  NAMES.forEach((n) => p.here(n));
+  for (const taskId of ["T1", "T2"]) assignTask({ ...p.now(), sender: "linus", receiver: "grace", taskId, content: "Build the menu" });
+  changeTeam({ ...p.ctx, change: { members: { grace: { remove: true } } } });
+  p.run();
+  p.run();
+  assert.deepEqual(p.said("warning").map((m) => m.content).sort(), ["T1", "T2"].map((id) => `Grace left the team before it finished ${id}: “Build the menu”. Give it to somebody else.`));
+  assert.match(tell(p.look(), "linus").text, /Do this: delegator_assign\(\{ sender: "linus", receiver: "…", taskId: "T[12]"/);
+  const open = () => p.look().work.filter((a) => a.agent === "grace" && !a.superseded && a.state !== "cancelled").map((a) => [a.taskId, taskState(p.look(), a).text]);
+  assert.deepEqual(open(), [["T2", "Nobody has it now"], ["T1", "Nobody has it now"]]);
+
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T1", content: "Build the menu" });
+  p.run();
+  assert.equal(p.said("warning").length, 2, "Ada has it, and Grace is gone: that isn't two");
+  assert.throws(() => withdraw(p.now(), { by: "human", agent: "grace", taskId: "T1" }), /Grace has no open task T1/, "it was somebody here once");
+  assert.throws(() => withdraw(p.now(), { by: "human", agent: "gracie", taskId: "T1" }), /Nobody here is called "gracie"/);
+  withdraw(p.now(), { by: "human", agent: "grace", taskId: "T2" });
+  assert.deepEqual(open(), []);
 });
 
 test("another model than you asked for keeps its files but doesn't lead, and you are told", (t) => {

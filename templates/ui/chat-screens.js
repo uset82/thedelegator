@@ -133,9 +133,13 @@ function checked(ui, item) {
   ];
 }
 
-/** What can be done about a request that waits: wake Codex, or let a stopped IDE go on. */
-function stateActs(v, st) {
+/** What can be done about a request that waits: wake Codex, let a stopped IDE go on, or take its task back. */
+function stateActs(ui, v, st) {
   const member = v.team.members.find((m) => m.name === st.who);
+  return [stateAct(v, st, member), st.open && ui.task === st.taskId && quiet("withdraw", "Take it back", { task: st.taskId, agent: st.who })];
+}
+
+function stateAct(v, st, member) {
   if (st.state === "stopped" && member?.held) return quiet("go-on", "Let it go on", { agent: st.who });
   if (st.state === "waiting" && member?.wake && ["idle", "closed", "unknown"].includes(member.state)) return quiet("wake", "Wake it", { agent: st.who });
   return null;
@@ -151,7 +155,7 @@ function statesCard(ui, v, item) {
         { key: st.who },
         face(v.people[st.who], "small"),
         h("b", null, st.show),
-        h("div", { class: "state" }, state(st.state), h("span", { class: `is-${st.state}` }, st.text), (st.detail || st.taskId) && h("small", null, st.detail, st.detail && st.taskId && ui.task !== st.taskId && ". ", st.taskId && ui.task !== st.taskId && h("a", { href: `#tasks/${st.taskId}` }, `Open ${st.taskId}`)), stateActs(v, st)),
+        h("div", { class: "state" }, state(st.state), h("span", { class: `is-${st.state}` }, st.text), (st.detail || st.taskId) && h("small", null, st.detail, st.detail && st.taskId && ui.task !== st.taskId && ". ", st.taskId && ui.task !== st.taskId && h("a", { href: `#tasks/${st.taskId}` }, `Open ${st.taskId}`)), stateActs(ui, v, st)),
       ),
     ),
   );
@@ -160,9 +164,7 @@ function statesCard(ui, v, item) {
 function stateLine(ui, v, item) {
   const [st] = item.states;
   const waits = item.kind === "you" && ["waiting", "working"].includes(st.state) && !st.taskId;
-  // Why nothing happens yet, and what makes it go on.
-  const why = st.state === "waiting" || st.state === "stopped" ? st.detail : "";
-  return h("div", { class: "under" }, state(st.state), h("span", { title: st.detail || null }, st.say), st.taskId && ui.task !== st.taskId && h("a", { href: `#tasks/${st.taskId}` }, `Open ${st.taskId}`), stateActs(v, st), waits && quiet("cancel", "No longer needed", { id: item.id }), why && h("small", { class: "why" }, `${why}.`));
+  return h("div", { class: "under" }, state(st.state), h("span", { title: st.detail || null }, st.say), st.taskId && ui.task !== st.taskId && h("a", { href: `#tasks/${st.taskId}` }, `Open ${st.taskId}`), stateActs(ui, v, st), waits && quiet("cancel", "No longer needed", { id: item.id }), st.why && h("small", { class: "why" }, /[.!?…]$/.test(st.why) ? st.why : `${st.why}.`));
 }
 
 const states = (ui, v, item) => (!item.states.length ? null : item.states.length > 1 ? statesCard(ui, v, item) : stateLine(ui, v, item));

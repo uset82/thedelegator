@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { acknowledgeAssignment, assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { chatView, findMessages, forYou } from "../lib/chat-view.mjs";
 import { cancelRequest, markChatRead, postMessage } from "../lib/chat.mjs";
+import { reportTask } from "../lib/guidance.mjs";
 import { ANSWERS, openPermission } from "../lib/permissions.mjs";
 import { markSeen } from "../lib/presence.mjs";
 import { TEAM, fakeClock, makeProject } from "./team-helpers.mjs";
@@ -94,6 +95,25 @@ test("a long question stays in the conversation, and only what it asks waits abo
   assert.equal(asks[0].long, true);
   assert.equal(asks[0].text, "May I take the fonts out?");
   assert.match(items.find((i) => i.id === asked.id).text, /loads three fonts/);
+});
+
+test("a blocked task says why, and what an IDE needs from you waits above the box", (t) => {
+  const { clock, now, give, view } = start(t);
+  const task = give("ada", "T1", "Fix the total", "human");
+  const block = (agent, taskId, note) => (clock.minutes(1), reportTask({ ...now(), agent, taskId, state: "blocked", note }));
+  const line = () => item(view(), task.assignmentId).states[0];
+  block("ada", "T1", "The sandbox doesn't let me commit.");
+  assert.deepEqual(view().asks, [], "the delegator helps first");
+  assert.deepEqual([line().state, line().say, line().why], ["waiting", "Ada is blocked and waits for Linus", "The sandbox doesn't let me commit."]);
+
+  // The delegator itself can only ask you.
+  const own = give("linus", "T2", "Choose the colours", "human");
+  block("linus", "T2", "Blue or green?");
+  const [ask] = view().asks;
+  assert.deepEqual([ask.title, ask.text, ask.show, ask.kind], ["Linus is blocked in T2", "Blue or green?", "Linus", "question"]);
+  const st = item(view(), own.assignmentId).states[0];
+  assert.deepEqual([st.state, st.say, st.why], ["needs-you", "Linus is blocked and needs you", "Blue or green?"]);
+  assert.equal(view().tasks.find((x) => x.id === "T2").group, "you");
 });
 
 test("a permission card says what the tool does, and what you type instead is a no", (t) => {

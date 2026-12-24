@@ -231,6 +231,7 @@ test("two members in one IDE: the model or the folder tells which", async (t) =>
   manifest.agents.ada.worktree = "ada's folder";
   p.write("agents.manifest.json", JSON.stringify(manifest));
   assert.equal(await who({ cwd: join(p.root, "ada's folder", "src") }, "d"), "ada");
+  assert.equal(await who({}, "e"), "linus", "and the main folder is of the one without a folder");
 });
 
 test("a change of the team counts at the next step, and strangers are left alone", async (t) => {
