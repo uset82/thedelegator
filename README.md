@@ -59,7 +59,7 @@ Lanes must be **disjoint** — two agents may never own the same path. `doctor` 
 
 ### Prefer a native install
 
-Installs to `~/.thedelegator`, links the CLI globally, and registers the MCP server in `~/.cursor/mcp.json` and `~/.claude/mcp.json`.
+Installs to `~/.thedelegator`, links the CLI globally, and registers the MCP server for Cursor (`~/.cursor/mcp.json`) and Claude Code (`claude mcp add`).
 
 **Windows (PowerShell)**
 

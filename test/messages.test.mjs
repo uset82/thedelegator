@@ -1,0 +1,396 @@
+/**
+ * One path for every message: it reaches the right one, once, and what comes
+ * back answers exactly what was asked. Each test here failed before the fix.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { assignTask, buildAttention, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
+import { deriveAgentLifecycle, extractTaskId } from "../lib/board.mjs";
+import { cancelRequest, postMessage, routeMessage } from "../lib/chat.mjs";
+import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
+import { extractTaskIdFromMessage, loadPersistedTasks, upsertTask } from "../lib/tasks.mjs";
+import { requestsIn } from "../lib/threads.mjs";
+import { verifyAgentWork } from "../lib/verifier.mjs";
+import { childEnv } from "./helpers.mjs";
+import { CLI, TEAM, atEnd, cli, git, makeProject, removeDir, startHub, stop } from "./team-helpers.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const led = (extra = {}) => ({ ...structuredClone(TEAM), shared: { owner: "linus", paths: ["package.json"] }, ...extra });
+const tools = (project) => createMcpStdioHandler({ repoRoot: project.root, manifest: project.manifest(), storageDir: project.storageDir });
+
+test("two IDEs in separate git folders share one mailbox", (t) => {
+  const project = makeProject(t, { manifest: led(), repo: true });
+  const folder = `${project.root}-wt`;
+  git(project.root, "worktree", "add", "-q", "-b", "feat/ada", folder);
+  atEnd(t, () => removeDir(folder));
+
+  // The folder has its own copy of the team file: that copy used to win.
+  assert.ok(existsSync(join(folder, "agents.manifest.json")));
+  const said = cli(folder, ["say", "--from=ada", "--to=linus", "--text=the login page is ready"]);
+  assert.equal(said.code, 0, said.err);
+  const read = cli(project.root, ["inbox", "--for=linus"]);
+  assert.match(read.out, /the login page is ready/);
+  assert.equal(existsSync(join(folder, ".delegator")), false, "no private mailbox appeared");
+});
+
+test("a program outside any project refuses instead of opening a mailbox of its own", (t) => {
+  const nowhere = mkdtempSync(join(tmpdir(), "delegator-nowhere-"));
+  atEnd(t, () => removeDir(nowhere));
+  const said = cli(nowhere, ["say", "--from=ada", "--text=hello?"]);
+  assert.notEqual(said.code, 0);
+  assert.match(said.err, /--root=/);
+  assert.equal(existsSync(join(nowhere, ".delegator")), false);
+
+  const project = makeProject(t, { manifest: led() });
+  const there = cli(nowhere, ["say", "--from=ada", "--to=linus", "--text=hello", `--root=${project.root}`]);
+  assert.equal(there.code, 0, there.err);
+  const claude = cli(nowhere, ["inbox", "--for=linus"], { env: { CLAUDE_PROJECT_DIR: project.root } });
+  assert.match(claude.out, /hello/);
+});
+
+test("the installers register Claude Code where it reads, and prompts start with the messages", (t) => {
+  for (const file of ["install.ps1", "install.sh"]) {
+    const text = readFileSync(join(HERE, "..", file), "utf8");
+    assert.doesNotMatch(text, /\.claude[\\/]mcp\.json/, `${file} writes a file Claude Code never reads`);
+    assert.match(text, /claude mcp add/, file);
+  }
+  const project = makeProject(t, { manifest: led() });
+  const { out } = cli(project.root, ["prompts", "ada"]);
+  const body = out.split("\n").filter((l) => l.trim() && !/^[═A-Z]+$/.test(l));
+  assert.match(body[0], /read and answer your messages first/i);
+  assert.match(out, /next --agent=ada/);
+});
+
+test("a delivery is reviewed by somebody else than its author", (t) => {
+  const project = makeProject(t, { manifest: led({ leadership: { lead: "linus", backup: "grace" } }) });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const deliver = (sender, receiver, taskId, extra = {}) => {
+    assignTask({ ...ctx, sender, receiver, taskId, content: "work", ...extra });
+    return deliverAssignment({ ...ctx, agent: receiver, taskId, sha: "abcdef1", tests: { command: "npm test", result: "passed" } }).receiver;
+  };
+  assert.equal(deliver("linus", "linus", "T1"), "grace", "the delegator's own work goes to the backup");
+  assert.equal(deliver("human", "ada", "T2"), "linus", "a task you gave is reviewed by your delegator");
+  assert.equal(deliver("grace", "ada", "T3"), "grace", "whoever gave the task reviews it");
+  assert.equal(deliver("ada", "ada", "T4"), "linus");
+  assert.equal(deliver("linus", "ada", "T5", { reviewer: "grace" }), "grace", "the reviewer named in the task");
+
+  const chosen = { ...ctx, manifest: led({ leadership: { lead: "linus", reviewer: "grace" } }) };
+  assignTask({ ...chosen, sender: "linus", receiver: "ada", taskId: "T6", content: "work" });
+  assert.equal(deliverAssignment({ ...chosen, agent: "ada", taskId: "T6", sha: "abcdef1" }).receiver, "grace", "the reviewer you chose");
+
+  const alone = { ...ctx, manifest: led({ leadership: { lead: "linus" } }) };
+  assignTask({ ...alone, sender: "linus", receiver: "linus", taskId: "T7", content: "work" });
+  assert.equal(deliverAssignment({ ...alone, agent: "linus", taskId: "T7", sha: "abcdef1" }).receiver, "human", "with nobody else, you");
+});
+
+const life = (messages) => deriveAgentLifecycle({ messages, agentNames: ["ada", "linus", "grace"], architectName: "linus" });
+let clock = Date.parse("2026-01-01T10:00:00Z");
+const msg = (sender, receiver, type, content, metadata = {}, id = `msg_${(clock += 1000)}`) => ({
+  id,
+  timestamp: new Date((clock += 1000)).toISOString(),
+  sender,
+  receiver,
+  role: "builder",
+  type,
+  content,
+  metadata,
+});
+
+test("one decision closes one review", () => {
+  const first = msg("ada", "linus", "review_request", "P1 ready", { taskId: "P1", commit: "aaaaaaa" });
+  const second = msg("ada", "linus", "review_request", "P2 ready", { taskId: "P2", commit: "bbbbbbb" });
+  const open = (...rest) => life([first, second, ...rest]).pendingReviews.map((r) => r.taskId);
+  assert.deepEqual(open(msg("linus", "ada", "review_decision", "P1 accepted", { taskId: "P1", verdict: "accepted" })), ["P2"]);
+  assert.deepEqual(open(msg("linus", "ada", "review_decision", "good", { deliveryId: second.id, verdict: "accepted" })), ["P1"]);
+  assert.deepEqual(open(msg("linus", "ada", "review_decision", "aaaaaaa is good", { verdict: "accepted" })), ["P2"]);
+  assert.deepEqual(open(msg("linus", "ada", "review_decision", "looks good to me", { verdict: "accepted" })), ["P1", "P2"], "it says neither, so it closes neither");
+  // With a single open review there is nothing to confuse.
+  assert.deepEqual(life([first, msg("linus", "ada", "review_decision", "looks good to me", { verdict: "accepted" })]).pendingReviews, []);
+  // A verdict on a commit that was replaced doesn't close the newer one.
+  const again = msg("ada", "linus", "review_request", "P1 again", { taskId: "P1", commit: "ccccccc" });
+  assert.deepEqual(life([again, msg("linus", "ada", "review_decision", "P1 accepted", { taskId: "P1", sha: "aaaaaaa", verdict: "accepted" })]).pendingReviews.length, 1);
+});
+
+test("only the one who was asked answers a question", () => {
+  const q = msg("ada", "linus", "question", "Which login do we keep?");
+  const open = (...rest) => life([q, ...rest]).openQuestions.length;
+  assert.equal(open(msg("grace", "all", "progress_report", "docs are done")), 1, "news for everybody isn't an answer");
+  assert.equal(open(msg("grace", "ada", "progress_report", "no idea")), 1);
+  assert.equal(open(msg("linus", "ada", "progress_report", "the new one")), 0);
+  const asked = msg("ada", "linus", "question", "And the old page?", { chat: "everyone", to: ["linus"] });
+  const other = msg("linus", "ada", "progress_report", "about something else", { chat: "everyone", replyTo: q.id });
+  assert.deepEqual(life([q, asked, other]).openQuestions.map((x) => x.id), [asked.id], "a reply closes the message it replies to");
+});
+
+test("approving and assigning from the page is tracked, and signed by you", async (t) => {
+  const project = makeProject(t, { manifest: led() });
+  const hub = await startHub(t, project);
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const page = (body) => hub.call("POST", "/api/message", body, { as: "page" });
+
+  const given = await page({ sender: "linus", receiver: "ada", type: "task_assign", taskId: "P7", content: "Build the page" });
+  assert.equal(given.status, 200, given.text);
+  assert.equal(given.json.message.sender, "human", "the page can't sign as somebody else");
+  const mine = () => buildAttention(ctx).assignments.find((a) => a.taskId === "P7");
+  assert.equal(mine()?.agent, "ada");
+  deliverAssignment({ ...ctx, agent: "ada", taskId: "P7", sha: "abcdef1", tests: { command: "npm test", result: "passed" } });
+  hub.bus.syncFromDisk?.();
+
+  const said = await page({ sender: "linus", receiver: "ada", type: "review_decision", taskId: "P7", verdict: "accepted", content: "Good" });
+  assert.equal(said.status, 200, said.text);
+  assert.equal(said.json.message.sender, "human");
+  assert.equal(mine().checks.review, "accepted");
+});
+
+test("a rework verdict is filed as rework, and no verdict is a comment", async (t) => {
+  const project = makeProject(t, { manifest: led() });
+  const { callTool } = tools(project);
+  const status = () => loadPersistedTasks({ repoRoot: project.root, storageDir: project.storageDir }).P1?.status;
+  const say = (args) => callTool("delegator_send", args);
+  await say({ sender: "linus", receiver: "ada", type: "task_assign", taskId: "P1", content: "Build it" });
+  await say({ sender: "ada", receiver: "linus", type: "review_request", taskId: "P1", content: "Ready", commit: "abcdef1" });
+  assert.equal(status(), "needs_review");
+  await say({ sender: "linus", receiver: "ada", type: "review_decision", taskId: "P1", content: "Reading it now" });
+  assert.equal(status(), "needs_review", "no verdict changes nothing");
+  await say({ sender: "linus", receiver: "ada", type: "review_decision", taskId: "P1", verdict: "rework", content: "The button is missing" });
+  assert.equal(status(), "rework");
+});
+
+test("you mark your own messages as read, never your delegator's", async (t) => {
+  const project = makeProject(t, { manifest: led() });
+  const hub = await startHub(t, project);
+  project.bus().publish({ sender: "ada", receiver: "linus", content: "please review" });
+  const unread = async () => (await tools(project).callTool("delegator_inbox", { agent: "linus", peek: true })).count;
+  assert.equal(await unread(), 1);
+  assert.equal((await hub.call("POST", "/api/cursors/read", {}, { as: "page" })).json.agent, "human");
+  await hub.call("POST", "/api/cursors/read", { agent: "linus" }, { as: "page" });
+  assert.equal(await unread(), 1, "the delegator still has it unread");
+  const inbox = cli(project.root, ["inbox"]);
+  assert.match(inbox.out, /no unread messages for you/, "`delegator inbox` without a name is yours, not the delegator's");
+  assert.equal(await unread(), 1);
+  const agent = cli(project.root, ["inbox"], { env: { CLAUDECODE: "1" } });
+  assert.equal(agent.code, 2);
+  assert.match(agent.err, /--for=<name>/, "an agent has to say whose");
+});
+
+test("a typo in a name is refused, never sent as you or to nobody", async (t) => {
+  const project = makeProject(t, { manifest: led() });
+  const hub = await startHub(t, project);
+  const { callTool } = tools(project);
+  const typo = await hub.call("POST", "/api/message", { sender: "adda", content: "done" });
+  assert.equal(typo.status, 400);
+  assert.match(typo.json.error, /adda.*ada, linus, grace/);
+  const lost = await hub.call("POST", "/api/message", { sender: "ada", receiver: "linux", content: "done" });
+  assert.equal(lost.status, 400);
+  await assert.rejects(callTool("delegator_send", { sender: "adda", content: "done" }), /adda.*ada, linus, grace/);
+  await assert.rejects(callTool("delegator_send", { sender: "ada", receiver: "linux", content: "done" }), /linux.*ada, linus, grace/);
+  assert.throws(() => hub.orchestrator.injectAgentMessage("adda", "done"), /adda/);
+  assert.deepEqual(project.messages(), [], "nothing was recorded");
+});
+
+test("task ids with a dash are recognised, and ordinary words are not", () => {
+  const both = (content, metadata = {}) => {
+    const a = extractTaskIdFromMessage({ content, metadata });
+    assert.equal(extractTaskId(content, metadata), a, content);
+    return a;
+  };
+  assert.equal(both("PLAN-08 — write the plan"), "PLAN-08");
+  assert.equal(both("Working on AUTH-12 now"), "AUTH-12");
+  assert.equal(both("G1: verify"), "G1");
+  assert.equal(both("whatever", { taskId: "plan-08" }), "PLAN-08");
+  for (const text of ["Saved as UTF-8 with SHA-256", "GPT-5 said so", "the page is HTTP-404", "all good"]) assert.equal(both(text), null, text);
+});
+
+test("the lane check reads file names whole and sees every new file", (t) => {
+  const project = makeProject(t, { manifest: led(), repo: true, files: { "README.md": "hi\n", "docs/a.md": "a\n", "pages/x.txt": "x\n" } });
+  project.write("README.md", "changed\n");
+  project.write("engine/new folder/ñandú.txt", "new\n");
+  project.write("engine/new folder/second.txt", "new\n");
+  git(project.root, "mv", "pages/x.txt", "pages/y.txt");
+  const res = verifyAgentWork({ agentName: "ada", manifest: project.manifest(), cwd: project.root, base: "main" });
+  assert.deepEqual([...res.changedFiles].sort(), ["README.md", "engine/new folder/second.txt", "engine/new folder/ñandú.txt", "pages/x.txt", "pages/y.txt"]);
+  assert.deepEqual(res.violations.map((v) => v.path).sort(), ["engine/new folder/second.txt", "engine/new folder/ñandú.txt"]);
+});
+
+test("updating a task without a status keeps the one it has", (t) => {
+  const project = makeProject(t);
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  assert.equal(upsertTask({ ...ctx, patch: { id: "P1", title: "new" } }).status, "assigned");
+  upsertTask({ ...ctx, patch: { id: "P1", status: "needs_review" } });
+  const saved = upsertTask({ ...ctx, patch: { id: "P1", notes: "checkpoint" } });
+  assert.equal(saved.status, "needs_review");
+  assert.equal(saved.reviewRounds, 1);
+});
+
+// ── who it is for, and who has to answer ─────────────────────────────────────
+
+const door = (project, manifest = project.manifest()) => {
+  const bus = project.bus();
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest, bus };
+  return { ctx, bus, post: (input) => postMessage(ctx, input), route: (body, by) => routeMessage(ctx, body, { by }) };
+};
+const LED = { leadership: { lead: "linus" } };
+
+test("naming an IDE with @ asks that one; without a name your delegator answers", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  project.manifest().agents.ada.label = "Ada Page";
+  const { post } = door(project, { ...led(LED), agents: { ...led().agents, "ada-fast": { role: "builder", branch: "b", owns: ["fast/**"], label: "Ada Fast" } } });
+  const to = (text, extra = {}) => post({ from: "human", text, ...extra }).metadata.to;
+  assert.deepEqual(to("Can you look at the login page?"), ["linus"]);
+  assert.deepEqual(to("@Ada, and @grace's docs too"), ["ada", "grace"]);
+  assert.deepEqual(to("@Ada Fast please"), ["ada-fast"], "the longest name wins");
+  assert.deepEqual(to("@all what are you doing?"), ["ada", "linus", "grace", "ada-fast"]);
+  assert.deepEqual(to("mail ada@example.test, install @types/node, run `@grace`"), ["linus"], "those are not names");
+  const typo = post({ from: "human", text: "@adda look" });
+  assert.deepEqual(typo.metadata.unknown, ["adda"], "the page can say that nobody has that name");
+
+  const nobody = door(project, led({ shared: { owner: "", paths: [] } }));
+  assert.deepEqual(nobody.post({ from: "human", text: "hello" }).metadata.to, ["ada", "linus", "grace"], "nobody leads: everybody hears it");
+  assert.deepEqual(nobody.post({ from: "ada", text: "Which one?", type: "question" }).metadata.to, ["human"]);
+});
+
+test("a question for the delegator follows whoever leads", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { post, bus } = door(project);
+  const q = post({ from: "ada", text: "Which login do we keep?", type: "question" });
+  assert.deepEqual([q.receiver, q.metadata.to, q.metadata.toLead], ["linus", ["linus"], true]);
+  const owes = (lead) => requestsIn(bus.messages, { lead, members: ["ada", "linus", "grace"] }).map((r) => r.waiting);
+  assert.deepEqual(owes("linus"), [["linus"]]);
+  assert.deepEqual(owes("grace"), [["grace"]]);
+  assert.deepEqual(owes(null), [["human"]]);
+  post({ from: "grace", text: "The new one", replyTo: q.id });
+  assert.deepEqual(owes("grace"), [[]]);
+  assert.deepEqual(owes("linus"), [[]], "answered is answered, whoever leads later");
+});
+
+test("everybody asked answers for itself, and your word counts for all", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { ctx, post, route, bus } = door(project);
+  const waiting = (id) => requestsIn(bus.messages, { lead: "linus", members: ["ada", "linus", "grace"] }).find((r) => r.msg.id === id).waiting;
+  const all = post({ from: "human", text: "@all one line each, please" });
+  const back = post({ from: "ada", text: "Building the page", replyTo: all.id });
+  assert.deepEqual([back.receiver, back.metadata.to], ["human", []], "a reply goes back, and asks nothing");
+  assert.deepEqual(waiting(all.id), ["linus", "grace"]);
+
+  // The old tool, straight to the one who asked: there is only one thing it can answer.
+  const old = route({ sender: "grace", receiver: "human", content: "Writing the docs", type: "progress_report" });
+  assert.equal(old.message.metadata.replyTo, all.id);
+  assert.deepEqual(waiting(all.id), ["linus"]);
+  // To everybody it may be anything, so it answers nothing and says how to.
+  const news = route({ sender: "linus", receiver: "all", content: "Engine is done", type: "progress_report" });
+  assert.equal(news.message.metadata.replyTo, undefined);
+  assert.match(news.note, new RegExp(`You \\(${all.id}\\).*delegator_reply`));
+
+  const q = post({ from: "ada", text: "@grace is the guide ready?" });
+  assert.deepEqual([q.type, q.metadata.to], ["question", ["grace"]]);
+  post({ from: "human", text: "It is, I read it", replyTo: q.id });
+  assert.deepEqual(waiting(q.id), [], "you answered it, so nobody else has to");
+  const late = post({ from: "ada", text: "And the menu?", type: "question" });
+  cancelRequest(ctx, { by: "ada", id: late.id });
+  assert.deepEqual(waiting(late.id), []);
+  assert.throws(() => cancelRequest(ctx, { by: "grace", id: all.id }), /Only the user/);
+});
+
+test("only you and your delegator can ask everybody at once", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { post, route } = door(project);
+  assert.deepEqual(post({ from: "ada", text: "@all the page is done" }).metadata.to, []);
+  assert.deepEqual(route({ sender: "ada", receiver: "all", type: "question", content: "Which colour?" }).message.metadata.to, ["linus"]);
+  assert.deepEqual(post({ from: "linus", text: "@all send me your status" }).metadata.to, ["ada", "grace"]);
+  assert.deepEqual(route({ sender: "linus", receiver: "all", content: "Release is tomorrow" }).message.metadata.to, [], "news asks nothing");
+});
+
+test("a private chat is between you and one IDE", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { post } = door(project);
+  const mine = post({ from: "human", chat: "ada", text: "Between us: is it hard?" });
+  assert.deepEqual([mine.receiver, mine.metadata.chat, mine.metadata.to], ["ada", "ada", ["ada"]]);
+  const reply = post({ from: "ada", replyTo: mine.id, text: "Not at all" });
+  assert.deepEqual([reply.receiver, reply.metadata.chat, reply.metadata.to], ["human", "ada", []]);
+  assert.equal(post({ from: "grace", chat: "ada", text: "Me too" }).metadata.chat, "everyone", "nobody else gets in");
+  assert.throws(() => post({ from: "human", chat: "adda", text: "?" }), /no chat with "adda"/);
+});
+
+test("nobody signs as you, and what a sender adds to a message can't change what it means", async (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { route, bus } = door(project);
+  assert.throws(() => route({ sender: "human", content: "ship it" }), /Only the user writes as the user/);
+  assert.throws(() => route({ content: "ship it" }), /Valid names: ada, linus, grace/);
+  assert.throws(() => route({ sender: "delegator", content: "ship it" }), /program's own name/);
+  assert.equal(route({ content: "ship it" }, "terminal").message.sender, "human");
+  const sent = route({ sender: "ada", receiver: "grace", content: "hi", metadata: { decidedAs: "user", to: ["linus"], chat: "grace", receipts: true, commit: "abcdef1" } }).message;
+  assert.deepEqual(sent.metadata, { commit: "abcdef1", chat: "everyone", to: [], requiresHuman: false });
+  assert.throws(() => route({ sender: "ada", content: "key sk-abcdefghijklmnopqrstuvwxyz123456" }), /secret/);
+  const { callTool } = tools(project);
+  await assert.rejects(callTool("delegator_decide", { sender: "human", taskId: "P1", agent: "ada", verdict: "accepted" }), /Only the user/);
+  await assert.rejects(callTool("delegator_assign", { sender: "human", receiver: "ada", taskId: "P1", content: "x" }), /Only the user/);
+  assert.equal(bus.messages.filter((m) => m.sender === "human").length, 1);
+
+  // The same in a shell an agent runs, where no name used to mean you.
+  const agent = { env: { CODEX_THREAD_ID: "x" } };
+  for (const args of [["say", "--text=ship it"], ["assign", "--to=ada", "--task=P1", "--text=x"], ["decide", "--task=P1", "--agent=ada", "--verdict=accepted"]]) {
+    const run = cli(project.root, args, agent);
+    assert.equal(run.code, 2, args[0]);
+    assert.match(run.err, /--from=/, args[0]);
+  }
+  assert.match(cli(project.root, ["consent", "grant", "ada", "--thread=t1"], agent).err, /Only the user can/);
+  assert.equal(project.messages().filter((m) => m.sender === "human").length, 1);
+});
+
+test("a decision stays valid when you change the team", (t) => {
+  const project = makeProject(t, { manifest: led({ leadership: { lead: "linus", backup: "grace" } }) });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  const team = project.manifest();
+  assignTask({ ...ctx, manifest: team, sender: "human", receiver: "ada", taskId: "T1", content: "work" });
+  deliverAssignment({ ...ctx, manifest: team, agent: "ada", taskId: "T1", sha: "abcdef1" });
+  assert.throws(() => decideDelivery({ ...ctx, manifest: team, sender: "grace", taskId: "T1", agent: "ada", verdict: "accepted" }), /Only the lead/, "the backup waits its turn");
+  decideDelivery({ ...ctx, manifest: team, sender: "linus", taskId: "T1", agent: "ada", verdict: "accepted" });
+  const later = led({ leadership: { lead: "grace" } });
+  assert.equal(buildAttention({ ...ctx, manifest: later }).assignments[0].checks.review, "accepted");
+});
+
+test("a call the IDE gives up on leaves its messages unread", async (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const mcp = tools(project);
+  const call = (id, name, args) => mcp.handleJsonRpc({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
+  const waiting = call(7, "delegator_wait", { agent: "ada", timeoutSec: 60 });
+  await mcp.handleJsonRpc({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 7 } });
+  assert.equal((await waiting).result.structuredContent.timedOut, true);
+  project.bus().publish({ sender: "linus", receiver: "ada", content: "still there?" });
+  assert.equal((await mcp.callTool("delegator_inbox", { agent: "ada" })).count, 1);
+});
+
+test("outside a project the tools say what to do, and find the project through the IDE", async (t) => {
+  const nowhere = mkdtempSync(join(tmpdir(), "delegator-nowhere-"));
+  atEnd(t, () => removeDir(nowhere));
+  const project = makeProject(t, { manifest: led(LED) });
+  const child = spawn(process.execPath, [CLI, "mcp"], { cwd: nowhere, env: { ...childEnv(), CLAUDE_PROJECT_DIR: "" }, stdio: ["pipe", "pipe", "ignore"] });
+  atEnd(t, () => stop(child));
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const send = (msg) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n`);
+  const next = async () => JSON.parse((await lines.next()).value);
+  const say = { name: "delegator_send", arguments: { sender: "ada", receiver: "linus", content: "hello" } };
+
+  send({ id: 1, method: "initialize", params: { capabilities: { roots: {} } } });
+  assert.match((await next()).result.instructions, /no team in this folder/);
+  send({ id: 2, method: "tools/call", params: say });
+  const refused = (await next()).result;
+  assert.equal(refused.isError, true);
+  assert.match(refused.structuredContent.error, /--root=/);
+  assert.deepEqual(existsSync(join(nowhere, ".delegator")), false);
+
+  send({ method: "notifications/initialized" });
+  const asked = await next();
+  assert.equal(asked.method, "roots/list");
+  send({ id: asked.id, result: { roots: [{ uri: "file:///nothing/here" }, { uri: pathToFileURL(project.root).href }] } });
+  send({ id: 3, method: "tools/call", params: say });
+  assert.equal((await next()).result.structuredContent.receiver, "linus");
+  assert.equal(project.messages().length, 1);
+});
