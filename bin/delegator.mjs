@@ -30,7 +30,7 @@ import { buildAttention } from "../lib/assignments.mjs";
 import { createContractCommands, renderAttention } from "../lib/contract-cli.mjs";
 import { findProject, noProjectMessage, rootFlag } from "../lib/project-root.mjs";
 import { buildPrompt } from "../lib/prompts.mjs";
-import { HUMAN, applyApproved, displayName, isYourTerminal } from "../lib/team.mjs";
+import { HUMAN, agentShell, applyApproved, displayName, findMember, isYourTerminal, loadTeam, validNames } from "../lib/team.mjs";
 import { askForTeam, createTeamCommands, writeEmptyTeam } from "../lib/team-cli.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -130,6 +130,13 @@ function loadManifest({ create = false } = {}) {
   const m = JSON.parse(readFileSync(manifestPath, "utf8"));
   validate(m, manifestPath);
   return { manifest: applyApproved(m, { repoRoot: root }), manifestPath, root, folder };
+}
+
+/** The same for a server that must not exit: null without a readable team. */
+function findTeam(folder = null) {
+  const { root } = findProject({ root: folder ?? rootFlag(process.argv.slice(2)) });
+  const manifest = root ? loadTeam({ repoRoot: root }) : null;
+  return manifest ? { repoRoot: root, manifest, storageDir: join(root, ".delegator", "messages") } : null;
 }
 
 function validate(m, path) {
@@ -680,16 +687,15 @@ async function cmdJoin(argv) {
 }
 
 async function cmdMcp(argv) {
-  const { manifest: m, root } = loadManifest();
-  const storageDir = join(root, ".delegator", "messages");
-
   // Default to standard MCP JSON-RPC 2.0 over stdio so Cursor, Claude Code, VS Code,
   // Codex, and Antigravity connect natively. Pass --http for the local HTTP bridge.
   if (!argv.includes("--http")) {
-    startMcpStdio({ repoRoot: root, manifest: m, storageDir });
+    startMcpStdio(findTeam() ?? { open: findTeam, advice: () => noProjectMessage(findProject({ root: rootFlag(argv) })) });
     return;
   }
 
+  const { manifest: m, root } = loadManifest();
+  const storageDir = join(root, ".delegator", "messages");
   const portArg = argv.find((a) => a.startsWith("--port="))?.split("=")[1];
   const port = portArg ? parseInt(portArg, 10) : 4142;
   const host = hostFlag(argv);
@@ -713,11 +719,27 @@ function parseKv(argv) {
   );
 }
 
+/**
+ * Whose name a command uses: the one given, or yours. In a shell an agent
+ * runs, it has to give its own: its words were recorded as yours.
+ */
+function whose(given, m, flag) {
+  const shell = agentShell();
+  const wanted = typeof given === "string" ? given.trim().toLowerCase() : "";
+  const found = findMember(wanted, m);
+  if (found) return found;
+  if (!shell && (!wanted || wanted === HUMAN)) return HUMAN;
+  const names = Object.keys(m.agents).join(", ");
+  console.error(C.red(wanted && wanted !== HUMAN ? `Nobody here is called "${given}". Valid names: ${validNames(m)}.` : `An agent runs this shell (${shell}), so say which one: --${flag}=<name>. The names are: ${names}.`));
+  process.exit(2);
+}
+
 async function cmdSay(argv) {
   const { manifest: m, root } = loadManifest();
   const kv = parseKv(argv);
   const storageDir = join(root, ".delegator", "messages");
-  const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
+  const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir, caller: agentShell() ? "agent" : "terminal" });
+  const from = whose(kv.from, m, "from");
 
   let content = typeof kv.text === "string" ? kv.text : kv.file ? readFileSync(kv.file, "utf8") : "";
   if (!content && !process.stdin.isTTY) content = readFileSync(0, "utf8");
@@ -730,10 +752,12 @@ async function cmdSay(argv) {
     console.error(C.red("say: refused — content appears to contain a secret."));
     process.exit(2);
   }
+  const text = (v) => (typeof v === "string" ? v : undefined);
   const res = await handler.callTool("delegator_send", {
-    sender: kv.from || "human",
-    receiver: kv.to || resolveArchitectName(m),
-    type: kv.type || "progress_report",
+    sender: from,
+    receiver: text(kv.to),
+    type: text(kv.type),
+    replyTo: text(kv.reply),
     content,
     taskId: typeof kv.task === "string" ? kv.task : undefined,
     branch: typeof kv.branch === "string" ? kv.branch : undefined,
@@ -741,6 +765,7 @@ async function cmdSay(argv) {
     verdict: typeof kv.verdict === "string" ? kv.verdict : undefined,
   });
   console.log(`sent ${res.id}  ${res.sender} -> ${res.receiver}  (${res.type})`);
+  if (res.note) console.log(C.dim(res.note));
 }
 
 async function cmdInbox(argv) {
@@ -748,10 +773,10 @@ async function cmdInbox(argv) {
   const kv = parseKv(argv);
   const storageDir = join(root, ".delegator", "messages");
   const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
-  const agent = String(kv.for || kv.agent || resolveArchitectName(m)).toLowerCase();
+  const agent = whose(kv.for ?? kv.agent, m, "for");
   const res = await handler.callTool("delegator_inbox", { agent, peek: Boolean(kv.peek), limit: Number(kv.limit) || 25 });
   if (!res.messages.length) {
-    console.log(C.dim(`(no unread messages for ${agent})`));
+    console.log(C.dim(`(no unread messages for ${agent === HUMAN ? "you" : agent})`));
     return;
   }
   for (const msg of res.messages) {
@@ -766,7 +791,7 @@ async function cmdWait(argv) {
   const kv = parseKv(argv);
   const storageDir = join(root, ".delegator", "messages");
   const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
-  const agent = String(kv.for || kv.agent || resolveArchitectName(m)).toLowerCase();
+  const agent = whose(kv.for ?? kv.agent, m, "for");
   const types = typeof kv.types === "string" ? kv.types.split(",").filter(Boolean) : undefined;
   const res = await handler.callTool("delegator_wait", {
     agent,
@@ -779,7 +804,7 @@ async function cmdWait(argv) {
     return;
   }
   if (res.timedOut) {
-    console.log(C.dim(`(timed out waiting for ${agent})`));
+    console.log(C.dim(`(nothing new for ${agent === HUMAN ? "you" : agent})`));
     return;
   }
   for (const msg of res.messages) {

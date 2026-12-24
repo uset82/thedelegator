@@ -62,27 +62,24 @@ $mcpConfig.mcpServers | Add-Member -MemberType NoteProperty -Name "thedelegator"
     args = @((Join-Path $installDir "bin\delegator.mjs"), "mcp")
 }) -Force
 $mcpConfig | ConvertTo-Json -Depth 10 | Set-Content $cursorMcpPath
-Write-Host "  ✔ Cursor MCP server registered at $cursorMcpPath" -ForegroundColor Green
+Write-Host "  Cursor MCP server registered at $cursorMcpPath" -ForegroundColor Green
 
-# 2. Claude Code MCP Registration (~/.claude/mcp.json)
-$claudeMcpPath = Join-Path $HOME ".claude\mcp.json"
-if (-not (Test-Path (Split-Path $claudeMcpPath))) {
-    New-Item -ItemType Directory -Force -Path (Split-Path $claudeMcpPath) | Out-Null
-}
-$claudeConfig = if (Test-Path $claudeMcpPath) {
-    Get-Content $claudeMcpPath -Raw | ConvertFrom-Json
+# 2. Claude Code keeps its servers in its own settings, so its own command adds it.
+$delegator = Join-Path $installDir "bin\delegator.mjs"
+if (Get-Command claude -ErrorAction SilentlyContinue) {
+    $ErrorActionPreference = "Continue"   # "not found" from remove is fine
+    & claude mcp remove --scope user thedelegator 2>&1 | Out-Null
+    & claude mcp add --scope user thedelegator -- node $delegator mcp | Out-Null
+    $added = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = "Stop"
+    if ($added) {
+        Write-Host "  Claude Code MCP server registered. See it with: claude mcp list" -ForegroundColor Green
+    } else {
+        Write-Warning "Claude Code refused. Run: claude mcp add --scope user thedelegator -- node `"$delegator`" mcp"
+    }
 } else {
-    [PSCustomObject]@{ mcpServers = [PSCustomObject]@{} }
+    Write-Host "  - Claude Code is not on PATH. Once it is: claude mcp add --scope user thedelegator -- node `"$delegator`" mcp"
 }
-if (-not $claudeConfig.mcpServers) {
-    $claudeConfig | Add-Member -MemberType NoteProperty -Name "mcpServers" -Value ([PSCustomObject]@{})
-}
-$claudeConfig.mcpServers | Add-Member -MemberType NoteProperty -Name "thedelegator" -Value ([PSCustomObject]@{
-    command = "node"
-    args = @((Join-Path $installDir "bin\delegator.mjs"), "mcp")
-}) -Force
-$claudeConfig | ConvertTo-Json -Depth 10 | Set-Content $claudeMcpPath
-Write-Host "  ✔ Claude Code MCP server registered at $claudeMcpPath" -ForegroundColor Green
 
 Write-Host ""
 Write-Host "===========================================================" -ForegroundColor Green

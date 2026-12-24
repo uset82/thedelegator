@@ -132,10 +132,12 @@ test("bridge server provides HTTP status and message history API endpoints", asy
     assert.equal(statusData.status, "idle");
     assert.deepEqual(statusData.agents, ["codex", "gemini"]);
 
-    // Send a message via API
+    // Send a message via API, the way the console does. A program has to sign.
+    const unsigned = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ content: "who is this?" }) };
+    assert.equal((await fetch(`${url}/api/message`, unsigned)).status, 400);
     const postRes = await fetch(`${url}/api/message`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", origin: url },
       body: JSON.stringify({ content: "Supervisor instruction via API" }),
     });
     assert.equal(postRes.status, 200);
