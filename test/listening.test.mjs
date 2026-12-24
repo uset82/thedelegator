@@ -1,0 +1,142 @@
+/**
+ * What an IDE gets when it calls TheDelegator: its one next step, the answers
+ * to its questions, and a word about what waits, whatever tool it used.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { postMessage } from "../lib/chat.mjs";
+import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
+import { presenceOf } from "../lib/presence.mjs";
+import { cliCommand } from "../lib/prompts.mjs";
+import { rememberTeam } from "../lib/team.mjs";
+import { eventually } from "./helpers.mjs";
+import { TEAM, cli, fakeClock, makeProject, startHub } from "./team-helpers.mjs";
+
+function setup(t, { mode = "guide", lead = "linus", supervision = {} } = {}) {
+  const manifest = { ...structuredClone(TEAM), leadership: { lead }, supervision: { mode, ...supervision } };
+  const project = makeProject(t, { manifest, files: { "docs/plan.md": "# plan\n" } });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  rememberTeam(ctx);
+  const server = () => createMcpStdioHandler({ ...ctx, manifest: project.manifest() });
+  const one = server();
+  return { ...project, ctx, server, call: one.callTool, handler: one, say: (from, text, more = {}) => postMessage({ ...ctx, manifest: project.manifest(), bus: project.bus() }, { from, text, ...more }) };
+}
+
+test("one next step at a time, whole, and a reply with its id closes it", async (t) => {
+  const p = setup(t);
+  const long = `@grace please look at the plan. ${"It has many parts. ".repeat(30)}Which page comes first?`;
+  const q = p.say("ada", long, { options: ["The start page", "The login"] });
+  p.say("linus", "@grace is the manual done?");
+
+  const next = await p.call("delegator_next", { agent: "grace" });
+  assert.equal(next.step.kind, "answer");
+  assert.equal(next.message.text, long, "all of the question, not the start of it");
+  assert.deepEqual(next.message.options, ["The start page", "The login"]);
+  assert.match(next.step.do, new RegExp(`delegator_reply\\(\\{ agent: "grace", messageId: "${q.id}"`));
+  assert.deepEqual(next.then, ["answer Linus"]);
+
+  await assert.rejects(p.call("delegator_reply", { agent: "grace", messageId: "msg_0_nothere", text: "x" }), /There is no message/);
+  await assert.rejects(p.call("delegator_reply", { agent: "human", messageId: q.id, text: "x" }), /Only the user answers as the user/);
+  await assert.rejects(p.call("delegator_reply", { agent: "grce", messageId: q.id, text: "x" }), /Nobody here is called "grce"\. Valid names: ada, linus, grace, human/);
+
+  const done = await p.call("delegator_reply", { agent: "grace", messageId: q.id, text: "The start page.", checked: { tool: "read", source: "docs/plan.md", result: "it is the first heading" }, files: ["docs/plan.md"] });
+  assert.equal(done.to, "ada");
+  assert.match(done.next, /Linus waits for your answer/, "and it hears what comes next");
+  const saved = p.messages().find((m) => m.id === done.id);
+  assert.deepEqual([saved.metadata.replyTo, saved.metadata.checked.source, saved.metadata.files], [q.id, "docs/plan.md", ["docs/plan.md"]]);
+
+  assert.equal((await p.call("delegator_next", { agent: "grace" })).message.from, "linus");
+});
+
+test("whoever asked gets the answer as news, once", async (t) => {
+  const p = setup(t);
+  const q = p.say("ada", "@grace which page comes first?");
+  assert.equal((await p.call("delegator_next", { agent: "ada" })).step, null);
+  await p.call("delegator_reply", { agent: "grace", messageId: q.id, text: "The start page, because of the plan." });
+  const next = await p.call("delegator_next", { agent: "ada" });
+  assert.deepEqual(next.news.map((m) => [m.from, m.text, m.answers]), [["grace", "The start page, because of the plan.", q.id]]);
+  assert.equal((await p.call("delegator_next", { agent: "ada" })).news, undefined);
+});
+
+test("the inbox gives in full what is for the reader, and one line for the rest", async (t) => {
+  const p = setup(t);
+  const words = "Lots of detail that only matters to whoever works on it. ".repeat(12).trim();
+  p.say("ada", `Progress: ${words}`, { to: "all" });
+  p.say("ada", `For you: ${words}`, { to: "grace" });
+  const q = p.say("ada", `@grace question: ${words}`);
+  const { messages, next } = await p.call("delegator_inbox", { agent: "grace" });
+  assert.equal(messages.length, 3);
+  const [all, direct, asked] = messages;
+  assert.equal(all.cut, true);
+  assert.ok(all.content.length <= 200);
+  assert.equal(direct.content, `For you: ${words}`);
+  assert.equal(asked.needs, "answer");
+  assert.match(asked.do, new RegExp(q.id));
+  assert.equal(next, undefined, "what waits is in the list already");
+  const whole = await p.call("delegator_inbox", { agent: "grace", messageId: all.id });
+  assert.equal(whole.messages[0].content, `Progress: ${words}`);
+});
+
+test("every tool ends with what waits, and shows who is there", async (t) => {
+  const p = setup(t);
+  assert.equal(presenceOf(p.ctx, "ada").state, "unknown");
+  p.say("linus", "@ada how far is the login?");
+  const beat = await p.call("delegator_heartbeat", { agent: "ada", state: "editing", summary: "Login page" });
+  assert.match(beat.next, /Linus waits for your answer: “@ada how far is the login\?” delegator_reply\(/);
+  assert.equal(presenceOf(p.ctx, "ada").state, "working");
+  const me = await p.call("delegator_whoami", { agent: "linus" });
+  assert.deepEqual([me.name, me.delegator, me.you, me.control], ["Linus", "linus", "delegator", "guide"]);
+  assert.equal(me.next, undefined);
+  const lead = await p.call("delegator_next", { agent: "linus" });
+  assert.deepEqual(lead.team, ["Ada has to answer Linus"], "the delegator sees who it waits for");
+  p.handler.cancelAll();
+  assert.equal(presenceOf(p.ctx, "ada").state, "closed", "its server was closed, so it left");
+});
+
+test("the terminal has the same: every command a prompt names works", (t) => {
+  const p = setup(t);
+  const run = (...args) => cli(p.root, args, { env: { DELEGATOR_AGENT: "grace" } });
+  const q = p.say("ada", "@grace which page comes first?");
+  const next = run("next", "--agent=grace");
+  assert.match(next.out, /Ada waits for your answer/);
+  assert.match(next.out, new RegExp(`Do this: .*reply ${q.id} --agent=grace`));
+  assert.match(run("reply", q.id, "--agent=grace", "--text=The start page.", "--checked=read docs/plan.md").out, /answered msg_/);
+  assert.match(run("next", "--agent=grace").out, /Nothing waits for you/);
+  assert.match(cli(p.root, ["next", "--agent=ada"]).out, /grace answered you:\nThe start page\./);
+  assert.match(run("next").err, /Say who/);
+
+  // Whatever the prompts tell an IDE to run has to exist.
+  for (const name of Object.keys(TEAM.agents)) {
+    const { out } = cli(p.root, ["prompts", name]);
+    const start = cliCommand(p.root).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const commands = new Set([...out.matchAll(new RegExp(`${start} ([a-z-]+)`, "g"))].map((m) => m[1]));
+    assert.ok(commands.size >= 4, [...commands].join());
+    for (const command of commands) assert.doesNotMatch(cli(p.root, [command, "--agent=nobody"]).err, /Unknown command/, command);
+  }
+});
+
+test("the hub looks by itself, also while every IDE is quiet", async (t) => {
+  const p = setup(t, { supervision: { answerMinutes: 0.001 } });
+  const q = p.say("ada", "@grace which page comes first?");
+  await p.call("delegator_next", { agent: "grace" });
+  const { bus } = await startHub(t, p, { superviseMs: 40 });
+  const told = await eventually(() => bus.messages.find((m) => m.metadata.kind === "correction"));
+  assert.match(told.content, /Grace hasn't answered Ada/);
+  assert.equal(told.metadata.case.startsWith("grace~"), true);
+  assert.ok(q.id);
+});
+
+test("a delegator that isn't there yet doesn't make a closed one look disobedient", async (t) => {
+  const clock = fakeClock(t);
+  const p = setup(t, { mode: "block" });
+  p.say("ada", "@grace which page comes first?");
+  await p.call("delegator_next", { agent: "grace" });
+  p.handler.cancelAll();
+  clock.minutes(16);
+  await p.server().callTool("delegator_next", { agent: "linus" });
+  clock.minutes(1);
+  await p.server().callTool("delegator_send", { sender: "ada", receiver: "all", content: "still here" });
+  const kinds = p.messages().filter((m) => m.sender === "delegator").map((m) => m.metadata.kind);
+  assert.deepEqual(kinds, ["moved"], "it moved to Linus, and nobody was held");
+});

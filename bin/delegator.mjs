@@ -32,6 +32,7 @@ import { findProject, noProjectMessage, rootFlag } from "../lib/project-root.mjs
 import { buildPrompt } from "../lib/prompts.mjs";
 import { HUMAN, agentShell, applyApproved, displayName, findMember, isYourTerminal, loadTeam, validNames } from "../lib/team.mjs";
 import { askForTeam, createTeamCommands, writeEmptyTeam } from "../lib/team-cli.mjs";
+import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANIFEST = "agents.manifest.json";
@@ -774,7 +775,7 @@ async function cmdInbox(argv) {
   const storageDir = join(root, ".delegator", "messages");
   const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
   const agent = whose(kv.for ?? kv.agent, m, "for");
-  const res = await handler.callTool("delegator_inbox", { agent, peek: Boolean(kv.peek), limit: Number(kv.limit) || 25 });
+  const res = await handler.callTool("delegator_inbox", { agent, peek: Boolean(kv.peek), limit: Number(kv.limit) || 25, messageId: typeof kv.id === "string" ? kv.id : undefined });
   if (!res.messages.length) {
     console.log(C.dim(`(no unread messages for ${agent === HUMAN ? "you" : agent})`));
     return;
@@ -783,7 +784,10 @@ async function cmdInbox(argv) {
     const meta = [msg.metadata?.branch, msg.metadata?.commit].filter(Boolean).join(" @ ");
     console.log(`${C.cyan("---")} ${msg.timestamp}  ${C.bold(msg.sender)} -> ${msg.receiver}  (${msg.type})${meta ? `  [${meta}]` : ""}`);
     console.log(msg.content);
+    if (msg.do) console.log(C.yellow(`This waits for you. ${msg.do}`));
+    if (msg.cut) console.log(C.dim(`(shortened; all of it: delegator inbox --for=${agent} --id=${msg.id})`));
   }
+  if (res.next) console.log(`\n${C.yellow(res.next)}`);
 }
 
 async function cmdWait(argv) {
@@ -869,9 +873,11 @@ async function cmdTelemetry(argv) {
 const [, , cmd, ...argv] = process.argv;
 const contract = createContractCommands({ loadManifest: () => loadManifest(), C });
 const team = createTeamCommands({ loadManifest: () => loadManifest(), C });
+const supervision = createSupervisionCommands({ loadManifest: () => loadManifest(), C });
 
 const commands = {
   ...contract,
+  ...supervision,
   ...team,
   check: cmdCheck,
   status: cmdStatus,
@@ -907,6 +913,16 @@ if (!cmd || cmd === "--help" || cmd === "-h") {
   ${C.cyan("delegator inbox")}      read unread messages for an agent (${C.dim("--for=<agent> --peek")})
   ${C.cyan("delegator wait")}       wait reactively (fs.watch) until a new unread message arrives
   ${C.cyan("delegator telemetry")}  view live tok/s & tok/min or report a turn (${C.dim("telemetry report --agent=...")})
+
+  ${C.bold("listening and control")} ${C.dim("(docs/supervisor.md)")}
+  ${C.cyan("delegator next")}       an IDE's one next step, and the answers it got (${C.dim("--agent=")})
+  ${C.cyan("delegator reply")}      answer one message (${C.dim("<message id> --agent= --text= --checked=")})
+  ${C.cyan("delegator watch")}      what an IDE is doing, its files, and what it owes (${C.dim("<name>")})
+  ${C.cyan("delegator correct")}    tell an IDE the right next step (${C.dim("<name> --text= [--hold]")})
+  ${C.cyan("delegator release")}    end a hold (${C.dim("<name> --text=")})
+  ${C.cyan("delegator allow")}      open somebody else's files to an IDE for a while (${C.dim("<name> <files> --minutes=")})
+  ${C.cyan("delegator pause")}      the off switch, for one IDE or for everybody; ${C.cyan("resume")} ends it (${C.dim("only you")})
+  ${C.cyan("delegator supervise")}  look for late answers and wrong edits now (${C.dim("--watch")})
 
   ${C.bold("tracked work")} ${C.dim("(receipts — docs/v2-contract.md)")}
   ${C.cyan("delegator assign")}     give one task to one agent, with receipts (${C.dim("--to= --task= --text=")})
