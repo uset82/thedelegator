@@ -17,7 +17,7 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findViolations, assertDisjoint } from "../lib/lanes.mjs";
 import { probeAgents } from "../lib/tools.mjs";
-import { buildBoardSnapshot, containsSecret, resolveArchitectName } from "../lib/board.mjs";
+import { buildBoardSnapshot, containsSecret } from "../lib/board.mjs";
 import { createAutoOrchestrator } from "../lib/orchestrator.mjs";
 import { createBridgeServer } from "../lib/server.mjs";
 import { joinChatRoom } from "../lib/client.mjs";
@@ -30,7 +30,7 @@ import { buildAttention } from "../lib/assignments.mjs";
 import { createContractCommands, renderAttention } from "../lib/contract-cli.mjs";
 import { findProject, noProjectMessage, rootFlag } from "../lib/project-root.mjs";
 import { buildPrompt } from "../lib/prompts.mjs";
-import { HUMAN, agentShell, applyApproved, displayName, findMember, isYourTerminal, loadTeam, validNames } from "../lib/team.mjs";
+import { HUMAN, agentShell, applyApproved, displayName, findMember, isYourTerminal, leadershipOf, loadTeam, memberNames, supervisionOf, validNames } from "../lib/team.mjs";
 import { askForTeam, createTeamCommands, writeEmptyTeam } from "../lib/team-cli.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { createHookCommands } from "../lib/hooks/cli.mjs";
@@ -544,31 +544,28 @@ async function cmdChat(argv) {
   writeHubPid(root, bridge.server.address().port, url);
   if (argv.includes("--open")) openInBrowser(url);
 
-  console.log(`\n${C.bold("⚡ TheDelegator — Multi-Agent Mission Control")}`);
-  console.log(`${"═".repeat(60)}`);
-  console.log(`Web Spectator Console: ${C.cyan(url)}`);
-  console.log(`Listening On:          ${isLoopback(host) ? C.green(`${host} (this machine only)`) : C.yellow(host)}`);
-  console.log(
-    `Agent Turns:           ${allowTurns ? C.yellow("ON (--allow-turns)") : `${C.green("OFF")} ${C.dim("(--allow-turns lets the console start them)")}`}`,
-  );
-  console.log(`Telemetry Logs:        ${telemetryLogs ? C.green("ON (read-only numeric usage)") : C.dim("OFF (--no-telemetry-logs)")}`);
-  console.log(`Architect:             ${C.yellow(resolveArchitectName(m))}`);
-  console.log(`Active Agents:         ${C.green(Object.keys(m.agents || {}).join(", "))}`);
-  console.log(`Hot-Reload & Lanes:    ${C.green("ENABLED")} (manifest, cursors, telemetry & messages watched)`);
-  console.log(`${"═".repeat(60)}`);
+  const { lead } = leadershipOf(m);
+  const control = { off: "off", guide: "guide: tells an IDE what is wrong", block: "block: stops wrong edits" };
+  const say = (what, how) => console.log(`${`${what}:`.padEnd(14)}${how}`);
+  console.log("");
+  say("Team chat", C.bold(C.cyan(url)));
+  say("Open to", isLoopback(host) ? `${host} (this machine only)` : C.yellow(`${host}, so to others too`));
+  say("Team", memberNames(m).map((name) => displayName(name, m)).join(", ") || "nobody yet. Add your IDEs on the Team page");
+  say("Delegator", lead ? displayName(lead, m) : "nobody, so questions and reviews come to you");
+  say("Control", control[supervisionOf(m).mode]);
+  say("IDE turns", allowTurns ? C.yellow("on, this page can start them") : `off ${C.dim("(--allow-turns lets the page start them)")}`);
+  say("Token counts", telemetryLogs ? `on ${C.dim("(only numbers from the IDEs' logs, off with --no-telemetry-logs)")}` : "off");
+  console.log("");
   warnIfExposed(bridge, { host, what: "read the chat and post to it", allowTurns });
-  console.log(`${C.dim("Watching conversation... Press Ctrl+C to stop.")}\n`);
+  console.log(`${C.dim("What the team writes shows up here too. Ctrl+C stops TheDelegator.")}\n`);
 
   orchestrator.bus.on("message", (msg) => {
     const time = new Date(msg.timestamp).toLocaleTimeString();
-    const tag = msg.sender.toUpperCase();
-    let color = C.cyan;
-    if (tag.includes("CLAUDE")) color = C.yellow;
-    if (tag.includes("HUMAN")) color = C.green;
-    if (tag.includes("SYSTEM")) color = C.red;
-
-    console.log(`\n[${C.dim(time)}] ${color(C.bold(tag))} (${msg.type}):`);
-    console.log(msg.content);
+    const from = msg.sender === HUMAN ? "You" : displayName(msg.sender, m);
+    const to = msg.recipient === "all" || !msg.recipient ? "" : ` to ${msg.recipient === HUMAN ? "you" : displayName(msg.recipient, m)}`;
+    console.log(`\n${C.dim(time)} ${C.bold(from)}${to}`);
+    // A message is text: it doesn't get to move the cursor or colour this window.
+    console.log(String(msg.content).replace(/[^\P{Cc}\n\t]/gu, ""));
     if (msg.metadata?.laneCheck) {
       const passed = msg.metadata.laneCheck.passed;
       console.log(passed ? C.green("  ✓ Lane check passed") : C.red("  ✗ Lane violation detected"));

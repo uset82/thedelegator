@@ -1,0 +1,387 @@
+/* Details. The frame, the list, buttons and fields are in chat.css, the names of the colours in theme.css. */
+
+.too-old {
+  display: none;
+}
+.view {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  outline: 0;
+}
+.view .scroll {
+  scrollbar-gutter: stable;
+}
+.pic {
+  width: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+.row[aria-current] .pic {
+  color: var(--text);
+}
+.wide {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 16px 16px 40px;
+}
+.wide h2 {
+  margin: 28px 0 9px;
+  font: var(--message);
+  font-weight: var(--bold);
+}
+.quiet.sha {
+  color: var(--muted);
+  font: var(--code);
+}
+h2 > small {
+  margin-left: 7px;
+}
+
+/* ── the board ──────────────────────────────────────────────────────────── */
+
+.board {
+  min-height: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(190px, 1fr));
+  gap: 14px;
+  padding: 14px 16px 32px;
+}
+.column {
+  min-width: 0;
+}
+.column h2 {
+  padding: 0 2px 8px;
+  font-weight: var(--bold);
+}
+.column ul {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+}
+.column .hint {
+  padding: 0 2px;
+}
+.task {
+  display: grid;
+  gap: 6px;
+  padding: 11px 12px;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.task-foot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.task-foot .sub {
+  min-width: 0;
+  flex: 1;
+}
+.task > .quiet {
+  justify-self: start;
+}
+.quiet.sub {
+  color: var(--muted);
+}
+
+/* ── every message, one line each ───────────────────────────────────────── */
+
+.tools {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.tools .search {
+  height: 34px;
+  flex: 1 1 220px;
+  max-width: 380px;
+  margin: 0;
+}
+.tools .select {
+  flex: 0 1 180px;
+}
+.log {
+  display: grid;
+  grid-template-columns: max-content fit-content(230px) minmax(0, 1fr) max-content;
+  overflow: hidden;
+  list-style: none;
+}
+.log > li {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+}
+.log > li > * {
+  grid-column: 1 / -1;
+}
+.log > li + li {
+  border-top: 1px solid var(--line);
+}
+.log-day {
+  padding: 8px 14px 5px;
+  background: var(--soft);
+  color: var(--muted);
+  font: var(--note);
+}
+.log-row {
+  min-height: 38px;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  column-gap: 14px;
+  padding: 6px 14px;
+}
+.log-row:hover {
+  background: var(--soft);
+}
+.log-row:focus-visible {
+  outline-offset: -2px;
+}
+.log-row time {
+  color: var(--muted);
+  font: var(--note);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.log-who {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.log-who > span:last-child,
+.log-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.log-who b {
+  font-weight: var(--medium);
+}
+.log-row[aria-expanded="true"] .log-text {
+  visibility: hidden;
+}
+.log-kind {
+  text-align: right;
+}
+.log-all {
+  max-width: 752px;
+  padding: 2px 14px 16px 42px;
+}
+.log-all .acts {
+  gap: 2px;
+  margin: 8px 0 0 -11px;
+}
+.log-foot {
+  padding: 12px 2px 0;
+}
+.commits {
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+}
+
+/* ── the numbers ────────────────────────────────────────────────────────── */
+
+.numbers {
+  overflow-x: auto;
+}
+.numbers table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.numbers th,
+.numbers td {
+  height: 44px;
+  padding: 0 14px;
+  text-align: left;
+  font-weight: var(--normal);
+  white-space: nowrap;
+}
+.numbers thead th {
+  height: 34px;
+  color: var(--muted);
+  font: var(--note);
+}
+.numbers tbody tr {
+  border-top: 1px solid var(--line);
+}
+.numbers .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.spark {
+  width: 120px;
+  height: 28px;
+  display: block;
+}
+.spark polyline {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.spark polygon {
+  fill: var(--muted);
+  opacity: 0.12;
+}
+.wide .help {
+  margin-top: 8px;
+}
+.when {
+  position: relative;
+  padding: 8px 14px 10px;
+}
+.when-row {
+  display: grid;
+  grid-template-columns: minmax(100px, 170px) minmax(0, 1fr) 190px;
+  align-items: center;
+  column-gap: 16px;
+}
+.track {
+  width: calc(100% - 3px);
+  height: 28px;
+  overflow: visible;
+}
+.track line {
+  stroke: var(--line);
+}
+.mark {
+  cursor: pointer;
+}
+.track .mark {
+  fill: var(--muted);
+}
+.track .mark.over {
+  fill: var(--focus);
+}
+.axis p {
+  display: flex;
+  justify-content: space-between;
+}
+.axis small {
+  font-variant-numeric: tabular-nums;
+}
+.tip {
+  position: absolute;
+  z-index: 3;
+  width: max-content;
+  max-width: min(320px, calc(100% - 16px));
+  padding: 7px 11px;
+  border-radius: var(--r-row);
+  box-shadow: var(--shadow-over);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+/* ── the plan, and one folder ───────────────────────────────────────────── */
+
+.plan {
+  padding-top: 24px;
+}
+.plan h2 {
+  margin: 0;
+  font: var(--message);
+  font-weight: var(--bold);
+}
+.plan > * + h2 {
+  margin-top: 22px;
+}
+.plan .level-1 {
+  font: var(--title);
+}
+.plan .level-1 + h2 {
+  margin-top: 14px;
+}
+.sheet > .card:first-child {
+  margin-top: 0;
+}
+.fact-value {
+  min-width: 0;
+  max-width: 68%;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.fact-value small {
+  display: block;
+}
+.owes {
+  padding: 6px 14px;
+  list-style: none;
+}
+.owes li {
+  padding: 5px 0;
+}
+.foreign {
+  margin-bottom: 9px;
+}
+.sheet .changes {
+  padding: 6px;
+  overflow: hidden;
+}
+.whose {
+  padding: 0 8px 6px 33px;
+  font: var(--note);
+}
+
+@media (max-width: 1100px) {
+  .board {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+  }
+}
+@media (max-width: 760px) {
+  .log:not(.commits) {
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+  }
+  .log:not(.commits) .log-text {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    color: var(--muted);
+  }
+  .log-row[aria-expanded="true"] .log-text {
+    display: none;
+  }
+  .log-all {
+    padding-left: 14px;
+  }
+  .when-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .when-row .track,
+  .axis p {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .when-row.axis span {
+    display: none;
+  }
+}
+@media (max-width: 560px) {
+  .board {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tools .search {
+    max-width: none;
+    flex-basis: 100%;
+  }
+  .tools .select {
+    flex: 1 1 130px;
+  }
+  .fact-value {
+    max-width: none;
+    text-align: left;
+  }
+  .setting:has(> .fact-value) {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

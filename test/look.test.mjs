@@ -1,0 +1,135 @@
+/**
+ * The look stays one look. Colours, text sizes and corners have their names in
+ * theme.css, and every other file of the page uses the names.
+ *
+ * What used to be there and doesn't come back: emoji as icons, gradients,
+ * labels in capitals, and dozens of one-off sizes and colours.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const UI = join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "ui");
+const text = (name) => readFileSync(join(UI, name), "utf8");
+const PAGES = ["chat.html", "index.html"];
+const SCRIPTS = ["chat.js", "chat-dom.js", "chat-screens.js", "chat-text.js", "common.js", "details.js", "theme.js"];
+const SHEETS = ["chat.css", "details.css"];
+const ALL = [...PAGES, ...SCRIPTS, ...SHEETS, "theme.css", "mark.svg", "icons.svg"];
+
+const css = (name) => text(name).replace(/\/\*[\s\S]*?\*\//g, "");
+/** Every `name: value` of a sheet, with its line for the message. */
+function* rules(name) {
+  let line = 0;
+  for (const row of css(name).split("\n")) {
+    line++;
+    const m = /^\s*([a-z-]+|--[\w-]+):\s*(.+?);?\s*$/.exec(row);
+    if (m && !/[{]\s*$/.test(row)) yield { prop: m[1], value: m[2], where: `${name}, near line ${line}: ${row.trim()}` };
+  }
+}
+
+test("no emoji: icons are drawn, and words say what they mean", () => {
+  for (const name of ALL) assert.deepEqual(text(name).match(/(?![©®™])(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\uFE0F)/gu) ?? [], [], name);
+});
+
+test("no gradients, no blur, no capitals made by the style sheet", () => {
+  for (const name of [...SHEETS, "theme.css"]) assert.doesNotMatch(css(name), /gradient\(|backdrop-filter|text-shadow|text-transform|font-variant:\s*small-caps|@import|url\((?!"fonts\/)/, name);
+  for (const name of ["mark.svg", "icons.svg"]) assert.doesNotMatch(text(name), /gradient|filter/i, name);
+});
+
+test("colours, text sizes and corners only by their names", () => {
+  const plain = "none|inherit|transparent|currentColor|0";
+  const named = new RegExp(`^(?:${plain}|var\\(--[\\w-]+\\))$`);
+  const allowed = {
+    color: named,
+    background: named,
+    "background-color": named,
+    "border-color": named,
+    "outline-color": named,
+    fill: named,
+    stroke: named,
+    font: named,
+    "font-size": /^$/,
+    "font-family": /^var\(--(?:sans|mono)\)$/,
+    "font-weight": /^var\(--(?:normal|medium|bold)\)$/,
+    "line-height": /^$/,
+    "border-radius": /^(?:(?:var\(--r-[\w-]+\)|0|inherit)\s*)+$/,
+    "box-shadow": /^(?:none|(?:(?:inset|-?\d+(?:px)?|var\(--[\w-]+\)),?\s*)+)$/,
+  };
+  for (const name of SHEETS) {
+    for (const { prop, value, where } of rules(name)) {
+      if (allowed[prop]) assert.match(value, allowed[prop], where);
+      assert.doesNotMatch(value, /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|lch|lab|hwb|color|color-mix|light-dark)\(/i, where);
+      if (/^(?:border|outline)/.test(prop)) assert.doesNotMatch(value, /\b(?:white|black|gr[ae]y|red|green|blue|orange|yellow|purple|pink|silver)\b/, where);
+    }
+  }
+  for (const name of [...PAGES, ...SCRIPTS]) assert.doesNotMatch(text(name), /\.style\.(?:color|background|font|border)|style:\s*["'{]|setProperty\("--/, name);
+});
+
+test("every name that is used exists, and every name in the theme is used", () => {
+  const names = new Set([...css("theme.css").matchAll(/^\s*(--[\w-]+):/gm)].map((m) => m[1]));
+  const used = new Set([...SHEETS, "theme.css"].flatMap((name) => [...css(name).matchAll(/var\((--[\w-]+)/g)].map((m) => m[1])));
+  assert.deepEqual([...used].filter((n) => !names.has(n)), [], "used without being there: the browser drops the whole line");
+  assert.deepEqual([...names].filter((n) => !used.has(n)), [], "there without being used");
+});
+
+test("every icon and logo that is used is there", () => {
+  const there = new Set([...text("icons.svg").matchAll(/id="([\w-]+)"/g)].map((m) => m[1]));
+  const lib = readFileSync(join(UI, "..", "..", "lib", "chat-view.mjs"), "utf8");
+  const used = [
+    ...[...SCRIPTS, ...PAGES].flatMap((name) => [...text(name).matchAll(/\bicon\("([\w-]+)"/g), ...text(name).matchAll(/icons\.svg#([\w-]+)/g)]),
+    ...[...text("details.js").matchAll(/\["\w+", "[^"]+", "([\w-]+)"\]/g)],
+    ...[.../const STATE = \{([^}]+)\}/.exec(text("chat-screens.js"))[1].matchAll(/: "([\w-]+)"/g)],
+    ...[...lib.matchAll(/: \["([\w-]+)", "(?:stopped|plain|needs-you|done)"\]/g)],
+  ].map((m) => m[1]);
+  assert.ok(used.length > 30);
+  assert.deepEqual([...new Set(used)].filter((n) => !there.has(n)), []);
+  for (const ide of ["claude_code", "codex", "antigravity", "cursor", "zcode", "workbuddy", "dsh"]) assert.ok(existsSync(join(UI, "logos", `${ide}.svg`)), ide);
+});
+
+test("what an IDE or a web page wrote never becomes part of the page", () => {
+  for (const name of SCRIPTS) assert.doesNotMatch(text(name), /innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser|createContextualFragment|\beval\(|new Function|srcdoc/, name);
+});
+
+test("no words of programs on the page", () => {
+  for (const name of [...PAGES, ...SCRIPTS]) assert.doesNotMatch(text(name), /task_assign|task_claim|review_request|review_decision|system_event|human_input/, name);
+});
+
+// ── can you read it ──────────────────────────────────────────────────────────
+
+/** How much light a colour gives, 0 to 1. Knows what theme.css uses: #fff and oklch(). */
+function light(colour) {
+  if (colour === "#fff") return 1;
+  const [, l, c, h] = /^oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)$/.exec(colour) ?? assert.fail(`${colour} has to be #fff or oklch(l c h)`);
+  const [a, b] = [Math.cos((h * Math.PI) / 180) * c, Math.sin((h * Math.PI) / 180) * c];
+  const [L, M, S] = [[0.3963377774, 0.2158037573], [-0.1055613458, -0.0638541728], [-0.0894841775, -1.291485548]].map(([x, y]) => (Number(l) + x * a + y * b) ** 3);
+  const rgb = [4.0767416621 * L - 3.3077115913 * M + 0.2309699292 * S, -1.2684380046 * L + 2.6097574011 * M - 0.3413193965 * S, -0.0041960863 * L - 0.7034186147 * M + 1.707614701 * S].map((v) => Math.min(1, Math.max(0, v)));
+  return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+}
+
+test("every text can be read on every surface, in light and in dark", () => {
+  const theme = css("theme.css");
+  const token = (name, dark) => {
+    const value = new RegExp(`^\\s*--${name}: (.+);$`, "m").exec(theme)[1];
+    if (value.startsWith("var(")) return token(/--([\w-]+)/.exec(value)[1], dark);
+    const pair = /^light-dark\((#fff|oklch\([^)]*\)), (#fff|oklch\([^)]*\))\)$/.exec(value);
+    return pair ? pair[dark ? 2 : 1] : value;
+  };
+  const contrast = (a, b, dark) => {
+    const [x, y] = [light(token(a, dark)), light(token(b, dark))].sort((m, n) => n - m);
+    return (x + 0.05) / (y + 0.05);
+  };
+  for (const dark of [false, true]) {
+    for (const surface of ["frame", "panel", "card", "soft"]) {
+      for (const words of ["text", "muted", "done", "working", "needs-you", "stopped"]) {
+        const found = contrast(words, surface, dark);
+        assert.ok(found >= 4.5, `--${words} on --${surface} in ${dark ? "dark" : "light"}: ${found.toFixed(2)}`);
+      }
+      const ring = contrast("focus", surface, dark);
+      assert.ok(ring >= 3, `the focus ring on --${surface} in ${dark ? "dark" : "light"}: ${ring.toFixed(2)}`);
+    }
+    assert.ok(contrast("on-strong", "strong", dark) >= 4.5);
+  }
+});

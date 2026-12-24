@@ -232,6 +232,15 @@ test("removing the delegator leaves nobody leading, and undo brings it back", (t
   assert.equal(project.manifest().shared.owner, "linus");
 });
 
+test("a name left in the team file gives no role to who joins under it", (t) => {
+  const p = makeProject(t, { manifest: { ...TEAM, shared: { owner: "codex", paths: ["package.json"] }, leadership: { lead: "codex", backup: "claude", reviewer: "cursor" } } });
+  const add = (name) => changeTeam({ repoRoot: p.root, storageDir: p.storageDir, change: { members: { [name]: { owns: [] } } }, via: "page" });
+  for (const name of ["claude", "codex", "cursor"]) assert.deepEqual(add(name).changed.length, 1);
+  const { lead, backup, reviewer } = leadershipOf(p.manifest());
+  assert.deepEqual({ lead, backup, reviewer }, { lead: null, backup: null, reviewer: null });
+  assert.equal(p.manifest().shared.owner, "");
+});
+
 test("an agent that edits the team file doesn't become the delegator", async (t) => {
   const project = makeProject(t);
   const ctx = ctxOf(project);

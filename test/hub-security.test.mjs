@@ -142,7 +142,7 @@ test("delegator chat listens on 127.0.0.1 by default, with agent turns off", asy
   let out = "";
   child.stdout.on("data", (chunk) => (out += chunk));
   const url = await eventually(
-    () => /Web Spectator Console:\s+(?:\x1b\[\d+m)?(http:\/\/[^\s\x1b]+)/.exec(out)?.[1],
+    () => /Team chat:\s+(?:\x1b\[\d+m)*(http:\/\/[^\s\x1b]+)/.exec(out)?.[1],
     15_000,
   );
   assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);

@@ -1,0 +1,249 @@
+/**
+ * What the page shows: who has seen a message and what came of it, what waits
+ * for you, and the words for all of it.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { acknowledgeAssignment, assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
+import { chatView, findMessages, forYou } from "../lib/chat-view.mjs";
+import { cancelRequest, markChatRead, postMessage } from "../lib/chat.mjs";
+import { ANSWERS, openPermission } from "../lib/permissions.mjs";
+import { markSeen } from "../lib/presence.mjs";
+import { TEAM, fakeClock, makeProject } from "./team-helpers.mjs";
+
+const led = { ...structuredClone(TEAM), leadership: { lead: "linus", backup: "grace" } };
+
+/** A project where every message comes one minute after the last one. */
+function start(t, { manifest = led } = {}) {
+  const project = makeProject(t, { manifest });
+  const where = { repoRoot: project.root, storageDir: project.storageDir };
+  const clock = fakeClock(t);
+  const now = () => ({ ...where, manifest: project.manifest(), bus: project.bus() });
+  const work = () => ({ ...where, manifest: project.manifest() });
+  return {
+    where,
+    clock,
+    now,
+    say(from, text, extra = {}) {
+      clock.minutes(1);
+      return postMessage(now(), { from, text, ...extra });
+    },
+    see: (agent, ...messages) => markSeen(where, { agent, ids: messages.map((m) => m.id ?? m), session: `${agent}-1` }),
+    view: (what = {}) => chatView(now(), what),
+    give(receiver, taskId, content, sender = "linus") {
+      clock.minutes(1);
+      return assignTask({ ...work(), sender, receiver, taskId, content });
+    },
+    begin: (agent, taskId) => (clock.minutes(1), acknowledgeAssignment({ ...work(), agent, taskId, state: "started" })),
+    deliver(agent, taskId, sha, content) {
+      clock.minutes(1);
+      return deliverAssignment({ ...work(), agent, taskId, sha, branch: `feat/${taskId}`, tests: { command: "npm test", result: "passed", passed: 24 }, ...(content && { content }) });
+    },
+    decide(sender, agent, taskId, deliveryId, verdict, content) {
+      clock.minutes(1);
+      return decideDelivery({ ...work(), sender, receiver: agent, agent, taskId, deliveryId, verdict, content });
+    },
+  };
+}
+
+const item = (view, id) => view.items.find((i) => i.id === id);
+
+test("under what you write stands who has seen it and what came of it", (t) => {
+  const { say, see, view } = start(t);
+  const asked = say("human", "@Ada @Grace is the old page still used?");
+  const lines = () => item(view(), asked.id).states.map(({ who, state, say: words }) => [who, state, words]);
+
+  assert.deepEqual(lines(), [["ada", "waiting", "Waiting for Ada to see it"], ["grace", "waiting", "Waiting for Grace to see it"]]);
+  see("ada", asked);
+  assert.match(lines()[0][2], /^Ada has seen it/);
+  assert.equal(lines()[1][2], "Waiting for Grace to see it", "each one has its own line");
+
+  const answer = say("ada", "Yes, by the shop.", { replyTo: asked.id });
+  assert.deepEqual(lines()[0], ["ada", "done", "Ada answered"]);
+  assert.equal(item(view(), answer.id).quote, undefined, "an answer right under the question needs no quote");
+  say("human", "Thanks.");
+  const late = say("grace", "And by the old app.", { replyTo: asked.id });
+  assert.deepEqual(item(view(), late.id).quote, { id: asked.id, by: "You", text: "@Ada @Grace is the old page still used?" });
+});
+
+test("a question waits above the box, not twice on the page, and your answer stands under it", (t) => {
+  const { say, view } = start(t);
+  const asked = say("linus", "Do we keep the old page online?", { to: "human", type: "question", options: ["Keep both", "Replace it"] });
+
+  let now = view();
+  assert.deepEqual(now.asks.map(({ id, kind, title, options }) => [id, kind, title, options.map((o) => o.label)]), [[asked.id, "question", "Linus asks you", ["Keep both", "Replace it"]]]);
+  assert.equal(item(now, asked.id), undefined);
+  assert.deepEqual(now.chats[0].needs, { say: "Linus asks you", count: 1 });
+
+  const picked = say("human", "Keep both", { replyTo: asked.id });
+  now = view();
+  assert.deepEqual(now.asks, []);
+  assert.equal(item(now, asked.id).answered, "Keep both");
+  assert.equal(item(now, picked.id), undefined, "the answer you picked is not a message of its own");
+  assert.equal(now.chats[0].needs, null);
+
+  const words = say("human", "But only until Friday.", { replyTo: asked.id });
+  assert.equal(item(view(), words.id).text, "But only until Friday.", "what you typed yourself is one");
+});
+
+test("a long question stays in the conversation, and only what it asks waits above the box", (t) => {
+  const { say, view } = start(t);
+  const asked = say("ada", `I looked at both pages.\n\n${"The old one loads three fonts. ".repeat(12)}\n\nMay I take the fonts out? I start after your answer.`, { to: "human", type: "question" });
+  const { asks, items } = view();
+  assert.equal(asks[0].long, true);
+  assert.equal(asks[0].text, "May I take the fonts out?");
+  assert.match(items.find((i) => i.id === asked.id).text, /loads three fonts/);
+});
+
+test("a permission card says what the tool does, and what you type instead is a no", (t) => {
+  const { say, view, where } = start(t);
+  const { permission } = openPermission(where, { agent: "ada", key: "k", family: "app", tool: "capture_browser_scenario", title: "start a browser", taskId: null });
+  const card = say("ada", "May I use REA for this: start a browser?\n\nIt opens the page once.", { to: "human", type: "question", options: Object.values(ANSWERS).slice(0, 3), metadata: { kind: "permission", permission: permission.id } });
+  const [ask] = view().asks;
+  assert.deepEqual([ask.kind, ask.title, ask.text, ask.more], ["permission", "Ada asks first", "May it use REA for this: start a browser?", "It opens the page once."]);
+  assert.equal(ask.hint, "Or tell it what to do instead");
+  say("human", "Use the screenshots in docs/", { replyTo: card.id });
+  assert.deepEqual(view().asks, []);
+});
+
+test("each chat knows what waits for you and what is new since you were there", (t) => {
+  const { say, view, now } = start(t);
+  say("ada", "I start with the header.");
+  assert.equal(view().chats[0].unread, 0, "before you ever opened the page, everything is history");
+  markChatRead(now(), { chat: "everyone", upTo: view().items.at(-1).at });
+  say("ada", "The header is done.");
+  say("human", "Good.");
+  say("grace", "Only for you: the text has a mistake.", { chat: "grace" });
+  const { chats } = view();
+  assert.deepEqual(chats.map((c) => c.id), ["everyone", "linus", "ada", "grace"], "your delegator is the first IDE");
+  assert.deepEqual(chats.map((c) => c.unread), [1, 0, 0, 1], "your own words are never new, and what comes in a chat you never opened is");
+  assert.deepEqual(chats.map((c) => c.role), ["", "Delegator", "", "Backup"]);
+  assert.equal(view({ chat: "grace" }).items.length, 1);
+  assert.equal(view({ chat: "nobody" }).chat.id, "everyone", "a chat that isn't there shows the shared one");
+});
+
+test("a long conversation comes in parts, and you can go to an old message", (t) => {
+  const { say, view } = start(t);
+  const all = Array.from({ length: 50 }, (_, n) => say("ada", `Note ${n}`));
+  const first = view({ limit: 20 });
+  assert.deepEqual([first.items.length, first.items[0].text, first.more], [20, "Note 30", true]);
+
+  const earlier = view({ limit: 20, from: first.from, earlier: true });
+  assert.deepEqual([earlier.items.length, earlier.items[0].text, earlier.more], [40, "Note 10", true]);
+  say("ada", "Note 50");
+  assert.equal(view({ limit: 20, from: earlier.from }).items[0].text, "Note 10", "new messages don't take the old ones away while you read");
+  const whole = view({ limit: 20, from: earlier.from, earlier: true });
+  assert.deepEqual([whole.items[0].text, whole.more], ["Note 0", false]);
+
+  const there = view({ limit: 20, around: all[15].id });
+  assert.ok(there.items.findIndex((i) => i.id === all[15].id) > 0, "with a little of what came before it");
+  assert.equal(there.items.at(-1).text, "Note 50", "and everything up to now");
+});
+
+test("a delivery is a card: the work, its tests, its commit and what the reviewer said", (t) => {
+  const { give, begin, deliver, decide, view } = start(t);
+  give("ada", "PAGE-1", "Build the new page");
+  begin("ada", "PAGE-1");
+  const one = deliver("ada", "PAGE-1", "abcdef1234567", "The page is ready.");
+  let card = view().items.find((i) => i.delivery);
+  assert.equal(card.text, "The page is ready.", "commit and tests have places of their own");
+  assert.equal(card.delivery.title, "Build the new page");
+  assert.equal(card.delivery.commit, "abcdef1");
+  assert.deepEqual([card.delivery.tests.ok, card.delivery.tests.command], [true, "npm test"]);
+  assert.deepEqual([card.delivery.state, card.delivery.text, card.delivery.yours], ["waiting", "Waits for Linus's review", false]);
+  assert.deepEqual(view().tasks.map(({ id, who, group }) => [id, who, group]), [["PAGE-1", "ada", "open"]], "delivered isn't done yet");
+
+  decide("linus", "ada", "PAGE-1", one.deliveryId, "changes_requested", "The title is missing.");
+  card = view().items.find((i) => i.id === one.deliveryId);
+  assert.deepEqual([card.delivery.state, card.delivery.text], ["needs-you", "Linus asked for changes"]);
+  const said = view().items.at(-1);
+  assert.deepEqual([said.text, said.verdict.say], ["The title is missing.", "Asked for changes in PAGE-1"]);
+
+  const two = deliver("ada", "PAGE-1", "1234567abcdef", "Now with the title.");
+  decide("linus", "ada", "PAGE-1", two.deliveryId, "accepted", "Approved.");
+  assert.equal(item(view(), two.deliveryId).delivery.text, "Linus accepted it");
+  assert.equal(view().items.at(-1).text, "", "a bare yes needs no words, the line under it says it");
+  assert.deepEqual(view().tasks.map((x) => x.group), ["done"]);
+});
+
+test("what an IDE gives out in one breath stands under its message, not in more messages", (t) => {
+  const { say, give, view } = start(t);
+  const split = say("linus", "@Ada builds the page. @Grace writes the guide.");
+  const page = give("ada", "PAGE-1", "Build the page");
+  const guide = give("grace", "DOC-1", "Write the guide");
+  const { items } = view();
+  assert.deepEqual(item({ items }, split.id).states.map((s) => s.taskId), ["PAGE-1", "DOC-1"]);
+  assert.equal(items.some((i) => [page.assignmentId, guide.assignmentId].includes(i.id)), false);
+  assert.deepEqual(view({ task: "page-1" }).items.map((i) => i.taskId), ["PAGE-1"], "a task's own page has it");
+});
+
+test("a statement is only covered by a task that goes with it", (t) => {
+  const { say, give, view, clock } = start(t);
+  const line = (id) => item(view(), id).states.map((s) => [s.who, s.taskId]);
+
+  // Right before: "I gave you the page" speaks about the task that is there already.
+  give("ada", "PAGE-1", "Build the page");
+  const after = say("linus", "@Ada you have the page now.");
+  assert.deepEqual(line(after.id), [["ada", "PAGE-1"]]);
+
+  // A question is never answered by a task, and neither is what another IDE says.
+  const asked = say("linus", "@Ada is the page responsive?");
+  assert.deepEqual(line(asked.id), [["ada", null]]);
+  const other = say("grace", "@Ada the guide needs a picture of the page.");
+  assert.deepEqual(line(other.id), [["ada", null]]);
+
+  // Much later it is about something else.
+  clock.minutes(45);
+  const later = say("linus", "@Ada leave the footer as it is.");
+  assert.deepEqual(line(later.id), [["ada", null]]);
+  // And what you write yourself always gets an answer.
+  const yours = say("human", "@Ada the page comes first.");
+  assert.deepEqual(line(yours.id), [["ada", null]]);
+});
+
+test("what you take back disappears, and nobody owes an answer any more", (t) => {
+  const { say, view, now, clock } = start(t);
+  const asked = say("human", "@Ada change the colours.");
+  clock.minutes(1);
+  cancelRequest(now(), { by: "human", id: asked.id });
+  const { items } = view();
+  assert.equal(items.length, 1, "taking it back is no message of its own");
+  assert.equal(items[0].states.some((s) => s.state === "waiting" || s.state === "needs-you"), false);
+});
+
+test("search looks in every chat and shows where the words are", (t) => {
+  const { say, now, give } = start(t);
+  say("human", "The invoice number is wrong on the last page of the export.", { chat: "ada" });
+  give("grace", "DOC-7", "Explain the export");
+  const found = (words) => findMessages(now(), words).map((m) => [m.chat, m.show, m.text]);
+  assert.deepEqual(found("EXPORT page"), [["ada", "You", "…on the last page of the export."]]);
+  assert.equal(found("doc-7").length, 1, "a task is found by its name");
+  assert.deepEqual(found("  "), []);
+  assert.deepEqual(found("nothing like this"), []);
+});
+
+test("the team as it is: who leads now, and nothing preset", (t) => {
+  const none = start(t, { manifest: { ...structuredClone(TEAM), leadership: { lead: null } } });
+  assert.deepEqual([none.view().team.lead, none.view().team.leads, none.view().team.seat], [null, null, null]);
+  assert.deepEqual(none.view().team.members.map((m) => m.role), ["", "", ""]);
+
+  const empty = start(t, { manifest: { ...structuredClone(TEAM), agents: {} } });
+  assert.equal(empty.view().chat.sub, "Nobody is in the team yet");
+
+  const { team, people } = start(t).view();
+  assert.deepEqual([team.lead, team.backup, team.chosen], ["linus", "grace", true]);
+  assert.deepEqual(team.members.map((m) => m.say), ["Not connected yet", "Not connected yet", "Not connected yet"]);
+  assert.deepEqual(people.ada, { show: "Ada", ide: null });
+});
+
+test("lines for IDEs speak to you on the page", () => {
+  for (const [before, after] of [
+    ["The user changed the team.", "You changed the team."],
+    ["Ask the user, it is the user's call.", "Ask you, it is your call."],
+    ["The user decides.", "You decide."],
+    ["Then the user reviews it.", "Then you review it."],
+    ["The user's answer counts.", "Your answer counts."],
+    ["Users of the shop", "Users of the shop"],
+  ]) assert.equal(forYou(before), after);
+});

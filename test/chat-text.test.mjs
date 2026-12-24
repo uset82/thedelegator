@@ -1,0 +1,96 @@
+/**
+ * What an IDE wrote, taken apart for the page, and who a text is for.
+ * Both run in the browser and need nothing from it to be tested.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mentionsIn, partName, whoGets } from "../lib/mentions.mjs";
+import { read, readLine, shorten } from "../templates/ui/chat-text.js";
+
+const kinds = (text) => read(text).map((b) => b.kind);
+
+test("code, bold and links inside a line", () => {
+  assert.deepEqual(readLine("Use `npm test` and **wait**."), [{ text: "Use " }, { code: "npm test" }, { text: " and " }, { bold: [{ text: "wait" }] }, { text: "." }]);
+  assert.deepEqual(readLine("my_file_name.mjs and src/**/*.js stay"), [{ text: "my_file_name.mjs and src/**/*.js stay" }]);
+  assert.deepEqual(readLine("2 * 3 * 4"), [{ text: "2 * 3 * 4" }]);
+  assert.deepEqual(readLine("``a ` b``"), [{ code: "a ` b" }]);
+});
+
+test("a link keeps its address, without the sentence around it", () => {
+  assert.deepEqual(readLine("See https://example.test/a_(b), please."), [{ text: "See " }, { link: "https://example.test/a_(b)", words: "https://example.test/a_(b)" }, { text: ", please." }]);
+  assert.deepEqual(readLine("[the guide](https://example.test/guide)"), [{ link: "https://example.test/guide", words: "the guide" }]);
+  for (const text of ["[click](javascript:alert(1))", "[x](data:text/html,hi)", "[file](file:///etc/passwd)"]) assert.equal(readLine(text).some((p) => p.link), false, text);
+});
+
+test("tags are characters like any other", () => {
+  assert.deepEqual(read("<img src=x onerror=alert(1)> **hi**"), [{ kind: "text", line: "<img src=x onerror=alert(1)> **hi**" }]);
+  assert.deepEqual(readLine("<b>no</b>"), [{ text: "<b>no</b>" }]);
+});
+
+test("paragraphs, lists, code, quotes and tables", () => {
+  assert.deepEqual(kinds("# Plan\n\nOne line\nand its end\n\n- a\n- b\n\n```js\nlet x;\n\n# not a heading\n```\n\n> said\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |"), ["head", "text", "list", "code", "quote", "rule", "table"]);
+  assert.deepEqual(read("```\nopen to the end"), [{ kind: "code", text: "open to the end" }]);
+  assert.deepEqual(read("| a | b |\n|---|---|\n| 1 |")[0].rows, [["1", ""]], "a missing cell is empty");
+  assert.deepEqual(read("a | b\nno table"), [{ kind: "text", line: "a | b\nno table" }]);
+  assert.equal(read("## Two")[0].level, 2);
+  assert.deepEqual(read(null), []);
+});
+
+test("lists keep their numbers, their depth and their boxes to tick", () => {
+  assert.deepEqual(read("3. three\n4. four")[0].items.map((i) => i.number), [3, 4]);
+  assert.deepEqual(read("- a\n  - b\n    - c")[0].items.map((i) => i.deep), [0, 1, 2]);
+  assert.deepEqual(read("- [x] done\n- [ ] open\n- [link] no box")[0].items.map((i) => [i.done, i.line]), [[true, "done"], [false, "open"], [undefined, "[link] no box"]]);
+  assert.equal(read("- a\n\n- b").length, 1, "one empty line doesn't end a list");
+  assert.deepEqual(read("- a\n  goes on")[0].items.map((i) => i.line), ["a\ngoes on"]);
+});
+
+test("a long text is folded, a short one never", () => {
+  assert.equal(shorten(read("Short.\n\n- a\n- b")), null);
+  const long = read(Array.from({ length: 60 }, (_, n) => `Paragraph ${n} says something about the work.`).join("\n\n"));
+  const start = shorten(long);
+  assert.ok(start.length > 3 && start.length < long.length / 2);
+  const code = shorten(read(`\`\`\`\n${"line\n".repeat(200)}\`\`\``));
+  assert.ok(code[0].text.split("\n").length < 40, "long code is cut by lines");
+  const words = shorten(read("word ".repeat(600)))[0].line;
+  assert.match(words, /word…$/, "never in the middle of a word");
+});
+
+test("no text takes long to read", () => {
+  const began = Date.now();
+  for (const text of ["`".repeat(20_000), "**".repeat(20_000), "[".repeat(20_000), "_a".repeat(20_000), "https://".repeat(5_000), "|".repeat(20_000), "- ".repeat(20_000), " ".repeat(50_000), "* * ".repeat(10_000), "(".repeat(10_000) + "https://a.b/" + ")".repeat(10_000)]) read(text).forEach((b) => readLine(b.line ?? b.text ?? ""));
+  assert.ok(Date.now() - began < 3000, `${Date.now() - began} ms`);
+});
+
+// ── names ────────────────────────────────────────────────────────────────────
+
+const people = [{ name: "claude", show: "Claude Code" }, { name: "claude-2", show: "Claude Code 2" }, { name: "ada", show: "Ada" }];
+
+test("who a text names: the longest name wins, and code or addresses name nobody", () => {
+  const names = (text) => mentionsIn(text, people).names;
+  assert.deepEqual(names("@Claude Code 2 and @ada."), ["claude-2", "ada"]);
+  assert.deepEqual(names("@claude-2, @Claude Code: hi"), ["claude-2", "claude"]);
+  assert.deepEqual(names("`@ada` ann@ada.test @ada/tools\n```\n@ada\n```"), []);
+  assert.deepEqual(mentionsIn("@adam @all", people), { names: [], all: true, unknown: ["adam"], spots: [{ start: 6, end: 10, name: "all" }] });
+  assert.deepEqual(names("¿Puedes mirar, @Ada?"), ["ada"]);
+});
+
+test("the name you are typing", () => {
+  const hits = (before) => partName(before, people)?.hits.map((p) => p.name) ?? null;
+  assert.deepEqual(hits("Hi @cl"), ["claude", "claude-2"]);
+  assert.deepEqual(hits("@Claude Code "), ["claude-2"]);
+  assert.deepEqual(hits("@"), ["claude", "claude-2", "ada", "all"]);
+  assert.equal(hits("@ada"), null, "it is whole");
+  assert.equal(hits("mail ann@a"), null);
+  assert.equal(hits("@ada and then"), null);
+});
+
+test("who gets it is what the box says", () => {
+  const to = (what) => whoGets({ people, ...what });
+  assert.deepEqual(to({ text: "Hi", lead: "ada" }), { names: ["ada"], all: false, answers: false });
+  assert.deepEqual(to({ text: "Hi" }), { names: ["claude", "claude-2", "ada"], all: true, answers: false }, "nobody leads: each one gets it");
+  assert.deepEqual(to({ text: "Yes", asker: "claude", lead: "ada" }), { names: ["claude"], all: false, answers: true });
+  assert.deepEqual(to({ text: "@ada look", asker: "claude" }), { names: ["ada"], all: false, answers: false }, "another name is another message");
+  assert.deepEqual(to({ text: "@all look", asker: "claude" }).answers, false);
+  assert.deepEqual(to({ text: "@ada look", chat: "claude" }).names, ["claude"], "in a chat with one IDE, that one");
+});
