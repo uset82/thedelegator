@@ -300,13 +300,17 @@ test("two members in one IDE: the model or the folder tells which", async (t) =>
   const lost = await p.hook("claude_code", "start", {}, { session: "c" });
   assert.match(text(lost), /can't tell which member of the team this window is: ada and linus/);
 
-  mkdirSync(join(p.root, "ada's folder", "src"), { recursive: true });
   const manifest = p.manifest();
   manifest.worktreeRoot = ".";
   manifest.agents.ada.worktree = "ada's folder";
   p.write("agents.manifest.json", JSON.stringify(manifest));
+  assert.equal(await who({}, "early"), "linus", "ada's folder isn't there yet, and it still isn't ada in the main one");
+  mkdirSync(join(p.root, "ada's folder", "src"), { recursive: true });
   assert.equal(await who({ cwd: join(p.root, "ada's folder", "src") }, "d"), "ada");
   assert.equal(await who({}, "e"), "linus", "and the main folder is of the one without a folder");
+  manifest.agents.linus.worktree = "linus's folder";
+  p.write("agents.manifest.json", JSON.stringify(manifest));
+  assert.equal(await who({}, "f"), "linus", "or of the one whose folder isn't there, when the other one's is");
 });
 
 test("a change of the team counts at the next step, and strangers are left alone", async (t) => {
