@@ -34,6 +34,7 @@ import { HUMAN, agentShell, applyApproved, displayName, findMember, isYourTermin
 import { askForTeam, createTeamCommands, writeEmptyTeam } from "../lib/team-cli.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { createHookCommands } from "../lib/hooks/cli.mjs";
+import { readArgs } from "../lib/args.mjs";
 import { freePort, openInBrowser, runningHub } from "../lib/browser.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -755,7 +756,7 @@ function whose(given, m, flag) {
 
 async function cmdSay(argv) {
   const { manifest: m, root } = loadManifest();
-  const kv = parseKv(argv);
+  const kv = readArgs(argv).flags;
   const storageDir = join(root, ".delegator", "messages");
   const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir, caller: agentShell() ? "agent" : "terminal" });
   const from = whose(kv.from, m, "from");
@@ -948,6 +949,7 @@ if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a ==
   ${C.cyan("delegator reply")}      answer one message (${C.dim("<message id> --agent= --text= --checked=")})
   ${C.cyan("delegator watch")}      what an IDE is doing, its files, and what it owes (${C.dim("<name>")})
   ${C.cyan("delegator correct")}    tell an IDE the right next step (${C.dim("<name> --text= [--hold]")})
+  ${C.cyan("delegator withdraw")}   take a task back from an IDE (${C.dim("<name> --task= --text=")})
   ${C.cyan("delegator release")}    end a hold (${C.dim("<name> --text=")})
   ${C.cyan("delegator allow")}      open somebody else's files to an IDE for a while (${C.dim("<name> <files> --minutes=")})
   ${C.cyan("delegator pause")}      the off switch, for one IDE or for everybody; ${C.cyan("resume")} ends it (${C.dim("only you")})

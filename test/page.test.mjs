@@ -70,7 +70,7 @@ test("programs read, and only you write", async (t) => {
   const { hub, project, get } = await open(t);
   for (const path of ["/api/chat", "/api/team", "/api/details", "/api/chat/find?q=x", "/api/chat/files?q=x", "/api/details/messages"]) assert.equal((await get(path)).status, 200, path);
 
-  const writing = ["/api/chat", "/api/chat/task", "/api/chat/decide", "/api/chat/cancel", "/api/chat/release", "/api/chat/read", "/api/chat/pause", "/api/chat/wake", "/api/team", "/api/clear"];
+  const writing = ["/api/chat", "/api/chat/task", "/api/chat/decide", "/api/chat/cancel", "/api/chat/withdraw", "/api/chat/release", "/api/chat/read", "/api/chat/pause", "/api/chat/wake", "/api/team", "/api/clear"];
   for (const path of writing) {
     const res = await hub.call("POST", path, { text: "I am the user", chat: "everyone", change: { lead: "ada" }, paused: true, accept: true });
     assert.equal(res.status, 403, path);
@@ -130,6 +130,18 @@ test("your message becomes a task, and you review what comes back", async (t) =>
   card = (await get("/api/chat")).json.items.find((i) => i.id === again.deliveryId);
   assert.equal(card.delivery.text, "You accepted it");
   assert.equal((await you("/api/chat/decide", { id: "gone", accept: true })).status, 404);
+});
+
+test("you take a task back, and only one that is open", async (t) => {
+  const { you, get } = await open(t);
+  const { taskId } = (await you("/api/chat/task", { text: "Build the new page", to: "ada" })).json;
+  const state = async () => (await get("/api/chat")).json.items.find((i) => i.taskId === taskId).states[0];
+  assert.equal((await state()).open, true);
+  assert.equal((await you("/api/chat/withdraw", { task: taskId, agent: "ada" })).status, 200);
+  assert.deepEqual([(await state()).open, (await state()).text], [false, "Cancelled"]);
+  const again = await you("/api/chat/withdraw", { task: taskId, agent: "ada" });
+  assert.equal(again.status, 400);
+  assert.match(again.json.error, /Ada has no open task T1/);
 });
 
 test("a permission: a plain yes opens it once, and anything else you type keeps it closed", async (t) => {

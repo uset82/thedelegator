@@ -156,7 +156,7 @@ export class Window {
 
   tool(name, args = {}) {
     this.tools ??= new Tools(this.t, this);
-    const signed = { delegator_assign: "sender", delegator_decide: "sender", delegator_send: "sender", delegator_correct: "sender", delegator_release: "sender", delegator_allow: "sender", delegator_watch: "sender" }[name] ?? "agent";
+    const signed = { delegator_assign: "sender", delegator_decide: "sender", delegator_send: "sender", delegator_correct: "sender", delegator_withdraw: "sender", delegator_release: "sender", delegator_allow: "sender", delegator_watch: "sender" }[name] ?? "agent";
     return this.tools.call(name, { [signed]: this.name, ...args });
   }
 

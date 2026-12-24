@@ -17,6 +17,13 @@ test("code, bold and links inside a line", () => {
   assert.deepEqual(readLine("``a ` b``"), [{ code: "a ` b" }]);
 });
 
+test("the stars of file patterns stay, wherever they are", () => {
+  const same = ["Codex has server/**. I withdrew T1, and web/** is Claude's: server/**.", "lib/*.mjs and test/*.mjs", "**/*.js, **/*.ts", "*.md and *.txt", "a ** b ** c", "2**3**4", "src/_old_/x and src/_new_/y"];
+  for (const text of same) assert.deepEqual(readLine(text), [{ text }], text);
+  assert.deepEqual(readLine("server/** and **web/** too"), [{ text: "server/** and " }, { bold: [{ text: "web/" }] }, { text: " too" }]);
+  assert.deepEqual(readLine("**Note:** *soon*, _now_"), [{ bold: [{ text: "Note:" }] }, { text: " " }, { slant: [{ text: "soon" }] }, { text: ", " }, { slant: [{ text: "now" }] }]);
+});
+
 test("a link keeps its address, without the sentence around it", () => {
   assert.deepEqual(readLine("See https://example.test/a_(b), please."), [{ text: "See " }, { link: "https://example.test/a_(b)", words: "https://example.test/a_(b)" }, { text: ", please." }]);
   assert.deepEqual(readLine("[the guide](https://example.test/guide)"), [{ link: "https://example.test/guide", words: "the guide" }]);

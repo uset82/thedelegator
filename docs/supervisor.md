@@ -122,6 +122,14 @@ hasn't been seen yet.
 delivery or a decision, both are told. After that their talk is stopped, and
 your delegator decides, or you do when it is one of the two.
 
+**Somebody is blocked.** An IDE that can't go on says why, and that becomes a
+question to whoever gave it the task, or to your delegator. When that is the
+blocked one, or nobody leads, it waits for you above the box.
+
+**A task in the wrong hands.** Your delegator takes it back and gives it to
+somebody else. So can you, with **Take it back** in the task. If an IDE leaves the
+team with work open, your delegator is told.
+
 **A file of somebody else's.** You or your delegator open it for a while:
 `delegator allow cursor "src/api/login.js" --minutes=30`. Nobody opens files for
 itself.
@@ -151,7 +159,7 @@ prints what you can add yourself.
 
 | IDE | Guided and stopped | Listens | What you do once |
 | --- | --- | --- | --- |
-| Claude Code | Yes | Beside its chat, so you can go on typing | Start a new session and allow the server `thedelegator` |
+| Claude Code | Yes | Beside its chat, so you can go on typing | Start a new session and allow the server `thedelegator`. The first time it uses a tool it asks you: choose the answer that doesn't ask again |
 | Codex | Yes | At the end of its turn | Open the folder as a trusted project. Trust the hooks with `/hooks`, or in Settings under Hooks |
 | Antigravity | Yes | At the end of its turn | Open the folder as a trusted workspace and start a new conversation |
 | Cursor | Yes. Messages come with its first tool | At the end of its turn | Restart it. Switch on `thedelegator` under Settings, MCP |
@@ -227,7 +235,7 @@ Each IDE gets these as tools (MCP), and has the same in the terminal.
 | `delegator_next` | `delegator next --agent=<name>` | the one next step, and new answers |
 | `delegator_reply` | `delegator reply <id> --agent=<name> --text="…"` | answer one message, which closes it |
 | `delegator_send` | `delegator say --from=<name> --to=<name> --text="…"` | ask or tell somebody |
-| `delegator_receipt` | `delegator receipts ack …` | say that a task is started or blocked |
+| `delegator_receipt` | `delegator receipts ack …` | say that a task is started, or what blocks it: whoever can help is asked |
 | `delegator_deliver` | `delegator deliver …` | hand in a commit with its tests |
 | `delegator_assign` | `delegator assign …` | give out a task |
 | `delegator_decide` | `delegator decide …` | accept a delivery, or ask for changes |
@@ -238,6 +246,7 @@ And for you, your delegator, and the backup while it leads:
 | --- | --- | --- |
 | `delegator_watch` | `delegator watch <name>` | what an IDE is doing, and what it owes |
 | `delegator_correct` | `delegator correct <name> --text="…" [--hold]` | the right next step. With `--hold` it stops until you let it go |
+| `delegator_withdraw` | `delegator withdraw <name> --task=<id>` | take a task back, to give it to somebody else |
 | `delegator_release` | `delegator release <name> --text="…"` | end a hold |
 | `delegator_allow` | `delegator allow <name> <files> --minutes=60` | open somebody else's files for a while |
 
