@@ -4,23 +4,23 @@
   "defaultBranch": "main",
   "worktreeRoot": "..",
 
+  "leadership": { "lead": "", "backup": "" },
+
   "shared": {
-    "owner": "claude",
-    "reason": "Touched by almost every task. One owner prevents a conflict on every merge.",
+    "owner": "",
+    "reason": "Touched by almost every task. One editor prevents a conflict on every merge. Empty: ask the user first.",
     "paths": ["package.json", "**/package.json", "Dockerfile", ".github/workflows/**", ".gitignore"]
   },
 
   "agents": {
     "claude": {
       "tool": "claude",
-      "role": "architect",
-      "title": "Architect and integrator",
-      "strengths": "Planning, architecture, design direction, review, integration",
-      "branch": "feat/architecture",
+      "role": "builder",
+      "title": "Plans and documentation",
+      "strengths": "Planning, architecture, writing, review",
+      "branch": "feat/docs",
       "worktree": "wt-claude",
-      "owns": ["docs/**", "plans/**"],
-      "reviews": true,
-      "merges": true
+      "owns": ["docs/**", "plans/**"]
     },
     "codex": {
       "tool": "codex",
