@@ -39,7 +39,7 @@ import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { createHookCommands } from "../lib/hooks/cli.mjs";
 import { readArgs } from "../lib/args.mjs";
 import { signer, thisShell } from "../lib/shell.mjs";
-import { freePort, openInBrowser, runningHub } from "../lib/browser.mjs";
+import { freePort, openInBrowser, placeToJoin, runningHub } from "../lib/browser.mjs";
 import { keepOutOfGit, stateDir } from "../lib/store.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -706,7 +706,7 @@ async function cmdBridge(argv) {
 /**
  * Is a hub already listening, and can we start one if not?
  *
- * `join` used to fail outright when nothing was serving 4141, which made the
+ * `join` used to fail outright when no hub was running, which made the
  * documented one-prompt setup untrue: an IDE pasted the prompt into a clean
  * machine and got a connection error, because the instructions never said
  * somebody has to run `chat` first. The first agent to arrive now opens the
@@ -771,7 +771,7 @@ async function cmdJoin(argv) {
   const owns = argv.find((a) => a.startsWith("--owns=") || a.startsWith("--lane="))?.split("=")[1];
   // 127.0.0.1, not localhost: the hub binds IPv4 loopback, and localhost can
   // resolve to ::1 first, which Node 18's fetch does not fall back from.
-  const url = argv.find((a) => a.startsWith("--url="))?.split("=")[1] || "http://127.0.0.1:4141";
+  const url = argv.find((a) => a.startsWith("--url="))?.split("=")[1] || (await placeToJoin(() => findProject({ root: rootFlag(argv) }).root));
 
   if (!(await ensureHub(url))) process.exit(1);
   await joinChatRoom({ agentName, role, branch, owns, serverUrl: url });
