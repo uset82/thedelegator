@@ -1100,8 +1100,8 @@ if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a ==
   ${C.cyan("delegator connect")}    start an agent's assigned turns from here (${C.dim("connect codex")})
   ${C.cyan("delegator checkpoint")} save fault-tolerant task checkpoint / yield before limits (${C.dim("--agent= --task= --yield")})
   ${C.cyan("delegator recover")}    inspect last verified SHA, dirty files & takeover safety (${C.dim("--task=")})
-  ${C.cyan("delegator reassign")}   reconcile & atomically transfer task + write lanes (${C.dim("--task= --from= --to= --lanes=")})
-  ${C.cyan("delegator transfer-lead")} rotate shared-file stewardship between co-leaders (${C.dim("--to=")})
+  ${C.cyan("delegator reassign")}   hand a task and its lanes to another IDE. What isn't safe needs your yes (${C.dim("--task= --to= --lanes= --by=")})
+  ${C.cyan("delegator transfer-lead")} the same for the shared files (${C.dim("--to= --by=")})
 
   ${C.dim("--goal=<text>        specify objective for chat / loop (chat also needs --allow-turns)")}
   ${C.dim("--port=<num>         the page's port (default: 4141; mcp --http: 4142)")}

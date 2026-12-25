@@ -113,7 +113,7 @@ The hub and the MCP server have no accounts or passwords, so they stay on this m
 - **Loopback only.** `chat` and `mcp` listen on `127.0.0.1`. `--host=<address>` (for example `--host=0.0.0.0`) is the explicit opt-in for anything wider, and the CLI warns you: anyone who can reach the port can then read the chat and post to it.
 - **Same-origin only.** The page is served by the hub, so it needs no CORS and gets none. A request with any other `Origin`, or with a `Host` other than `localhost` or `127.0.0.1` on the hub's port, gets `403`. Other pages open in your browser cannot post messages, start turns or read the history, and DNS rebinding does not get through either.
 - **No agent turns unless you ask.** A turn runs agent CLIs in your worktrees and spends the API keys in your environment, so `chat` runs turns only with `--allow-turns`. Without it the page cannot start a turn, and `chat --goal` refuses to start.
-- **You sign as yourself, and only you.** What you write on the page is yours. A program has to say which IDE it is, and can't approve work or change the team in your name.
+- **You sign as yourself, and only you.** What you write on the page is yours. A program has to say which IDE it is, and can't approve work, allow a takeover or change the team in your name.
 
 Programs already on this machine (`join`, `curl`, an agent's terminal) send no `Origin` and are let in. Loopback does not separate users who share a machine.
 
