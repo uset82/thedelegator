@@ -5,7 +5,7 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -125,6 +125,25 @@ export function makeProject(t, { manifest = TEAM, files = {}, repo = false, pref
     bus: () => new MessageBus({ storageDir, persist: true }),
     messages: () => new MessageBus({ storageDir, persist: true }).messages,
   };
+}
+
+/**
+ * The team file and everything that was written down, to compare it before and
+ * after: messages, tasks, receipts, checkpoints, questions, start permissions.
+ * Who was there and what it saw is noted at every call, so only `all` has it.
+ */
+export function records({ root }, { all = false } = {}) {
+  const out = { "agents.manifest.json": readFileSync(join(root, "agents.manifest.json"), "utf8") };
+  const walk = (dir) => {
+    for (const name of readdirSync(join(root, dir))) {
+      const path = `${dir}/${name}`;
+      if (path === ".delegator/supervision" && !all) continue;
+      if (statSync(join(root, path)).isDirectory()) walk(path);
+      else out[path] = readFileSync(join(root, path), "utf8");
+    }
+  };
+  walk(".delegator");
+  return out;
 }
 
 /** The hub on a free port, over a scratch project. */

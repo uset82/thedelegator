@@ -104,7 +104,9 @@ function makeFiveIdeWorkspace() {
     removeDir(base);
   }
 
-  return { base, mainRepo, worktrees, storageDir, manifest, mcp, call: (n, a) => mcp.callTool(n, a), cleanup };
+  /** The tools as one of them has them: what it gives up counts, because it is certain who that was. */
+  const as = (agent) => createMcpStdioHandler({ repoRoot: mainRepo, manifest, storageDir, agent }).callTool;
+  return { base, mainRepo, worktrees, storageDir, manifest, mcp, call: (n, a) => mcp.callTool(n, a), as, cleanup };
 }
 
 test("5 equal co-leaders: any peer can delegate and close peer reviews, while self-approval is forbidden", async () => {
@@ -198,7 +200,7 @@ test("fault-tolerant failover: blocks unsafe takeover of active/dirty agent, all
     git(["commit", "-qm", "wip(train): scaffold step state"], ws.worktrees.claude);
     const claudeSha = git(["rev-parse", "HEAD"], ws.worktrees.claude);
 
-    const ckpt = await ws.call("delegator_checkpoint", {
+    const ckpt = await ws.as("claude")("delegator_checkpoint", {
       agent: "claude",
       taskId: "T1",
       sha: claudeSha,
@@ -329,7 +331,7 @@ test("crash takeover with the user's approval pauses incumbent auto-start consen
     assert.ok(readConsent(where).agents.codex.pausedAt, "incumbent auto-start must be paused on crash takeover");
 
     // Rotate shared-file stewardship from antigravity to claude
-    const leadRes = await ws.call("delegator_transfer_lead", {
+    const leadRes = await ws.as("antigravity")("delegator_transfer_lead", {
       fromAgent: "antigravity",
       toAgent: "claude",
       by: "antigravity",

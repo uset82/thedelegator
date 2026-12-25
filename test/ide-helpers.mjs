@@ -90,9 +90,12 @@ export const SPEAKS = {
   dsh: { ...likeClaude },
 };
 
+/** What each IDE calls itself when it connects to the team's tools. WorkBuddy gives the name of the entry in its settings. */
+export const CLIENTS = { claude_code: "claude-code", codex: "codex-mcp-client", antigravity: "antigravity-client", cursor: "cursor-vscode", zcode: "zcode", workbuddy: "thedelegator", dsh: "dsh-mcp-client" };
+
 /** The team's tools as an IDE gets them: the real program, over its pipe. */
 class Tools {
-  constructor(t, { root, folder, bare }) {
+  constructor(t, { ide, root, folder, bare }) {
     this.child = spawn(process.execPath, [CLI, "mcp", ...(bare ? [] : [`--root=${root}`])], { cwd: folder, env: cleanEnv(), stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     this.waiting = new Map();
     this.n = 0;
@@ -102,7 +105,7 @@ class Tools {
       this.waiting.delete(said.id);
     });
     atEnd(t, () => stop(this.child));
-    this.ready = this.ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+    this.ready = this.ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: CLIENTS[ide] ?? "test", version: "1" } });
   }
 
   ask(method, params) {

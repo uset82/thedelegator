@@ -85,6 +85,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An IDE could take over a task or the shared files, close a review or cancel a task
   in your name. Only your click on the page or your own terminal counts now, and
   each yes is good for one takeover.
+- An IDE could also do that in the name of another IDE: give up its task or its files
+  and take them, read its messages in its place, or review its own work. The name has
+  to fit the IDE that calls now. When it can't be told who calls, nothing counts as
+  given up, and you are asked.
+- What an IDE gave up stayed free for the others even after it went on with it. Now it
+  counts until then.
 
 ### Added — tracked work (docs/v2-contract.md)
 

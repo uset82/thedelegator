@@ -88,6 +88,11 @@ assigned ─► received ─► starting ─► working ─► delivered ─► 
    was lost, look for the original turn (Codex: the `clientId` we sent). Found → bind
    it. Not found → `needs_intervention`. Never start another one automatically.
 4. **No empty commits** to justify a test. The delivery names the tested SHA.
+5. **The name fits the caller** (`lib/caller.mjs`). Tools and commands refuse the
+   name of a member that works in another IDE than the one that calls. When it isn't
+   certain who calls, a checkpoint with `yielded` (`sure: false`) or a receipt that
+   says `blocked` (`unsure: true`) doesn't free the task: the owner is asked.
+6. **A yield ends when that agent goes on** with the task, or gets it again.
 
 ## Start permission (`lib/consent.mjs`)
 

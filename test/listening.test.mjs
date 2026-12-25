@@ -142,7 +142,8 @@ test("you look at what an IDE is told: it has still to read it, and it isn't the
 
 test("the terminal has the same: every command a prompt names works", (t) => {
   const p = setup(t);
-  const run = (...args) => cli(p.root, args, { env: { DELEGATOR_AGENT: "grace" } });
+  const shell = (name) => (...args) => cli(p.root, args, { env: { DELEGATOR_AGENT: name } });
+  const run = shell("grace");
   const q = p.say("ada", "@grace which page comes first?");
   const next = run("next", "--agent=grace");
   assert.match(next.out, /Ada waits for your answer/);
@@ -152,7 +153,7 @@ test("the terminal has the same: every command a prompt names works", (t) => {
   assert.match(run("withdraw", "ada", "--from=grace", "--task=T7").out, /Ada no longer has T7/);
   assert.match(run("withdraw", "ada", "--from=grace", "--task=T7").err, /Ada has no open task T7/);
   p.say("human", "The total is wrong. Get it fixed.");
-  assert.match(run("next", "--agent=linus").out, /The user waits for your answer[^\n]*\nThe user wrote this in the team's chat\. It counts as much[\s\S]*assign --from=linus --to=<name> --task=T8 [\s\S]*\nDo this: .*reply msg_/, "the user's own words come with what they are worth");
+  assert.match(shell("linus")("next", "--agent=linus").out, /The user waits for your answer[^\n]*\nThe user wrote this in the team's chat\. It counts as much[\s\S]*assign --from=linus --to=<name> --task=T8 [\s\S]*\nDo this: .*reply msg_/, "the user's own words come with what they are worth");
   assert.match(run("next", "--agent=grace").out, /Nothing waits for you/);
   assert.match(cli(p.root, ["next", "--agent=ada"]).out, /Grace answered “@grace which page comes first\?”:\nThe start page\.\nChecked: read docs\/plan\.md\nGo on with that now/);
   assert.match(run("next").out, /Nothing waits for you/, "its own shell says who it is");
