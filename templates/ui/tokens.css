@@ -152,7 +152,7 @@
   margin-top: 4px;
 }
 
-/* The names, the heads and the sum stay when you scroll. Lines belong to the cells here, or they would scroll away. */
+/* The names, the heads and the sum stay when you scroll. Lines belong to the cells here, or they would scroll away. They stop one pixel past the edge: at 125 or 150 % a gap stays open right at it, and what scrolls by shows there. */
 .matrix {
   max-height: max(340px, calc(100dvh - 290px));
   overflow: auto;
@@ -189,18 +189,18 @@
 }
 .matrix thead th {
   position: sticky;
-  top: 0;
+  top: -1px;
   z-index: 2;
 }
 .matrix tfoot tr > * {
   position: sticky;
-  bottom: 0;
+  bottom: -1px;
   z-index: 2;
   font-weight: var(--medium);
 }
 .matrix tr > :first-child {
   position: sticky;
-  left: 0;
+  left: -1px;
   z-index: 1;
 }
 .matrix tr > th:first-child {
@@ -321,7 +321,7 @@
   }
   .shares tr > :first-child {
     position: sticky;
-    left: 0;
+    left: -1px;
     border-right: 1px solid var(--line);
     background: var(--card);
   }
