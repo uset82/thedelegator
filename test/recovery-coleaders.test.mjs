@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { grantConsent, readConsent } from "../lib/consent.mjs";
 import { assertDisjoint } from "../lib/lanes.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
+import { answerProposal } from "../lib/takeover.mjs";
 import { childEnv } from "./helpers.mjs";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "delegator.mjs");
@@ -33,7 +34,7 @@ function makeFiveIdeWorkspace() {
     worktreeRoot: "..",
     leadership: {
       mode: "collaborative",
-      owner: "Carlos Carpio",
+      owner: "Sam Example",
     },
     shared: {
       owner: "antigravity",
@@ -177,19 +178,20 @@ test("fault-tolerant failover: blocks unsafe takeover of active/dirty agent, all
     mkdirSync(join(ws.worktrees.claude, "internal", "train"), { recursive: true });
     writeFileSync(join(ws.worktrees.claude, "internal", "train", "loop.go"), "package train\n// partial\n", "utf8");
 
-    // 2. Premature takeover by Codex MUST be refused (fresh heartbeat + dirty worktree + active working state)
-    await assert.rejects(
-      () =>
-        ws.call("delegator_reassign", {
-          taskId: "T1",
-          fromAgent: "claude",
-          toAgent: "codex",
-          by: "codex",
-          lanes: ["internal/train/**"],
-          reason: "token_limit",
-        }),
-      /Takeover refused/,
-    );
+    // 2. Premature takeover by Codex MUST NOT happen (fresh heartbeat + dirty worktree + active working state): the user is asked
+    const early = await ws.call("delegator_reassign", {
+      taskId: "T1",
+      fromAgent: "claude",
+      toAgent: "codex",
+      by: "codex",
+      lanes: ["internal/train/**"],
+      reason: "token_limit",
+    });
+    assert.equal(early.reassigned, false);
+    assert.equal(early.why.length, 3);
+    const { reconciliation } = await ws.call("delegator_recover_inspect", { taskId: "T1" });
+    assert.match(reconciliation.error, /Takeover refused/);
+    assert.deepEqual(JSON.parse(readFileSync(join(ws.mainRepo, "agents.manifest.json"), "utf8")), ws.manifest);
 
     // 3. Claude commits clean partial progress and records a voluntary yield checkpoint before token exhaustion
     git(["add", "internal/train/loop.go"], ws.worktrees.claude);
@@ -277,7 +279,7 @@ test("fault-tolerant failover: blocks unsafe takeover of active/dirty agent, all
   }
 });
 
-test("crash takeover with owner approval pauses incumbent auto-start consent and rotates shared.owner stewardship safely", async () => {
+test("crash takeover with the user's approval pauses incumbent auto-start consent and rotates shared.owner stewardship safely", async () => {
   const ws = makeFiveIdeWorkspace();
   try {
     grantConsent({
@@ -296,7 +298,7 @@ test("crash takeover with owner approval pauses incumbent auto-start consent and
     });
     await ws.call("delegator_heartbeat", { agent: "codex", state: "thinking", taskId: "C1" });
 
-    // Non-owner cannot force approvedByOwner override
+    // An IDE can't say that the user approved it
     await assert.rejects(
       () =>
         ws.call("delegator_reassign", {
@@ -307,23 +309,24 @@ test("crash takeover with owner approval pauses incumbent auto-start consent and
           approvedByOwner: true,
           reason: "ide_crash",
         }),
-      /requires owner authorization/,
+      /Only the user can approve a takeover/,
     );
 
-    // Owner approves crash takeover -> pauses codex auto-start consent so a recovering connector cannot double-run
-    const res = await ws.call("delegator_reassign", {
+    // The user approves crash takeover -> pauses codex auto-start consent so a recovering connector cannot double-run
+    const where = { repoRoot: ws.mainRepo, storageDir: ws.storageDir };
+    const { asked } = await ws.call("delegator_reassign", {
       taskId: "C1",
       fromAgent: "codex",
       toAgent: "workbuddy",
-      by: "owner",
-      approvedByOwner: true,
+      by: "workbuddy",
       lanes: ["internal/compute/**"],
       reason: "ide_crash",
     });
-    assert.equal(res.reassigned, true);
-    assert.equal(res.pausedIncumbentConsent, true);
-    const consent = readConsent({ repoRoot: ws.mainRepo, storageDir: ws.storageDir });
-    assert.ok(consent.agents.codex.pausedAt, "incumbent auto-start must be paused on crash takeover");
+    assert.equal(readConsent(where).agents.codex.pausedAt ?? null, null, "a question alone pauses nothing");
+    const { accepted, manifest } = answerProposal({ ...where, id: asked, accept: true, yours: true });
+    assert.equal(accepted, true);
+    assert.ok(manifest.agents.workbuddy.owns.includes("internal/compute/**"));
+    assert.ok(readConsent(where).agents.codex.pausedAt, "incumbent auto-start must be paused on crash takeover");
 
     // Rotate shared-file stewardship from antigravity to claude
     const leadRes = await ws.call("delegator_transfer_lead", {

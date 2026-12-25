@@ -325,7 +325,9 @@ export function askCard(ui, v, asks, n) {
   if (!a) return null;
   // "Codex asks you": the name first, then what it wants.
   const by = a.title.startsWith(`${a.show} `) ? a.show : "";
-  const [before, after] = a.taskId && a.title.includes(a.taskId) ? a.title.slice(by.length).split(a.taskId) : [a.title.slice(by.length), null];
+  // The task is a link where its name stands. Nothing of the title gets lost, whatever a task is called.
+  const at = a.taskId ? a.title.indexOf(a.taskId, by.length) : -1;
+  const [before, after] = at < 0 ? [a.title.slice(by.length), null] : [a.title.slice(by.length, at), a.title.slice(at + a.taskId.length)];
   const task = a.taskId && (ui.task === a.taskId ? (after === null ? null : a.taskId) : h("a", { href: `#tasks/${a.taskId}` }, a.taskId));
   const choose = (o, i) => ({ act: "choose", data: { ask: a.id, option: i }, say: o.label });
   const extra = [a.kind === "review" && quiet("changes", "See what changed", { id: a.id }), a.long && quiet("show", "Read all of it", { id: a.id })].filter(Boolean);
@@ -469,7 +471,7 @@ export function teamPage(ui, v, extra) {
     team.notice && h("section", { class: "card box-note" }, h("p", null, icon("alert-circle", "is-needs-you"), h("span", null, "agents.manifest.json was changed outside this page. It says ", team.notice.changes, ". Your choice counts until you accept that.")), h("div", { class: "acts" }, strong("team-file", "Keep my choice", { file: "keep" }), button("team-file", "Use what the file says", { file: "accept" }))),
     team.older && h("section", { class: "card box-note" }, h("p", null, icon("info-circle"), h("span", null, team.older)), h("div", { class: "acts" }, button("keep-lead", `Keep ${names.find(([n]) => n === team.lead)?.[1] ?? team.lead}`, { lead: team.lead }))),
     team.seat && h("section", { class: "card box-note" }, h("p", null, icon("info-circle"), h("span", null, team.seat))),
-    team.proposals.map((p) => h("section", { class: "card box-note", key: `p-${p.id}` }, h("p", null, icon("users"), h("span", null, h("b", null, `${p.by} proposes: `), p.said, p.why && ` ${p.why}`)), h("div", { class: "acts" }, strong("proposal", "Accept", { id: p.id, accept: "true" }), button("proposal", "Keep the team as it is", { id: p.id, accept: "false" })))),
+    team.proposals.map((p) => h("section", { class: "card box-note", key: `p-${p.id}` }, h("p", null, icon("users"), h("span", null, h("b", null, `${p.title}. `), p.text)), h("div", { class: "acts" }, strong("proposal", p.yes, { id: p.id, accept: "true" }), button("proposal", p.no, { id: p.id, accept: "false" })))),
     ui.wrong?.at === "team" && h("p", { class: "wrong", role: "alert" }, ui.wrong.say),
 
     team.members.length > 0 && h("h2", null, "Who leads"),

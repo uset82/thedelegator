@@ -137,6 +137,11 @@ another question open about the same task, both stand there together.
 somebody else. So can you, with **Take it back** in the task. If an IDE leaves the
 team with work open, your delegator is told.
 
+**An IDE takes over.** What another IDE gave up, or shows no sign of working on, it
+gets at once. Otherwise you are asked: who wants what from whom, and why it isn't
+safe by itself. **Allow it once** counts for that one takeover, and a no holds for an
+hour. Only the page and your own terminal can allow it, never an IDE that says you did.
+
 **A file of somebody else's.** An IDE that has to edit one itself asks your
 delegator, or you: then **Allow it for an hour** waits above the box. In a terminal
 it is `delegator allow cursor "src/api/login.js" --minutes=30`. Nobody opens files

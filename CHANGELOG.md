@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   go on without a connection and bring the results together later. Needs Node 22.15.
 - **Hand-overs**: `delegator checkpoint`, `recover`, `reassign` and `transfer-lead` pass
   a task or the shared files to another IDE, so that two never own the same files.
+  While the other one may still be at work, you are asked first.
 - A project can have a report of its own, `lib/report.local.mjs`. Git and the npm
   package leave it out.
 
@@ -80,6 +81,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - What only you decide (the team, permissions, the off switch) is refused in the
   shells that IDEs mark as their agents', and each use of the off switch shows in
   the chat.
+- An IDE could take over a task or the shared files, close a review or cancel a task
+  in your name. Only your click on the page or your own terminal counts now, and
+  each yes is good for one takeover.
 
 ### Added — tracked work (docs/v2-contract.md)
 
