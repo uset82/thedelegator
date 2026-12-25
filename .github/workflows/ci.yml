@@ -32,6 +32,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Only what is in git goes into the package
+        run: node test/package.check.mjs
+
       - name: Pack
         run: echo "TARBALL=$(npm pack --silent)" >> "$GITHUB_ENV"
 
@@ -50,6 +53,8 @@ jobs:
           # `prompts` exercises lib/ and templates/ together — the paths most
           # likely to be missing from a published package.
           npx delegator prompts codex | grep -q "YOU OWN"
+          # The name of the package has to work too: it is what IDEs are told to run.
+          test "$(npx thedelegator --version)" = "$(node -p "require('$GITHUB_WORKSPACE/package.json').version")"
           echo "packaged CLI works"
 
       - name: Overlapping lanes must be fatal
