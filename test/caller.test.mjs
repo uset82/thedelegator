@@ -190,7 +190,8 @@ test("an IDE that goes on with what it gave up has it again", async (t) => {
 });
 
 test("the same with commands in its own shell, or by you in your terminal", async (t) => {
-  const { project, held, questions } = await start(t);
+  // A test before this one may have moved the clock of this process, and commands have their own.
+  const { project, held, questions } = await start(t, team(), { real: true });
   const commit = () => git(project.root, "commit", "-qam", "the team file says who has what");
   const steps = [
     ["ada", ["checkpoint", "--task=T1", "--yield", "--text=I give it up"]],
