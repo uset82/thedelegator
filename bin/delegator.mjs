@@ -41,6 +41,7 @@ import { readArgs } from "../lib/args.mjs";
 import { signer, thisShell } from "../lib/shell.mjs";
 import { freePort, openInBrowser, placeToJoin, runningHub } from "../lib/browser.mjs";
 import { keepOutOfGit, stateDir } from "../lib/store.mjs";
+import { VERSION } from "../lib/version.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANIFEST = "agents.manifest.json";
@@ -1058,6 +1059,11 @@ const commands = {
   },
 };
 
+if (["--version", "-v", "version"].includes(typed)) {
+  console.log(VERSION);
+  process.exit(0);
+}
+
 // `--help` after a command only explains, whatever the command would do.
 if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a === "--help" || a === "-h"))) {
   console.log(`${C.bold("the delegator")} — coordination-free parallelism for AI coding agents
@@ -1119,6 +1125,9 @@ if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a ==
   ${C.dim("--agent=<name>       override branch→agent detection")}
   ${C.dim("--base=<ref>         compare against something other than origin/<default>")}
   ${C.dim("--out=<dir>          write prompts to files instead of stdout")}
+  ${C.dim("--version            which version this is")}
+
+  The guides (docs/): https://github.com/uset82/thedelegator/tree/main/docs
 `);
   process.exit(0);
 }
