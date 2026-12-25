@@ -50,6 +50,9 @@ Open **Team** in the page, or write it where you are:
   is waiting. It hands back at the delegator's first sign.
 - One IDE can be in the team twice, for example a strong model that leads and a
   fast one that builds. Give each its own model or its own folder.
+- TheDelegator has to know which IDE somebody works in. It takes that from the
+  name (`codex`, `claude`, `cursor-fast`). With another name, say it once:
+  `delegator team add builder --ide=codex`.
 - TheDelegator can't switch the model of an IDE. When another one runs, that
   window keeps its files but doesn't lead or review, and you are told.
 - Only you change the team. An IDE can propose a change, and you accept it in
@@ -137,10 +140,20 @@ another question open about the same task, both stand there together.
 somebody else. So can you, with **Take it back** in the task. If an IDE leaves the
 team with work open, your delegator is told.
 
-**An IDE takes over.** What another IDE gave up, or shows no sign of working on, it
-gets at once. Otherwise you are asked: who wants what from whom, and why it isn't
-safe by itself. **Allow it once** counts for that one takeover, and a no holds for an
-hour. Only the page and your own terminal can allow it, never an IDE that says you did.
+**An IDE takes over.** What another IDE gave up and didn't go on with, or shows no sign
+of working on, it gets at once. Otherwise you are asked: who wants what from whom, and
+why it isn't safe by itself. **Allow it once** counts for that one takeover, and a no
+holds for an hour. Only the page and your own terminal can allow it, never an IDE that
+says you did.
+
+**Each IDE signs as itself.** An IDE says which one it is when it connects, and marks
+the shells that it opens. If it uses the name of another IDE, it is told its own name
+and nothing changes. So it can't give up a task for somebody else, answer for them or
+review its own work under another name. It may look at the messages of another one, and
+they stay unread. When it can't be told who calls, for example a script or an IDE that
+TheDelegator doesn't know, names count as they are, except for one thing: a task or
+files that are given up that way aren't free. You are asked, and you see that it isn't
+certain who that was.
 
 **A file of somebody else's.** An IDE that has to edit one itself asks your
 delegator, or you: then **Allow it for an hour** waits above the box. In a terminal
@@ -212,6 +225,9 @@ Or `team: pause` in the chat of a connected IDE. An IDE can't use it.
 - It isn't a security wall. An IDE can still change a file with a shell command.
   That is noticed at the commit, and at the end of the turn when the IDE works
   in a folder of its own.
+- Names aren't passwords either. They are checked for an IDE that mixes them up or
+  takes a short cut. A program that pretends to be another IDE, or that writes to the
+  page's address by itself, isn't recognised.
 - The page opens on this PC only. Messages are shown as plain text.
 - From the hooks it keeps ids, file names, times and the model. Your prompts
   aren't saved, except what you write to the team. It all stays in
@@ -260,6 +276,9 @@ Each IDE gets these as tools (MCP), and has the same in the terminal.
 - What goes to one IDE alone has to be answered. To everybody, or with
   `--type=progress_report`, it is news.
 - In an IDE's own shell a command knows whose it is, so the name can be left out.
+  The name of another IDE is refused, except to look: `delegator inbox --for=<name> --peek`.
+- An IDE that TheDelegator doesn't know gets its name in its own settings: start the
+  server there with `delegator mcp --agent=<name>`.
 - Whoever answers a question for files opens them with `delegator_allow`. A yes in
   words opens nothing.
 - From your own terminal, `delegator next --agent=<name>` is only a look: the IDE

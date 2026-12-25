@@ -114,6 +114,7 @@ The hub and the MCP server have no accounts or passwords, so they stay on this m
 - **Same-origin only.** The page is served by the hub, so it needs no CORS and gets none. A request with any other `Origin`, or with a `Host` other than `localhost` or `127.0.0.1` on the hub's port, gets `403`. Other pages open in your browser cannot post messages, start turns or read the history, and DNS rebinding does not get through either.
 - **No agent turns unless you ask.** A turn runs agent CLIs in your worktrees and spends the API keys in your environment, so `chat` runs turns only with `--allow-turns`. Without it the page cannot start a turn, and `chat --goal` refuses to start.
 - **You sign as yourself, and only you.** What you write on the page is yours. A program has to say which IDE it is, and can't approve work, allow a takeover or change the team in your name.
+- **An IDE signs as itself too.** The tools and commands recognise the IDE that calls and refuse the name of another one. When they can't tell which IDE it is, nothing counts as given up: you are asked.
 
 Programs already on this machine (`join`, `curl`, an agent's terminal) send no `Origin` and are let in. Loopback does not separate users who share a machine.
 

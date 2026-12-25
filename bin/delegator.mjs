@@ -38,7 +38,7 @@ import { askForTeam, createTeamCommands, writeEmptyTeam } from "../lib/team-cli.
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { createHookCommands } from "../lib/hooks/cli.mjs";
 import { readArgs } from "../lib/args.mjs";
-import { signer } from "../lib/shell.mjs";
+import { signer, thisShell } from "../lib/shell.mjs";
 import { freePort, openInBrowser, runningHub } from "../lib/browser.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -808,10 +808,10 @@ function parseKv(argv) {
   );
 }
 
-/** Whose name a command uses: the one given, the IDE's whose shell this is, or yours. */
-function whose(given, m, flag, root) {
+/** Whose name a command uses: the one given, the IDE's whose shell this is, or yours. An IDE may `look` at somebody else's messages. */
+function whose(given, m, flag, root, look = false) {
   try {
-    const name = signer(given, { manifest: m, root, storageDir: join(root, ".delegator", "messages") }, flag);
+    const name = (look && findMember(given, m)) || signer(given, { manifest: m, root, storageDir: join(root, ".delegator", "messages") }, flag);
     const found = name === HUMAN ? HUMAN : findMember(name, m);
     if (found) return found;
     throw new Error(`Nobody here is called "${name}". Valid names: ${validNames(m)}.`);
@@ -836,7 +836,7 @@ async function cmdSay(argv) {
   const { manifest: m, root } = loadManifest();
   const { flags: kv, words } = readArgs(argv);
   const storageDir = join(root, ".delegator", "messages");
-  const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir, caller: agentShell() ? "agent" : "terminal" });
+  const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir, caller: agentShell() ? "agent" : "terminal", seen: thisShell() });
   const from = whose(kv.from ?? kv.agent, m, "from", root);
   const said = toAndText(kv, words, m);
 
@@ -873,8 +873,8 @@ async function cmdInbox(argv) {
   const { manifest: m, root } = loadManifest();
   const kv = parseKv(argv);
   const storageDir = join(root, ".delegator", "messages");
-  const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
-  const agent = whose(kv.for ?? kv.agent, m, "for", root);
+  const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir, seen: thisShell() });
+  const agent = whose(kv.for ?? kv.agent, m, "for", root, Boolean(kv.peek || kv.id));
   const res = await handler.callTool("delegator_inbox", { agent, peek: Boolean(kv.peek), limit: Number(kv.limit) || 25, messageId: typeof kv.id === "string" ? kv.id : undefined });
   if (!res.messages.length) {
     console.log(C.dim(`(no unread messages for ${agent === HUMAN ? "you" : agent})`));
@@ -894,8 +894,8 @@ async function cmdWait(argv) {
   const { manifest: m, root } = loadManifest();
   const kv = parseKv(argv);
   const storageDir = join(root, ".delegator", "messages");
-  const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir });
-  const agent = whose(kv.for ?? kv.agent, m, "for", root);
+  const handler = createMcpStdioHandler({ repoRoot: root, manifest: m, storageDir, seen: thisShell() });
+  const agent = whose(kv.for ?? kv.agent, m, "for", root, Boolean(kv.peek));
   const types = typeof kv.types === "string" ? kv.types.split(",").filter(Boolean) : undefined;
   const res = await handler.callTool("delegator_wait", {
     agent,

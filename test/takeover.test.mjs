@@ -6,7 +6,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { judgeCommit } from "../lib/commit-rules.mjs";
@@ -20,7 +20,7 @@ import { readReceipts } from "../lib/receipts.mjs";
 import { strayFiles, superviseOnce } from "../lib/supervisor.mjs";
 import { closeProposal, readProposal, undoTeamChange } from "../lib/team.mjs";
 import { createTeamCommands } from "../lib/team-cli.mjs";
-import { TEAM, cli, fakeClock, git, makeProject, startHub } from "./team-helpers.mjs";
+import { TEAM, cli, fakeClock, git, makeProject, records, startHub } from "./team-helpers.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const team = (extra = {}) => ({ ...structuredClone(TEAM), shared: { owner: "ada", paths: ["package.json"] }, ...extra });
@@ -32,13 +32,15 @@ async function start(t, { manifest = team(), quiet = false } = {}) {
   const where = { repoRoot: project.root, storageDir: project.storageDir };
   const ide = createMcpStdioHandler({ ...where, manifest });
   const call = (tool, args) => ide.callTool(tool, args);
+  /** The tools as one of them has them. What somebody gives up only counts when it is certain who that was: see caller.test.mjs. */
+  const as = (agent) => createMcpStdioHandler({ ...where, manifest, agent }).callTool;
   await call("delegator_assign", { sender: "grace", receiver: "ada", taskId: "T1", content: "Build the login page" });
   if (!quiet) {
     await call("delegator_receipt", { agent: "ada", taskId: "T1", state: "started" });
     await call("delegator_heartbeat", { agent: "ada", state: "editing", taskId: "T1" });
     project.write("pages/login.js", "new\n");
   }
-  return { project, where, call, has: async () => (await call("delegator_assignments", {})).assignments.map((a) => [a.taskId, a.agent, a.state]).sort() };
+  return { project, where, call, as, has: async () => (await call("delegator_assignments", {})).assignments.map((a) => [a.taskId, a.agent, a.state]).sort() };
 }
 
 /** The page: what it shows you, what you click there, and the same sent by a program. */
@@ -54,22 +56,6 @@ async function openPage(t, project) {
 }
 
 const card = ({ title, text, options }) => ({ title, text, options: options.map((o) => o.label) });
-
-/** All that a takeover can change: the team file, messages, tasks, receipts, checkpoints, questions and start permissions. */
-function records({ root }) {
-  const out = { "agents.manifest.json": readFileSync(join(root, "agents.manifest.json"), "utf8") };
-  const walk = (dir) => {
-    for (const name of readdirSync(join(root, dir))) {
-      const path = `${dir}/${name}`;
-      // Who was there, and what it saw, is noted at every call.
-      if (path === ".delegator/supervision") continue;
-      if (statSync(join(root, path)).isDirectory()) walk(path);
-      else out[path] = readFileSync(join(root, path), "utf8");
-    }
-  };
-  walk(".delegator");
-  return out;
-}
 
 test("an IDE can't say that the user approved it", async (t) => {
   const { project, call, has } = await start(t);
@@ -191,7 +177,7 @@ test("your click on the page allows it: this takeover, once", async (t) => {
 
 test("your no changes nothing, and it holds", async (t) => {
   const clock = fakeClock(t);
-  const { project, call, has } = await start(t);
+  const { project, call, as, has } = await start(t);
   const { view, say, click } = await openPage(t, project);
   const no = await click((await call("delegator_reassign", WISH)).asked, false);
   assert.deepEqual([no.status, no.json.changed], [200, ["Ada keeps T1."]]);
@@ -224,13 +210,13 @@ test("your no changes nothing, and it holds", async (t) => {
 
   // What Ada gives up itself is free.
   await click(third.asked, false);
-  await call("delegator_checkpoint", { agent: "ada", taskId: "T1", yielded: true, summary: "I can't go on" });
+  await as("ada")("delegator_checkpoint", { agent: "ada", taskId: "T1", yielded: true, summary: "I can't go on" });
   assert.equal((await call("delegator_reassign", WISH)).reassigned, true);
 });
 
 test("your no holds for the shared files too, until the one who has them gives them away", async (t) => {
   const clock = fakeClock(t);
-  const { project, call } = await start(t, { quiet: true });
+  const { project, call, as } = await start(t, { quiet: true });
   const { click } = await openPage(t, project);
   await call("delegator_heartbeat", { agent: "ada", state: "editing" });
   const wish = { toAgent: "linus" };
@@ -238,7 +224,7 @@ test("your no holds for the shared files too, until the one who has them gives t
   clock.minutes(20);
   await assert.rejects(call("delegator_transfer_lead", wish), /The user said no to that: Ada keeps the shared files\./);
   assert.equal(project.manifest().shared.owner, "ada");
-  assert.equal((await call("delegator_transfer_lead", { ...wish, by: "ada" })).transferred, true);
+  assert.equal((await as("ada")("delegator_transfer_lead", { ...wish, by: "ada" })).transferred, true);
 });
 
 test("of two answers at the same moment only the first counts", async (t) => {
@@ -317,9 +303,9 @@ test("cancelling somebody's task from an IDE's shell is no way around you", asyn
 });
 
 test("naming somebody else as the one who has it is no way around you", async (t) => {
-  const { project, call } = await start(t);
+  const { project, call, as } = await start(t);
   // As if it had been Linus's task, and Linus had given it up.
-  await call("delegator_checkpoint", { agent: "linus", taskId: "T1", yielded: true, summary: "I give it up" });
+  await as("linus")("delegator_checkpoint", { agent: "linus", taskId: "T1", yielded: true, summary: "I give it up" });
   const before = records(project);
   await assert.rejects(call("delegator_reassign", { taskId: "T1", fromAgent: "linus", toAgent: "grace", by: "linus" }), /T1 is with Ada, not with Linus/);
   await assert.rejects(call("delegator_transfer_lead", { fromAgent: "grace", toAgent: "linus", by: "grace" }), /The shared files are with Ada, not with Grace/);
@@ -328,11 +314,11 @@ test("naming somebody else as the one who has it is no way around you", async (t
 });
 
 test("what the other one gave up changes hands at once, and an older question about it is gone", async (t) => {
-  const { project, call, has } = await start(t);
+  const { project, call, as, has } = await start(t);
   const { view, click } = await openPage(t, project);
   const { asked } = await call("delegator_reassign", WISH);
   git(project.root, "commit", "-qam", "half of the login page");
-  await call("delegator_checkpoint", { agent: "ada", taskId: "T1", yielded: true, summary: "The form is there, the checks are missing." });
+  await as("ada")("delegator_checkpoint", { agent: "ada", taskId: "T1", yielded: true, summary: "The form is there, the checks are missing." });
   const done = await call("delegator_reassign", WISH);
   assert.deepEqual([done.reassigned, done.reconciliationMode, done.movedLanes], [true, "voluntary_yield", ["pages/**"]]);
 
