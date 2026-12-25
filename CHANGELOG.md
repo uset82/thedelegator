@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-25
+
+The first version on npm with the team chat: one page where you write to your IDEs
+and they answer, and where you choose which one leads.
+
+### If you come from 0.3.0
+
+- `init`, `doctor`, `check`, `status` and `prompts` still work, and your manifest
+  works as it is. `check` gives the same answers with the same exit codes.
+- **The lane check on GitHub works now.** If you copied `templates/lane-check.yml`,
+  it failed every pull request, the good ones too. You don't have to change it: it
+  fetches the newest version by itself, unless you pinned one.
+- `prompts` writes a new text for each agent, and one for the leader too. Run it again.
+- The new commands keep their files in `.delegator/`. Git leaves that folder out.
+- To begin: `npx thedelegator open`, then `npx thedelegator install-hooks`.
+
 ### Added — one chat, the team you choose, and control (docs/supervisor.md)
 
 - **You choose the delegator**, the backup and who does what: on the Team screen,
@@ -22,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Antigravity, Cursor and ZCode, and prepared but untested with the real apps,
   WorkBuddy and DeepSeek. They get their messages at each turn, can't forget an open
   question when they finish, and go on listening for about 10 minutes.
+- **Any other IDE or agent can join** with one command (`delegator join`), or through
+  the MCP server (`delegator mcp`). The first one to join opens the room.
 - **A supervisor without AI tokens.** Late answers and reviews, edits in somebody
   else's files, the same task with two IDEs, and two IDEs in circles: a correction
   with the exact next step, two reminders, then a hold, then your delegator, then you.
@@ -33,64 +51,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - For IDEs: `delegator_next`, `delegator_reply`, and for the one who leads
   `delegator_watch`, `delegator_correct`, `delegator_release`, `delegator_allow`,
   with the same commands in the terminal.
-
-### Added — tokens, two PCs and hand-overs
-
-- **Tokens per task and IDE**: `delegator usage`, and **Tokens** in Details, at
-  `/tokens.html`: who used how many, for which task, in the last days or on one PC,
-  and which numbers are estimated or missing. The hub reads the logs your IDEs keep on
-  this PC and saves only numbers, never your chats. `--no-telemetry-logs` turns it off.
-- **Two PCs** (`delegator device`, docs/devices.md): pair them, reserve separate tasks,
-  go on without a connection and bring the results together later. Needs Node 22.15.
-- **Hand-overs**: `delegator checkpoint`, `recover`, `reassign` and `transfer-lead` pass
-  a task or the shared files to another IDE, so that two never own the same files.
-  While the other one may still be at work, you are asked first.
-- A project can have a report of its own, `lib/report.local.mjs`. Git and the npm
-  package leave it out.
-
-### Changed
-
-- The page at `/` is the team chat. The former console is **Details**, at
-  `/index.html`: the board, all messages, the plan and the measured numbers. Its
-  message box is gone, because the chat is the one place to write.
-- Joining as `architect` no longer makes an IDE the leader, and joining again keeps
-  the role and the files you set. The starter manifest names no leader.
-- A program that posts to the hub signs with a name of the team. Unknown senders and
-  receivers are refused with the list of valid names.
-
-### Fixed
-
-- An IDE in its own git folder used a private mailbox that nobody else read. All
-  folders of a project now share one, and outside a project the tools say so instead
-  of starting a new one.
-- A review could go to its own author, one decision closed all reviews of an author,
-  and a "rework" sent with `delegator_send` was filed as accepted.
-- Any message to everyone counted as the answer to a question. Now only a reply from
-  the one who was asked closes it.
-- Approving and assigning on the page is tracked, and signed by you instead of the
-  lead.
-- Messages were marked as read without being read.
-- Task ids such as `PLAN-08` weren't recognised, a checkpoint set the task back to
-  "assigned", and the lane check read `README.md` as `EADME.md`.
-- `--help` after a command explains it instead of running it.
-- The installers registered Claude Code in a file it doesn't read.
-
-### Security
-
-- Changed files such as `.env` or private keys are listed on the page but never
-  shown.
-- What only you decide (the team, permissions, the off switch) is refused in the
-  shells that IDEs mark as their agents', and each use of the off switch shows in
-  the chat.
-- An IDE could take over a task or the shared files, close a review or cancel a task
-  in your name. Only your click on the page or your own terminal counts now, and
-  each yes is good for one takeover.
-- An IDE could also do that in the name of another IDE: give up its task or its files
-  and take them, read its messages in its place, or review its own work. The name has
-  to fit the IDE that calls now. When it can't be told who calls, nothing counts as
-  given up, and you are asked.
-- What an IDE gave up stayed free for the others even after it went on with it. Now it
-  counts until then.
 
 ### Added — tracked work (docs/v2-contract.md)
 
@@ -110,69 +70,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   delivery cannot start a second turn; a lost reply is matched to the original turn
   by its tag, or handed to the owner. Pause or revoke stops new turns. The connector
   declines every approval Codex asks for.
-- **Needs you, first.** The console's top strip and `delegator receipts` list what
-  waits for the owner (with the next step), what waits for the lead, and what is in
-  progress, each with its last verifiable signal. Keyboard reachable; focus survives
-  refreshes; narrow windows keep the order.
-- **Honest token accounting** (`lib/usage.mjs`): scope and kind are declared per
-  sample, running totals are differenced against a base per thread, repeats add
-  nothing, a new session never inherits a balance, rates need two samples of one turn.
+- `delegator receipts` lists what waits for you (with the next step), what waits for
+  the lead, and what is in progress, each with its last verifiable signal.
 
-### Fixed
+### Added — tokens, two PCs and hand-overs
 
-- An approved review was shown as merged. It is now `accepted`; `merged` comes from
-  git or an explicit update.
-- A review decision that named no task reopened every open delivery of its receiver.
-- `delegator_wait` with `types`, and inbox reads past their limit, marked messages
-  read without returning them; so did a message landing during a read.
-- The top bar drew `0 tok/s` when no IDE reports tokens; it now says "no data".
-- At phone width the roster squeezed the workspace into a sliver.
+- **Tokens per task and IDE**: `delegator usage`, and **Tokens** in Details, at
+  `/tokens.html`: who used how many, for which task, in the last days or on one PC,
+  and which numbers are estimated or missing. The hub reads the logs your IDEs keep on
+  this PC and saves only numbers, never your chats. Nothing is counted twice, and "no
+  data" is never drawn as zero. `--no-telemetry-logs` turns it off.
+- **Two PCs** (`delegator device`, docs/devices.md): pair them, reserve separate tasks,
+  go on without a connection and bring the results together later. Needs Node 22.15.
+- **Hand-overs**: `delegator checkpoint`, `recover`, `reassign` and `transfer-lead` pass
+  a task or the shared files to another IDE, so that two never own the same files.
+  While the other one may still be at work, you are asked first.
+- A project can have a report of its own, `lib/report.local.mjs`. Git and the npm
+  package leave it out.
 
-### Security
+### Added — small things
 
-- **The chat hub and the MCP server listened on every network interface and
-  answered any web page.** They bound no host, so the local network could
-  reach them. Every route also sent `Access-Control-Allow-Origin: *`, and
-  there was no authentication behind it. Any page open in your browser could
-  post to the chat as the human supervisor, start agent turns (which spawn
-  agent CLIs and spend API keys), clear the history, rewrite the manifest, and
-  read the history and the diff. With no `Host` check, DNS rebinding reached
-  them as well.
-
-  - `chat`, `bridge` and `mcp` listen on `127.0.0.1`. `--host=<address>` opts
-    in to anything else, and the CLI warns that the server has no
-    authentication.
-  - There is no CORS. A request is refused with `403` before any route runs
-    when its `Origin` is not the hub's own, or when its `Host` is not
-    `localhost`, `127.0.0.1` or the `--host` address on the hub's port.
-    Cross-site `<img>` and `<script>` requests are refused too, and the console
-    cannot be framed by another page.
-  - `chat` runs agent turns only with `--allow-turns`. Without it
-    `/api/trigger-turn` answers `403`, and `chat --goal` refuses to start.
+- `delegator --version`, and the address of the guides in `delegator --help`.
+- The command has the name of the package too: `thedelegator` and `delegator` are the same.
 
 ### Changed
 
-- **Breaking:** `chat --goal=…` needs `--allow-turns`.
-- `join` and `joinChatRoom` default to `http://127.0.0.1:4141`. `localhost`
-  can resolve to `::1` first, and Node 18's `fetch` does not fall back to IPv4.
-- The console URL printed and returned by `listen()` is the address actually
-  bound. `listen()` rejects when the port is taken instead of never settling.
-
-### Added
-
-- The running hub picks up message files that other processes write into
-  `.delegator/messages/` and shows them in the console live (`MessageBus`
-  `watch` option, on for `chat`, `bridge` and `mcp`).
-- `/api/status` reports `turnsAllowed`, and the console says why a routine was
-  refused.
+- The starter manifest names no leader. Until you choose one, questions and reviews
+  come to you. A manifest that names one keeps it until you choose.
+- `status` lists the open questions and reviews under NEEDS YOU.
 
 ### Fixed
 
-- The console's event stream connected only when the first message arrived,
-  because the hub held the stream's headers back until then.
-- Two messages from one process in the same millisecond could reload in either
-  order, which failed `bus.test.mjs` about one run in three. Timestamps now
-  strictly increase within a process.
+- `check` didn't know whose pull request it was on GitHub, because git has no branch
+  there. It reads the name that GitHub gives.
+- `--help` after a command explains it instead of running it: `init --help` wrote a
+  manifest.
+- `init` shows where the example for GitHub really is.
+
+### Security
+
+- The hub and the MCP server have no accounts, so they stay on this PC: they listen on
+  `127.0.0.1`, answer only their own page and programs on this PC, and start no agent
+  turns unless you add `--allow-turns`. `--host=<address>` opens them, with a warning.
+- Changed files such as `.env` or private keys are listed on the page but never shown.
+- What only you decide (the team, permissions, takeovers, the off switch) is refused in
+  the shells that IDEs mark as their agents', and each use of the off switch shows in
+  the chat. An IDE signs as itself: the name of another one is refused.
+
+### If you ran it from GitHub before
+
+None of this was ever on npm. It matters only if you have a copy from the repository
+that is older than this version.
+
+- **Security: update.** The hub and the MCP server listened on every network interface
+  and answered any web page. The local network could reach them, and any page open in
+  your browser could post as you, start agent turns that spend API keys, clear the
+  history, rewrite the manifest, and read the history and the diff. DNS rebinding
+  reached them as well.
+- Security: an IDE could take over a task or the shared files, close a review or cancel
+  a task in your name, or do it in the name of another IDE. Only your click on the page
+  or your own terminal counts now, each yes is good for one takeover, and when it can't
+  be told who calls, nothing counts as given up. What an IDE gave up also stayed free
+  for the others after it went on with it.
+- Security: `.delegator/` with the messages wasn't left out of git, unless your project
+  did it. The next `git add .` took it along.
+- **Breaking:** `chat --goal=…` needs `--allow-turns`.
+- Changed: the page at `/` is the team chat. The former console is **Details**, at
+  `/index.html`: the board, all messages, the plan and the measured numbers. Its
+  message box is gone, because the chat is the one place to write.
+- Changed: joining as `architect` no longer makes an IDE the leader, and joining again
+  keeps the role and the files you set.
+- Changed: a program that posts to the hub signs with a name of the team. Unknown
+  senders and receivers are refused with the list of valid names.
+- Changed: `join` goes to the hub of its own project. It always went to port 4141, and
+  with two projects on one PC it was written into the wrong team.
+- Changed: IDEs are told to run `npx thedelegator`. Where it isn't installed,
+  `npx delegator` fetches somebody else's package.
+- Fixed: an IDE in its own git folder used a private mailbox that nobody else read. All
+  folders of a project share one now, and outside a project the tools say so instead of
+  starting a new one.
+- Fixed: a review could go to its own author, one decision closed all reviews of an
+  author, one that named no task reopened every open delivery of its receiver, and a
+  "rework" sent with `delegator_send` was filed as accepted.
+- Fixed: any message to everyone counted as the answer to a question. Now only a reply
+  from the one who was asked closes it.
+- Fixed: approving and assigning on the page is tracked, and signed by you instead of
+  the lead. An approved review was shown as merged: it is `accepted` now, and `merged`
+  comes from git or an explicit update.
+- Fixed: messages were marked as read without being read, also by `delegator_wait` and
+  by inbox reads past their limit.
+- Fixed: task ids such as `PLAN-08` weren't recognised, a checkpoint set the task back
+  to "assigned", and the check of uncommitted files read `README.md` as `EADME.md`.
+- Fixed: two messages of one process in the same millisecond could change places, and
+  the console connected only when the first message arrived.
+- Fixed: the console drew `0 tok/s` when no IDE reports tokens, and at phone width its
+  roster left no room for the rest.
+- Fixed: the installers registered Claude Code in a file it doesn't read.
 
 ## [0.3.0] — 2026-08-02
 
@@ -266,7 +259,8 @@ Anyone on 0.1.0 should upgrade: that version reports overlapping lanes as
 Initial release. `init`, `doctor`, `check`, `status` and `prompts`, disjoint
 lanes enforced in CI, and status derived from git rather than self-reported.
 
-[Unreleased]: https://github.com/uset82/thedelegator/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/uset82/thedelegator/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/uset82/thedelegator/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/uset82/thedelegator/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/uset82/thedelegator/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/uset82/thedelegator/releases/tag/v0.1.0
