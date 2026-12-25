@@ -271,6 +271,11 @@ small {
   background: var(--soft);
   text-decoration: none;
 }
+.button:disabled {
+  background: var(--soft);
+  box-shadow: none;
+  color: var(--muted);
+}
 .button.strong {
   border-color: transparent;
   background: var(--strong);

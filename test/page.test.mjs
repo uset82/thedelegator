@@ -32,7 +32,7 @@ async function open(t, options = {}) {
 
 test("the page comes whole from this PC, and nothing in it runs by itself", async (t) => {
   const { get } = await open(t);
-  for (const path of ["/", "/chat", "/index.html"]) {
+  for (const path of ["/", "/chat", "/index.html", "/tokens.html"]) {
     const page = await get(path);
     assert.equal(page.status, 200, path);
     const rules = page.headers["content-security-policy"];
@@ -315,5 +315,6 @@ test("the page's scripts load each other, and nothing else", () => {
   };
   follow("chat.js");
   follow("details.js");
-  assert.ok(seen.size >= 7);
+  follow("tokens.js");
+  assert.ok(seen.size >= 9);
 });

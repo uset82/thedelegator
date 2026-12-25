@@ -6,6 +6,7 @@
  */
 
 const SVG = "http://www.w3.org/2000/svg";
+const DRAWN = new Set(["svg", "use", "rect", "line", "polyline", "polygon"]);
 
 /**
  * h("button", { class: "row", act: "open", id: "x" }, "Open")
@@ -13,7 +14,7 @@ const SVG = "http://www.w3.org/2000/svg";
  * and `data` goes with the action.
  */
 export function h(tag, props, ...children) {
-  const el = tag === "svg" || tag === "use" ? document.createElementNS(SVG, tag) : document.createElement(tag);
+  const el = DRAWN.has(tag) ? document.createElementNS(SVG, tag) : document.createElement(tag);
   for (const [name, value] of Object.entries(props ?? {})) {
     if (value === null || value === undefined || value === false) continue;
     if (name === "key" || name === "act") el.dataset[name] = value;
@@ -107,11 +108,15 @@ export function fill(live, nodes) {
   }
 }
 
-/** The same for a part of the page that can hold the keyboard. When the button you pressed is gone, you go on from there, not from the top. */
+/**
+ * The same for a part of the page that can hold the keyboard. A row that moved
+ * keeps it. When the button you pressed is gone, you go on from there, not from
+ * the top.
+ */
 export function fillPart(live, nodes) {
-  const here = live.contains(document.activeElement);
+  const held = live.contains(document.activeElement) ? document.activeElement : null;
   fill(live, nodes);
-  if (here && !live.contains(document.activeElement)) live.focus({ preventScroll: true });
+  if (held && document.activeElement !== held) (held.isConnected ? held : live).focus({ preventScroll: true });
 }
 
 export const $ = (id) => document.getElementById(id);

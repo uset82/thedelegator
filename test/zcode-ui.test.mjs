@@ -1,45 +1,20 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { runInNewContext } from "node:vm";
 import { recordUsageSample } from "../lib/usage.mjs";
+import { hubSays, openPage } from "./page-helpers.mjs";
 
-const page = readFileSync(new URL("../templates/ui/tokens.html", import.meta.url), "utf8");
-const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
-
-// Run the actual client script without a browser, network or live usage database.
-async function dashboard(report) {
-  const node = () => ({
-    children: [], style: {setProperty() {}}, dataset: {}, value: "",
-    setAttribute(k,v) { this[k] = v; },
-    append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = items; },
-    prepend(...items) { this.children.unshift(...items); },
-    showModal() { this.open = true; },
-    click() {}
-  });
-  const elements = new Map([...page.matchAll(/id="(\w+)"/g)].map(m=>[m[1],node()]));
-  const get = id=>elements.get(id);
-  const document = { createElement: node, getElementById: get, querySelectorAll: ()=>[], addEventListener() {} };
-  let downloaded;
-  class LocalURL extends URL {
-    static createObjectURL(blob) { downloaded = blob; return "blob:test"; }
-  }
-  await runInNewContext(script, {
-    document, location:{href:"http://localhost/"}, URL:LocalURL, URLSearchParams, AbortController, Blob,
-    setTimeout() {}, clearTimeout() {}, setInterval() {}, fetch:async()=>({ok:true,json:async()=>report})
-  });
-  assert.equal(get("error").hidden,true);
-  return {get, csv:()=>{ get("csv").onclick(); return downloaded.text(); }};
-}
+const NAMES = {antigravity:"Antigravity", claude:"Claude Code", codex:"Codex", deepseek:"DeepSeek", workbuddy:"WorkBuddy", zcode:"ZCode"};
+const people = Object.fromEntries(Object.entries(NAMES).map(([id,show])=>[id,{show,ide:id}]));
 
 function stats(n, estimatedTokens=0) {
   return {
-    totalTokens:n, inputTokens:n, outputTokens:n == null ? null : 0, inferredTokens:0, estimatedTokens,
+    totalTokens:n, inputTokens:n, outputTokens:n == null ? null : 0, cachedInputTokens:null, reasoningOutputTokens:null,
+    inferredTokens:0, estimatedTokens, lastAt:null,
     coverage:n == null ? "none" : "complete", sources:estimatedTokens ? ["zcode-estimate"] : []
   };
 }
@@ -51,58 +26,69 @@ function fixture({archive=10, zcode=20, estimate=0}={}) {
   ];
   const totals = stats((archive ?? 0)+(zcode ?? 0)+4,estimate);
   const tasks = [{taskId:"VRF-01", ...totals, agents:Object.fromEntries(agents.map(a=>[a.agent,a]))}];
-  return {project:"Sample", agents, tasks, totals};
+  return {project:"Sample", generatedAt:new Date().toISOString(), people, agents, tasks, totals};
 }
+const dashboard = (t, report)=>openPage(t,"tokens.html",hubSays(report));
+const total = page=>[page.all(".total .big")[0].textContent, page.all(".total .sub")[0].textContent];
 
-test("active coverage excludes WorkBuddy but keeps its historical share, task and CSV values", async()=>{
+test("active coverage excludes WorkBuddy but keeps its historical share, task and CSV values", async t=>{
   const source = fixture({estimate:6});
-  const {get,csv} = await dashboard(source);
+  const page = await dashboard(t,source);
   assert.equal(source.agents[0].agent,"workbuddy");
-  assert.equal(get("reporters").textContent,"5 de 5 IDE activas con datos");
-  assert.equal(get("total").textContent,"34");
-  assert.match(get("note").textContent,/historial/);
-  assert.equal(get("coverage").textContent,"Con estimaciones");
-  assert.match(get("quality").textContent,/6 tokens estimados/);
-  const [zcode, legacy] = get("ides").children.slice(-2);
-  const zIcon = zcode.children[0].children[0].children[0];
-  assert.equal(zIcon.textContent,"Z");
-  assert.equal(zIcon.src,undefined);
-  assert.equal(zcode.children[0].children[0].children[1],"ZCode");
-  assert.match(zcode.children.at(-1)["aria-label"],/20 .*6 tokens estimados/);
-  assert.equal(legacy.className,"archived");
-  assert.equal(legacy.children[0].children[0].children.at(-1).textContent,"Histórico");
-  assert.equal(get("columns").children.at(-2).children[0].textContent,"WorkBuddy · Histórico");
-  get("search").value = "vrf";
-  get("search").oninput();
-  assert.match(get("sum").children.at(-1).title,/6 tokens estimados/);
-  get("rows").children[0].children[0].children[0].onclick();
-  assert.equal(get("detail").open,true);
-  assert.match(get("detailNote").textContent,/34 tokens .*6 tokens estimados/);
-  const exported = await csv();
-  assert.match(exported,/"zcode";"20";"0";.*"Con estimaciones";"zcode-estimate";"";"Activo";"6"/);
-  assert.match(exported,/"workbuddy";"10";"0";.*"Histórico";"0"/);
+  assert.equal(page.$("trouble").hidden,true);
+  assert.deepEqual(total(page),["34","6 estimated"]);
+  assert.match(page.$("ides").textContent,/5 of 5 in the team have numbers/);
+  assert.deepEqual(page.texts(".notes li"),[
+    "6 tokens are an estimate. What you pay is on your provider's bill.",
+    "WorkBuddy is no longer in the team. The total has its tokens too."
+  ]);
+
+  const [, zcode, ...others] = page.lines(".shares");
+  assert.deepEqual(zcode,["ZCode6 estimated","≈20, 6 estimated","58.8%","20","0","Its own estimate"]);
+  assert.deepEqual(others.at(-1),["WorkBuddyNo longer in the team","10","29.4%","10","0",""]);
+  for (const id of ["zcode","workbuddy"]) assert.ok(page.all(`.shares img[src="/ui/logos/${id}.svg"]`)[0],"its own logo");
+  assert.deepEqual(page.lines(".matrix")[0],["Task","Total","ZCode","Antigravity","Claude Code","Codex","DeepSeek","WorkBuddy"]);
+
+  page.type(page.$("search"),"vrf");
+  assert.deepEqual(page.lines(".matrix").at(-1).slice(0,3),["These tasks","≈34, 6 estimated","≈20, 6 estimated"]);
+  await page.press(page.all(".task-name")[0]);
+  assert.equal(page.all(".task-name")[0].getAttribute("aria-expanded"),"true");
+  assert.deepEqual(page.lines(".matrix")[2].slice(0,3),["Tokens in","34","20"]);
+
+  await page.press(page.named("Export CSV"));
+  const [{name,file}] = page.files;
+  assert.equal(name,"tokens-project.csv");
+  const exported = await file.text();
+  assert.match(exported,/"zcode";"20";"0";.*"Measured and estimated";"zcode-estimate";"";"In the team";"6"/);
+  assert.match(exported,/"workbuddy";"10";"0";.*"No longer in the team";"0"/);
 });
 
-test("missing ZCode data stays unknown, archived-only periods retain totals", async()=>{
+test("missing ZCode data stays unknown, archived-only periods retain totals", async t=>{
   const source=fixture({zcode:null});
-  const {get}=await dashboard(source);
-  assert.equal(get("coverage").textContent,"Parcial");
-  assert.match(get("reporters").textContent,/^4 de 5/);
-  assert.match(get("quality").textContent,/para ZCode/);
-  assert.equal(get("ides").children.at(-2).children.at(-1).children[0].textContent,"—");
-  const archiveOnly=await dashboard({...source, totals:stats(10),
-    agents:source.agents.map(a=>a.archived ? a : {...a,...stats(null)})});
-  assert.equal(archiveOnly.get("total").textContent,"10");
-  assert.doesNotMatch(archiveOnly.get("note").textContent,/Aún no/);
-  assert.match(archiveOnly.get("reporters").textContent,/^0 de 5/);
+  const page=await dashboard(t,source);
+  assert.deepEqual(total(page),["14","Measured in part"]);
+  assert.match(page.$("ides").textContent,/4 of 5 in the team/);
+  assert.ok(page.texts(".notes li").includes("Nothing was measured for ZCode yet."));
+  const [zcode, workbuddy] = page.lines(".shares").slice(-2);
+  assert.deepEqual(zcode,["ZCodeNo numbers yet",...Array(4).fill("–not known"),""]);
+  assert.match(workbuddy[0],/^WorkBuddy/);
 });
 
-test("a missing archived sample does not downgrade active coverage or raise an alert", async()=>{
-  const {get}=await dashboard(fixture({archive:null}));
-  assert.equal(get("coverage").textContent,"Medido");
-  assert.equal(get("quality").hidden,true);
-  assert.equal(get("total").textContent,"24");
-  assert.equal(get("sum").children.at(-1).children[0].textContent,"24");
+test("a period with nothing but the numbers of who left still has its total", async t=>{
+  const source=fixture({zcode:null});
+  const page=await dashboard(t,{...source, totals:stats(10),
+    agents:source.agents.map(a=>a.archived ? a : {...a,...stats(null)})});
+  assert.deepEqual(total(page),["10","Measured in part"]);
+  assert.match(page.$("ides").textContent,/0 of 5 in the team/);
+  assert.equal(page.all(".nothing").length,0);
+});
+
+test("a missing archived sample does not downgrade active coverage or raise an alert", async t=>{
+  const page=await dashboard(t,fixture({archive:null}));
+  assert.deepEqual(total(page),["24","Measured"]);
+  assert.deepEqual(page.all(".notes"),[]);
+  const sum=page.lines(".matrix").at(-1);
+  assert.deepEqual([sum[1],sum.at(-1)],["24","–not known"]);
 });
 
 test("usage CLI marks retired and estimated sources, and JSON keeps native IDs and amounts", t=>{

@@ -2,11 +2,11 @@
 // it out, so the hub has to work the same without one.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runInNewContext } from "node:vm";
 import { createBridgeServer } from "../lib/server.mjs";
+import { hubSays, openPage } from "./page-helpers.mjs";
 
 async function openHub(t, createReport) {
   const repoRoot = mkdtempSync(join(tmpdir(), "delegator-report-"));
@@ -39,37 +39,16 @@ function hoursReport(noted) {
   };
 }
 
-/** Runs the tokens page without a browser, and gives back its elements by id. */
-async function openTokensPage(data) {
-  const html = readFileSync(new URL("../templates/ui/tokens.html", import.meta.url), "utf8");
-  const make = () => ({
-    children: [], style: { setProperty() {} }, dataset: {}, value: "",
-    setAttribute(name, value) { this[name] = value; },
-    append(...added) { this.children.push(...added); },
-    prepend(...added) { this.children.unshift(...added); },
-    replaceChildren(...now) { this.children = now; },
-    focus() {},
-  });
-  const byId = new Map([...html.matchAll(/id="(\w+)"/g)].map((found) => [found[1], make()]));
-  let refresh = null;
-  await runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], {
-    document: { createElement: make, getElementById: (id) => byId.get(id), querySelectorAll: () => [], addEventListener() {} },
-    location: { href: "http://localhost/" },
-    URL, URLSearchParams, AbortController,
-    setTimeout() {}, clearTimeout() {}, setInterval(again) { refresh = again; },
-    fetch: async () => ({ ok: true, json: async () => data }),
-  });
-  return { element: (id) => byId.get(id), refresh: () => refresh() };
-}
-
 test("without a report of its own, a project has no report page and no link to one", async (t) => {
   const { get } = await openHub(t, null);
   assert.equal((await get("/hours.html")).status, 404);
   const usage = await (await get("/api/usage")).json();
   assert.ok(!("reporting" in usage) && !("reports" in usage));
-  const page = await openTokensPage(usage);
-  assert.equal(page.element("project").textContent, "demo");
-  assert.equal(page.element("reports").children.length, 0);
+  assert.equal(usage.project, "demo");
+  const page = await openPage(t, "tokens.html", hubSays(usage));
+  assert.equal(page.$("trouble").hidden, true);
+  assert.equal(page.$("reports").children.length, 0);
+  assert.equal(page.$("reports").hidden, true, "no empty place for them either");
 });
 
 test("a report that belongs to another project stays closed", async (t) => {
@@ -91,13 +70,16 @@ test("a project's own report is served and linked, and it stops with the hub", a
   const usage = await (await get("/api/usage")).json();
   assert.equal(usage.reporting, true);
 
-  const page = await openTokensPage(usage);
-  const [link, ...others] = page.element("reports").children;
+  const page = await openPage(t, "tokens.html", hubSays(usage));
+  const [link, ...others] = page.$("reports").children;
   assert.equal(others.length, 0);
-  assert.equal(link.href, "./hours.html");
+  assert.equal(page.$("reports").hidden, false);
+  assert.equal(link.getAttribute("href"), "./hours.html");
   assert.equal(link.textContent, "Hours");
-  await page.refresh();
-  assert.equal(page.element("reports").children[0], link, "the link stays while the page refreshes");
+  link.focus();
+  await page.again();
+  assert.equal(page.$("reports").children[0], link, "the link stays while the page refreshes");
+  assert.equal(page.keyboard(), link, "and the keyboard stays on it");
 
   await close();
   assert.equal(noted.at(-1), "stopped");

@@ -16,6 +16,7 @@ const button = (act, say, data = {}, extra = {}) => h("button", { type: "button"
 /** The one thing to do here. */
 const strong = (act, say, data = {}) => button(act, say, data, { class: "button strong" });
 const badge = (say) => h("span", { class: "badge" }, say);
+export const many = (n, word) => `${n.toLocaleString("en")} ${n === 1 ? word : `${word}s`}`;
 
 // ── time ─────────────────────────────────────────────────────────────────────
 
@@ -105,6 +106,32 @@ export function taskList(ui, v) {
       ),
     ];
   });
+}
+
+// ── the list of Details ──────────────────────────────────────────────────────
+
+/** What Details shows. Tokens is a page of its own with the same frame, so from there the others are a way back. */
+export const VIEWS = [["board", "Board", "layout-kanban"], ["messages", "Messages", "messages"], ["numbers", "Numbers", "chart-bar"], ["plan", "Plan", "notes"]];
+
+function folderSay(f) {
+  if (f.missing) return "Its folder isn't there";
+  if (!f.branch) return "Not in git";
+  return [f.changed > 0 && `${f.changed} changed`, f.ahead > 0 && many(f.ahead, "commit"), f.branch].filter(Boolean).join(", ");
+}
+
+/** `all` is what the hub says about Details, null until it has answered. `person` gives the name and the logo of an IDE. */
+export function detailsList(ui, all, person) {
+  const at = ui.view === "tokens" ? "/index.html" : "";
+  const count = all ? { board: all.tasks.filter((t) => t.column !== "done").length, messages: all.messages } : {};
+  const folders = all?.folders ?? [];
+  const row = (id, href, here, pic, ...name) => h("a", { class: "row", key: id, href, "aria-current": here ? "page" : null }, pic, h("span", { class: "row-name" }, name), count[id] > 0 && h("small", null, count[id].toLocaleString("en")));
+  const drawn = (pic) => h("span", { class: "pic" }, pic);
+  return [
+    VIEWS.map(([id, say, pic]) => row(id, `${at}#${id}`, ui.view === id, drawn(icon(pic)), say)),
+    row("tokens", "/tokens.html", ui.view === "tokens", drawn(icon("coins")), "Tokens"),
+    folders.length > 0 && h("p", { class: "group", key: "folders" }, "What each IDE changed"),
+    folders.map((f) => row(`folder-${f.name}`, `${at}#folder/${f.name}`, ui.view === "folder" && ui.who === f.name, h("span", { class: "who" }, face(person(f.name))), person(f.name).show, h("small", null, folderSay(f)))),
+  ];
 }
 
 // ── the conversation ─────────────────────────────────────────────────────────
@@ -429,7 +456,7 @@ const CONTROL = [
 ];
 const MINUTES = [["answerMinutes", "Answer a question"], ["reviewMinutes", "Review or finish changes"], ["leadSilentMinutes", "Delegator silent, the backup leads"], ["listenMinutes", "A finished IDE keeps listening"], ["loopMessages", "Messages without progress before two IDEs are stopped"]];
 
-const segments = (name, value, options, change, label) => h("div", { class: "segments", role: "radiogroup", "aria-label": label }, options.map(([id, say]) => h("label", null, h("input", { type: "radio", name, value: id, checked: id === value, "data-change": change }), h("span", null, say))));
+export const segments = (name, value, options, change, label) => h("div", { class: "segments", role: "radiogroup", "aria-label": label }, options.map(([id, say]) => h("label", null, h("input", { type: "radio", name, value: id, checked: id === value, "data-change": change }), h("span", null, say))));
 
 function memberRow(ui, v, extra, m) {
   const open = ui.editing === m.name;

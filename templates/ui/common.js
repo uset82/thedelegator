@@ -1,7 +1,7 @@
 /**
- * What the chat and Details have in common: asking the hub, what this browser
- * keeps, the look, the menu of a narrow window, and the short line that says
- * what happened.
+ * What the chat, Details and Tokens have in common: asking the hub, what this
+ * browser keeps, the look, the menu of a narrow window, and the short line that
+ * says what happened.
  */
 
 import { $ } from "./chat-dom.js";
@@ -21,8 +21,9 @@ export const kept = {
   },
 };
 
-export async function hub(path, body) {
-  const res = await fetch(path, body === undefined ? { cache: "no-store" } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+/** Reads when there is no `body`. A `signal` can end the wait. */
+export async function hub(path, body, signal = null) {
+  const res = await fetch(path, body === undefined ? { cache: "no-store", signal } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
   const said = await res.json().catch(() => ({ error: "The answer isn't readable." }));
   if (!res.ok) throw new Error(said.error ?? "That didn't work.");
   return said;

@@ -143,7 +143,7 @@ The same actions are MCP tools: `delegator_assign`, `delegator_receipt`, `delega
 Working from a PC and a laptop? [Pair two devices, reserve offline work and reconcile token usage](docs/devices.md).
 
 From the project with `agents.manifest.json`, start `delegator chat`. For a sibling checkout use
-`node ../thedelegator/bin/delegator.mjs chat`. Open **Tokens** or
+`node ../thedelegator/bin/delegator.mjs chat`. Open **Details**, then **Tokens**, or
 [the local dashboard](http://127.0.0.1:4141/tokens.html). No API key or agent turns are required.
 Use Node 22.15+ with SQLite and Zstandard for all five readers. The dashboard polls every 15 seconds.
 The local hub scans every 30 seconds while running and imports available history on startup.
@@ -172,7 +172,7 @@ can leave gaps. A session-only snapshot cannot identify historical calls.
 Task attribution uses explicit task or assignment IDs first. With no ID, the report
 infers a task only during one active start-receipt interval or a directed review
 that received a matching decision. Overlaps and other unknowns remain in
-**Sin asignar**. They still contribute to the project total. Review decisions can
+**No task**. They still contribute to the project total. Review decisions can
 therefore improve earlier attribution without increasing consumption. Preserve
 assignment receipts and message history for this reconstruction.
 
