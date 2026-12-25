@@ -40,6 +40,7 @@ import { createHookCommands } from "../lib/hooks/cli.mjs";
 import { readArgs } from "../lib/args.mjs";
 import { signer, thisShell } from "../lib/shell.mjs";
 import { freePort, openInBrowser, runningHub } from "../lib/browser.mjs";
+import { keepOutOfGit, stateDir } from "../lib/store.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANIFEST = "agents.manifest.json";
@@ -1123,5 +1124,10 @@ if (!commands[cmd]) {
   console.error(C.red(`Unknown command "${typed}". Try --help.`));
   process.exit(2);
 }
+// Not every command opens the mailbox, but whatever it leaves in .delegator/ isn't for git.
+process.once("exit", () => {
+  const { root } = findProject({ root: rootFlag(argv) });
+  if (root) keepOutOfGit(stateDir({ repoRoot: root }));
+});
 commands[cmd](argv);
 
