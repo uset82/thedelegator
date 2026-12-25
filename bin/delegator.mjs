@@ -475,7 +475,7 @@ function coLeaderPrompt(name, m, root) {
     `1. Sync cleanly with ${m.defaultBranch} before starting; if recovering a peer's task, inspect their checkpoint & verified SHA first (delegator recover --task=<ID>).`,
     `2. Save implementation checkpoints before context/token limits (delegator checkpoint --agent=${name} --task=<ID> --yield).`,
     `3. Run: ${m.checks?.verify ?? "<the project check command>"} — must be green.`,
-    `4. Run: npx delegator check --agent=${name} — must pass. This proves you stayed in your lane.`,
+    `4. Run: ${run} check --agent=${name} — must pass. This proves you stayed in your lane.`,
     `5. Deliver on the exact commit SHA you tested (delegator deliver --agent=${name} --task=<ID> --sha=HEAD ...).`,
     `6. Have a peer co-leader review your delivery (delegator decide) and respect ${ownerName}'s final integration authority.`,
   ].join("\n");
@@ -516,14 +516,17 @@ async function cmdInit() {
   writeFileSync(target, asked ? `${JSON.stringify(asked, null, 2)}\n` : example);
   console.log(`${C.green("✓")} wrote ${target}`);
   const lead = asked?.leadership.lead;
+  const template = join(HERE, "..", "templates", "lane-check.yml");
+  const near = relative(process.cwd(), template);
+  const laneCheck = (/^(\.\.|[a-z]:|[\\/])/i.test(near) ? template : near).replaceAll("\\", "/");
   console.log(`
 Next:
-  1. ${C.cyan("npx delegator open")}                       open the team chat, and see or change the team there
-     ${lead ? `${displayName(lead, asked)} leads.` : `Nobody leads yet: questions and reviews come to you. Choose with ${C.cyan("npx delegator team lead <name>")}`}
+  1. ${C.cyan("npx thedelegator open")}                      open the team chat, and see or change the team there
+     ${lead ? `${displayName(lead, asked)} leads.` : `Nobody leads yet: questions and reviews come to you. Choose with ${C.cyan("npx thedelegator team lead <name>")}`}
   2. Give each agent its own files, there or in ${MANIFEST}. ${C.bold("They must not overlap.")}
-  3. ${C.cyan("npx delegator prompts --out=./prompts")}    generate each agent's prompt
-  4. ${C.cyan("npx delegator doctor")}                     verify every agent can work
-  5. Copy ${C.cyan("templates/lane-check.yml")} into .github/workflows/ to enforce lanes in CI
+  3. ${C.cyan("npx thedelegator prompts --out=./prompts")}   generate each agent's prompt
+  4. ${C.cyan("npx thedelegator doctor")}                    verify every agent can work
+  5. Copy ${C.cyan(laneCheck)} into .github/workflows/ to enforce lanes in CI
 `);
 }
 

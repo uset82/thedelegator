@@ -22,8 +22,8 @@ In your project's folder:
 
 ```bash
 npm install --save-dev thedelegator
-npx delegator open             # your team chat, in the browser
-npx delegator install-hooks    # connect your IDEs, so they listen
+npx thedelegator open             # your team chat, in the browser
+npx thedelegator install-hooks    # connect your IDEs, so they listen
 ```
 
 `install-hooks` shows what it writes and tells you what you have to allow once

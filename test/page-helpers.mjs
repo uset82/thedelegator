@@ -256,7 +256,7 @@ const turn = () => new Promise((go) => setImmediate(go));
 /** A hub with these token numbers, in a project where nothing else goes on. `usage` can be a function of the address, `more` is for Details. */
 export const hubSays = (usage, more = {}) => (path) => {
   if (path.startsWith("/api/usage")) return typeof usage === "function" ? usage(path) : usage;
-  if (path.startsWith("/api/chat")) return { command: "npx delegator", project: "demo", asks: [], team: { notice: null, members: [] }, people: {} };
+  if (path.startsWith("/api/chat")) return { command: "npx thedelegator", project: "demo", asks: [], team: { notice: null, members: [] }, people: {} };
   return { tasks: [], messages: 0, folders: [], ...more };
 };
 

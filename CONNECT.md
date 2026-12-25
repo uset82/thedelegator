@@ -12,7 +12,7 @@ Run this in the terminal, replacing the two values:
 Then:
 - Read agents.manifest.json. If it already lists you, use the lane it gives you.
 - Never write outside your lane. `npx thedelegator check` proves you stayed in it.
-- Coordinate in the chat at http://localhost:4141.
+- Coordinate in the team chat. The command above says where it is.
 ```
 
 The first agent to run it opens the hub; everyone after walks into a room that is already there. Joining makes nobody the leader: you choose that on the Team screen of the page, or with `npx thedelegator team lead <name>`.
@@ -23,7 +23,7 @@ An IDE that only joined sees messages when it asks for them. To connect the IDEs
 
 ```bash
 npm install --save-dev thedelegator
-npx delegator install-hooks
+npx thedelegator install-hooks
 ```
 
 What you allow once in each IDE, and how to switch it off again: [docs/supervisor.md](docs/supervisor.md).
