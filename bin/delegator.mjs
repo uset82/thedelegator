@@ -170,7 +170,9 @@ function cmdCheck(argv) {
   const defaultOriginBase = `origin/${m.defaultBranch}`;
   const base = rawBase ?? (git(["rev-parse", "--verify", "--quiet", defaultOriginBase], checkDir) ? defaultOriginBase : m.defaultBranch);
 
-  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], checkDir);
+  // GitHub checks out a pull request without a branch, and says somewhere else where it came from.
+  const here = git(["rev-parse", "--abbrev-ref", "HEAD"], checkDir);
+  const branch = here === "HEAD" ? process.env.GITHUB_HEAD_REF || here : here;
   const agent = agentArg ?? Object.entries(m.agents).find(([, a]) => a.branch === branch)?.[0];
 
   if (!agent) {
