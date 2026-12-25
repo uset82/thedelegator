@@ -21,9 +21,9 @@ an AI of its own, so it costs no tokens.
 In your project's folder:
 
 ```bash
-npm install --save-dev thedelegator
-npx thedelegator open             # your team chat, in the browser
-npx thedelegator install-hooks    # connect your IDEs, so they listen
+npm install --save-dev github:uset82/thedelegator   # npm 12: add --allow-git=all
+npx thedelegator open                               # your team chat, in the browser
+npx thedelegator install-hooks                      # connect your IDEs, so they listen
 ```
 
 `install-hooks` shows what it writes and tells you what you have to allow once

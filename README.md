@@ -12,12 +12,20 @@ One chat for you and all of them. You choose which one leads. Zero dependencies,
 ![The team chat: you ask, the delegator splits the work, and each request shows who has read it and what came of it](docs/chat.png)
 
 ```bash
-npm install --save-dev thedelegator
-npx thedelegator open             # your team chat, in the browser: choose your team there
-npx thedelegator install-hooks    # connect your IDEs, so they listen and stay on track
+npm install --save-dev github:uset82/thedelegator   # npm 12: add --allow-git=all
+npx thedelegator open                               # your team chat, in the browser: choose your team there
+npx thedelegator install-hooks                      # connect your IDEs, so they listen and stay on track
 ```
 
-Without installing anything:
+Or install it once for all your projects, without adding it to any of them:
+
+```bash
+npm install --global github:uset82/thedelegator     # npm 12: add --allow-git=all
+```
+
+Version 0.4.0 comes from GitHub until it is on npm. Without one of these two installs, `npx` still gets the older 0.3.0, which has no team chat.
+
+After that, in your project:
 
 ```bash
 npx thedelegator open       # the same team chat
@@ -32,7 +40,7 @@ npx thedelegator prompts    # generate each agent's prompt
 
 ## Give your IDE this repository
 
-Paste this into **Cursor**, **Claude Code**, **Codex**, **Antigravity**, or any agent with a terminal. Nothing to install first, and nothing to start first.
+Install it once, as above. Then paste this into **Cursor**, **Claude Code**, **Codex**, **Antigravity**, or any agent with a terminal. There is nothing to start first.
 
 ```text
 Connect me to TheDelegator: https://github.com/uset82/thedelegator
@@ -51,7 +59,7 @@ That single command does everything:
 
 | | |
 | --- | --- |
-| **Installs** | `npx` fetches the package. Zero dependencies, so there is nothing else to pull. |
+| **Finds the program** | `npx` runs the copy you installed. Zero dependencies, so there is nothing else to pull. |
 | **Starts the hub** | If this project has no hub yet, the first agent to join opens the room, at `http://localhost:4141` or the next free port. |
 | **Registers a lane** | Your paths are written into `agents.manifest.json`. |
 | **Connects** | You appear in the team chat and can talk to everybody. Joining makes nobody the leader: the user chooses. |

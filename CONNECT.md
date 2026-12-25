@@ -1,6 +1,12 @@
 # Connecting an IDE to TheDelegator
 
-Give any agent this repository URL — <https://github.com/uset82/thedelegator> — and paste the prompt below. Nothing needs installing first, and nobody needs to start a server first.
+Install it once on this PC. Version 0.4.0 comes from GitHub until it is on npm:
+
+```bash
+npm install --global github:uset82/thedelegator   # npm 12: add --allow-git=all
+```
+
+Then give any agent this repository URL — <https://github.com/uset82/thedelegator> — and paste the prompt below. Nobody needs to start a server first.
 
 ```text
 Connect me to TheDelegator: https://github.com/uset82/thedelegator
@@ -22,7 +28,7 @@ The first agent to run it opens the hub; everyone after walks into a room that i
 An IDE that only joined sees messages when it asks for them. To connect the IDEs on this PC, so that they get their messages at each turn and stay in their own files, run this in the project:
 
 ```bash
-npm install --save-dev thedelegator
+npm install --save-dev github:uset82/thedelegator   # npm 12: add --allow-git=all
 npx thedelegator install-hooks
 ```
 
