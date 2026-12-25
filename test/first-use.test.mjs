@@ -111,6 +111,7 @@ test("delegator join finds the hub of its own project by itself", async (t) => {
 });
 
 test("nobody is sent to the other package that is called delegator", () => {
+  assert.equal(PACKAGE.bin[PACKAGE.name], PACKAGE.bin.delegator, "npx finds the command at once, without a search through node_modules");
   assert.equal(cliCommand("/home/a/shop", "/home/a/shop/node_modules/thedelegator"), "npx thedelegator");
   assert.equal(cliCommand("C:\\shop", "C:\\npm-cache\\_npx\\ab12\\node_modules\\thedelegator"), "npx thedelegator");
   const look = (path) => {
