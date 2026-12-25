@@ -33,7 +33,7 @@
     "chat": "node bin/delegator.mjs chat",
     "start": "node bin/delegator.mjs chat",
     "loop": "node bin/delegator.mjs loop",
-    "prepublishOnly": "npm test"
+    "prepublishOnly": "node test/package.check.mjs && npm test"
   },
   "keywords": [
     "ai-agents",
