@@ -1,9 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { runInNewContext } from "node:vm";
 import { hash } from "../lib/device-usage-store.mjs";
 import { projectUsage, recordProjectUsage } from "../lib/project-usage.mjs";
 import { saveLocalUsage } from "../lib/usage-import.mjs";
@@ -11,6 +10,7 @@ import { ackDeviceUsage, deviceUsageCursor, exportDeviceUsage, importDeviceUsage
 import { initDevice, pairDevice } from "../lib/device-transport.mjs";
 import { reservationCommand } from "../lib/device-reservations.mjs";
 import { noSqlite as skip } from "./helpers.mjs";
+import { hubSays, openPage } from "./page-helpers.mjs";
 
 const at=n=>new Date(1700000000000+n*1000).toISOString();
 const sample=(n,extra={})=>({sampleId:"private-id"+n,streamId:"private-stream",scope:"call",ts:at(n),
@@ -208,28 +208,29 @@ test("offline peer retains last report and dashboard device selection filters su
   assert.equal(report.devices[1].stale,true);
   assert.equal(report.totals.coverage,"partial");
   assert.equal(report.totals.totalTokens,42);
-  const html=readFileSync(new URL("../templates/ui/tokens.html",import.meta.url),"utf8");
-  const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
-  const node=()=>({children:[],style:{setProperty(){}},dataset:{},value:"",
-    setAttribute(k,v){this[k]=v},append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v},
-    prepend(...v){this.children.unshift(...v)},focus(){}});
-  const map=new Map([...html.matchAll(/id="(\w+)"/g)].map(m=>[m[1],node()]));
-  const get=k=>map.get(k);
-  const document={createElement:node,getElementById:get,querySelectorAll:()=>[],addEventListener(){}};
-  await runInNewContext(script,{document,location:{href:"http://localhost/"},URL,URLSearchParams,AbortController,
-    setTimeout(){},clearTimeout(){},setInterval(){},fetch:async()=>({ok:true,json:async()=>report})});
-  assert.equal(get("error").hidden,true);
-  assert.equal(get("total").textContent,"42");
-  assert.equal(get("rows").children.length,2);
-  assert.match(get("quality").textContent,/Sin actualización reciente/);
-  const buttons=()=>get("devices").children;
-  assert.match(buttons()[2].children[2].textContent,/Datos antiguos/);
-  buttons()[2].onclick();
-  assert.equal(get("total").textContent,"20");
-  assert.equal(get("rows").children.length,1);
-  assert.equal(buttons()[2]["aria-pressed"],"true");
-  buttons()[1].onclick();
-  assert.equal(get("total").textContent,"22");
-  buttons()[0].onclick();
-  assert.equal(get("total").textContent,"42");
+  const people={codex:{show:"Codex",ide:"codex"},deepseek:{show:"DeepSeek",ide:"dsh"}};
+  const page=await openPage(t,"tokens.html",hubSays({...report,people}));
+  const total=()=>page.all(".total .big")[0].textContent;
+  const tasks=()=>page.texts(".task-name").sort();
+  assert.equal(page.$("trouble").hidden,true);
+  assert.equal(total(),"42");
+  assert.deepEqual(tasks(),["CMP-01","STO-01"]);
+  assert.match(page.texts(".notes li")[0],/^The PC “laptop” sent its last numbers .+ Newer ones are missing here\.$/);
+  const [,desktop,laptop]=page.lines(".shares").slice(-3);
+  assert.deepEqual(desktop.slice(0,3),["desktopMeasured in part","22*, measured in part","52.4%"]);
+  assert.equal(desktop.at(-1),"This PC");
+  assert.deepEqual(laptop.slice(0,3),["laptopMeasured in part","20*, measured in part","47.6%"]);
+  assert.match(laptop.at(-1),/^Old, sent /);
+
+  const pc=page.named("Which PC");
+  await page.choose(pc,"laptop");
+  assert.equal(total(),"20");
+  assert.deepEqual(tasks(),["CMP-01"]);
+  assert.equal(page.all(".total dt")[0].textContent,"All tokens on laptop");
+  await page.choose(pc,"desktop");
+  assert.equal(total(),"22");
+  assert.deepEqual(tasks(),["STO-01"]);
+  assert.doesNotMatch(page.$("report").textContent,/laptop/,"what is wrong with the other PC is not said here");
+  await page.choose(pc,"");
+  assert.equal(total(),"42");
 });

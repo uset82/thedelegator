@@ -36,9 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added — tokens, two PCs and hand-overs
 
-- **Tokens per task and IDE**: `delegator usage` and the page `/tokens.html`. The hub
-  reads the logs your IDEs keep on this PC and saves only numbers, never your chats.
-  `--no-telemetry-logs` turns it off.
+- **Tokens per task and IDE**: `delegator usage`, and **Tokens** in Details, at
+  `/tokens.html`: who used how many, for which task, in the last days or on one PC,
+  and which numbers are estimated or missing. The hub reads the logs your IDEs keep on
+  this PC and saves only numbers, never your chats. `--no-telemetry-logs` turns it off.
 - **Two PCs** (`delegator device`, docs/devices.md): pair them, reserve separate tasks,
   go on without a connection and bring the results together later. Needs Node 22.15.
 - **Hand-overs**: `delegator checkpoint`, `recover`, `reassign` and `transfer-lead` pass

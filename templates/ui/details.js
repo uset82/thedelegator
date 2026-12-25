@@ -6,11 +6,10 @@
  */
 
 import { $, face, fill, fillPart, h, icon, keep } from "./chat-dom.js";
-import { clock, daySay, fileList, lookButton, menuButton, pick, quiet, sidePanel, state, strip } from "./chat-screens.js";
+import { VIEWS, clock, daySay, detailsList, fileList, lookButton, many, menuButton, pick, quiet, sidePanel, state, strip } from "./chat-screens.js";
 import { draw, read } from "./chat-text.js";
 import { copy, hub, listen, look, menu, toast } from "./common.js";
 
-const VIEWS = [["board", "Board", "layout-kanban"], ["messages", "Messages", "messages"], ["numbers", "Numbers", "chart-bar"], ["plan", "Plan", "notes"]];
 const STEP = 100;
 
 const ui = {
@@ -40,26 +39,7 @@ let all = null;
 let here = null;
 
 const person = (name) => v.people[name] ?? v.team.members.find((m) => m.name === name) ?? { show: name === "human" ? "You" : name || "Nobody", ide: null };
-const many = (n, word) => `${n.toLocaleString("en")} ${n === 1 ? word : `${word}s`}`;
 const nothing = (title, say, ...more) => h("div", { class: "nothing" }, h("h2", null, title), say && h("p", null, say), more);
-
-// ── the list ─────────────────────────────────────────────────────────────────
-
-function folderSay(f) {
-  if (f.missing) return "Its folder isn't there";
-  if (!f.branch) return "Not in git";
-  return [f.changed > 0 && `${f.changed} changed`, f.ahead > 0 && many(f.ahead, "commit"), f.branch].filter(Boolean).join(", ");
-}
-
-function list() {
-  const count = { board: all.tasks.filter((t) => t.column !== "done").length, messages: all.messages };
-  return [
-    VIEWS.map(([id, say, pic]) => h("a", { class: "row", key: id, href: `#${id}`, "aria-current": ui.view === id ? "page" : null }, h("span", { class: "pic" }, icon(pic)), h("span", { class: "row-name" }, say), count[id] > 0 && h("small", null, count[id].toLocaleString("en")))),
-    h("a", { class: "row", key: "tokens", href: "/tokens.html" }, h("span", { class: "pic" }, icon("external-link")), h("span", { class: "row-name" }, "Tokens")),
-    all.folders.length > 0 && h("p", { class: "group", key: "folders" }, "What each IDE changed"),
-    all.folders.map((f) => h("a", { class: "row", key: `folder-${f.name}`, href: `#folder/${f.name}`, "aria-current": ui.view === "folder" && ui.who === f.name ? "page" : null }, h("span", { class: "who" }, face(person(f.name))), h("span", { class: "row-name" }, person(f.name).show, h("small", null, folderSay(f))))),
-  ];
-}
 
 const top = (title, sub, pic = null) => h("header", { class: "head", key: "head" }, menuButton(), pic, h("h1", null, title), h("span", { class: "sub", title: sub }, sub), lookButton(ui));
 
@@ -167,13 +147,8 @@ const none = () => h("span", { class: "sub", title: "Not known" }, "–");
 function spark(points, most) {
   const at = (n, i) => `${((i / (points.length - 1)) * 118 + 1).toFixed(1)},${(26 - (n / most) * 23).toFixed(1)}`;
   const line = points.map(at).join(" ");
-  return h("svg", { class: "spark", viewBox: "0 0 120 28", role: "img", "aria-label": `At most ${short.format(Math.max(...points))} tokens in a minute` }, svg("polygon", { points: `1,26 ${line} 119,26` }), svg("polyline", { points: line }));
+  return h("svg", { class: "spark", viewBox: "0 0 120 28", role: "img", "aria-label": `At most ${short.format(Math.max(...points))} tokens in a minute` }, h("polygon", { points: `1,26 ${line} 119,26` }), h("polyline", { points: line }));
 }
-const svg = (tag, attributes) => {
-  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
-  return el;
-};
 
 function numbersTable() {
   const tokens = all.numbers.some((n) => n.tokens);
@@ -225,11 +200,9 @@ function whenChart() {
         const events = mine.filter((e) => e.by === name);
         const marks = events.map((e) => {
           const x = ((Date.parse(e.at) - from) / long) * 100;
-          const mark = svg("rect", { class: "mark", x: `${x.toFixed(2)}%`, y: 7, width: 3, height: 14, rx: 1.5 });
-          Object.assign(mark.dataset, { at: x.toFixed(3), id: e.id });
-          return mark;
+          return h("rect", { class: "mark", x: `${x.toFixed(2)}%`, y: 7, width: 3, height: 14, rx: 1.5, data: { at: x.toFixed(3), id: e.id } });
         });
-        return h("div", { class: "when-row", key: name }, h("span", { class: "log-who" }, face(person(name), "small"), h("span", null, person(name).show)), h("svg", { class: "track", "aria-hidden": "true", "data-who": name }, svg("line", { x1: 0, x2: "100%", y1: 14, y2: 14 }), marks), h("small", null, events.length ? `${many(events.length, "message")}, last at ${say(events.at(-1).at)}` : "Nothing yet"));
+        return h("div", { class: "when-row", key: name }, h("span", { class: "log-who" }, face(person(name), "small"), h("span", null, person(name).show)), h("svg", { class: "track", "aria-hidden": "true", "data-who": name }, h("line", { x1: 0, x2: "100%", y1: 14, y2: 14 }), marks), h("small", null, events.length ? `${many(events.length, "message")}, last at ${say(events.at(-1).at)}` : "Nothing yet"));
       }),
       h("div", { class: "when-row axis", "aria-hidden": "true" }, h("span"), h("p", null, [0, 0.5, 1].map((n) => h("small", null, say(from + long * n)))), h("span")),
       h("p", { class: "tip card", id: "tip", hidden: true }),
@@ -312,7 +285,7 @@ function render() {
   if (!v || !all) return;
   document.title = `TheDelegator, ${ui.view === "folder" ? person(ui.who).show : VIEWS.find(([id]) => id === ui.view)[1]}`;
   fill($("strip"), strip(ui, v));
-  fill($("rows"), list().flat(Infinity));
+  fill($("rows"), detailsList(ui, all, person));
   fillPart($("view"), DRAW[ui.view]().flat(Infinity));
   fill($("side"), [sidePanel(ui)].flat(Infinity).filter(Boolean));
   $("side").hidden = !ui.side;

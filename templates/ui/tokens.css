@@ -1,0 +1,346 @@
+/* Tokens. The frame, buttons and fields are in chat.css, tables start with `.numbers` in details.css, and the names of the colours are in theme.css. */
+
+.reports {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+.fresh {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+/* Only words when it takes a moment. */
+.counting {
+  color: var(--muted);
+  animation: appear 0s 400ms backwards;
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+.trouble {
+  max-width: 1048px;
+  margin: 16px auto 0;
+  padding: 0 16px;
+}
+/* What fits depends on the room that the list leaves, not on the window. */
+#report {
+  container-type: inline-size;
+  outline: 0;
+}
+#report[aria-busy="true"] {
+  opacity: 0.5;
+}
+#report > .nothing {
+  margin: 12dvh auto 28px;
+}
+
+/* ── the total ──────────────────────────────────────────────────────────── */
+
+.total {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.total > div {
+  padding: 12px 16px 14px;
+}
+.total > div + div {
+  border-left: 1px solid var(--line);
+}
+.total dt {
+  font-weight: var(--medium);
+}
+.total .big {
+  font: var(--title);
+  overflow-wrap: anywhere;
+}
+.notes {
+  display: grid;
+  gap: 5px;
+  margin-top: 14px;
+  padding: 0 16px;
+  list-style: none;
+}
+.notes li {
+  max-width: 752px;
+}
+
+/* ── a number, and the marks outside its column ─────────────────────────── */
+
+/* The words that only a screen reader gets scroll with their table. Else they make the page longer than it is, and the keyboard can move it out of its frame. */
+.numbers {
+  position: relative;
+}
+/* No width of its own, so that the digits above and below stay in line. */
+.part {
+  width: 0;
+  display: inline-block;
+}
+.share svg {
+  width: 72px;
+  height: 6px;
+  margin-right: 10px;
+  overflow: hidden;
+  border-radius: var(--r-chip);
+  background: var(--soft);
+}
+.share rect {
+  fill: var(--muted);
+}
+.share span {
+  min-width: 42px;
+  display: inline-block;
+}
+
+/* ── per IDE, and per PC: the same columns ──────────────────────────────── */
+
+/* A number gets this much room, or more when it is longer. The names get the rest, so that both tables have their columns in the same places. */
+.shares table {
+  min-width: 800px;
+}
+.shares tr > :first-child {
+  width: 100%;
+  max-width: 0;
+}
+.shares th:nth-child(2) {
+  min-width: 118px;
+}
+.shares th:nth-child(3) {
+  min-width: 152px;
+}
+.shares th:nth-child(4) {
+  min-width: 112px;
+}
+.shares th:nth-child(5) {
+  min-width: 98px;
+}
+.shares th:nth-child(6) {
+  min-width: 190px;
+}
+.shares small,
+.shares td:last-child {
+  white-space: normal;
+  text-wrap: balance;
+}
+.numbers small {
+  display: block;
+}
+
+/* ── per task ───────────────────────────────────────────────────────────── */
+
+.over-table {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 28px 0 9px;
+}
+.over-table h2 {
+  flex: 1;
+  margin: 0;
+}
+.over-table .search {
+  width: 220px;
+  margin: 0;
+}
+.wide .card.hint {
+  padding: 14px;
+}
+.help + .help {
+  margin-top: 4px;
+}
+
+/* The names, the heads and the sum stay when you scroll. Lines belong to the cells here, or they would scroll away. */
+.matrix {
+  max-height: max(340px, calc(100dvh - 290px));
+  overflow: auto;
+  /* So that nothing the keyboard goes to is under them. */
+  scroll-padding: 44px 0 44px 200px;
+}
+.matrix table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.matrix th,
+.matrix td {
+  height: 40px;
+  padding: 0 12px;
+  background: inherit;
+}
+.matrix tr {
+  background: inherit;
+}
+.matrix thead,
+.matrix tbody,
+.matrix tfoot {
+  background: var(--card);
+}
+.matrix tbody.open {
+  background: var(--soft);
+}
+.matrix tbody tr:first-child > *,
+.matrix tfoot tr > * {
+  border-top: 1px solid var(--line);
+}
+.matrix tbody tr {
+  border: 0;
+}
+.matrix thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.matrix tfoot tr > * {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  font-weight: var(--medium);
+}
+.matrix tr > :first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+.matrix tr > th:first-child {
+  border-right: 1px solid var(--line);
+}
+.matrix thead tr > :first-child,
+.matrix tfoot tr > :first-child {
+  z-index: 3;
+}
+.sort {
+  position: relative;
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sort:hover,
+[aria-sort] > .sort {
+  color: var(--text);
+}
+[aria-sort] > .sort {
+  font-weight: var(--medium);
+}
+/* The arrow is outside the column too. */
+.sort > .icon {
+  position: absolute;
+  left: 100%;
+  width: 12px;
+  height: 12px;
+}
+[aria-sort="ascending"] > .sort > .icon {
+  transform: rotate(180deg);
+}
+.task-name {
+  max-width: 230px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: var(--medium);
+}
+.task-name > span {
+  min-width: 0;
+}
+.task-name small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: var(--normal);
+}
+.matrix .made > * {
+  height: 26px;
+}
+.made th {
+  padding-left: 33px;
+  color: var(--muted);
+}
+.made .num.words,
+.matrix .words td {
+  color: var(--muted);
+  font: var(--note);
+  white-space: normal;
+}
+.matrix .about td {
+  height: auto;
+  padding: 6px 12px 14px 33px;
+  white-space: normal;
+}
+.about p {
+  width: min(640px, calc(100cqi - 60px));
+  position: sticky;
+  left: 33px;
+  color: var(--muted);
+}
+.about b {
+  color: var(--text);
+  font-weight: var(--medium);
+}
+
+/* ── with less room ─────────────────────────────────────────────────────── */
+
+@container (max-width: 799px) {
+  /* The number next to it says the same. */
+  .share svg {
+    display: none;
+  }
+  .shares table {
+    min-width: 664px;
+  }
+  .shares th:nth-child(2),
+  .shares th:nth-child(4) {
+    min-width: 104px;
+  }
+  .shares th:nth-child(3) {
+    min-width: 70px;
+  }
+  .shares th:nth-child(5) {
+    min-width: 92px;
+  }
+  .shares th:nth-child(6) {
+    min-width: 152px;
+  }
+}
+@container (max-width: 600px) {
+  .total {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .total > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    column-gap: 12px;
+  }
+  .total > div + div {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+  .total .sub {
+    grid-column: 1 / -1;
+  }
+  .shares tr > :first-child {
+    position: sticky;
+    left: 0;
+    border-right: 1px solid var(--line);
+    background: var(--card);
+  }
+  .task-name {
+    max-width: 142px;
+  }
+  .over-table h2 {
+    flex-basis: 100%;
+  }
+  .over-table .search {
+    flex: 1;
+  }
+}
+@media (max-width: 560px) {
+  .reports {
+    margin-left: 0;
+  }
+  .fresh > span {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}

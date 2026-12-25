@@ -14,9 +14,9 @@ import { fileURLToPath } from "node:url";
 
 const UI = join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "ui");
 const text = (name) => readFileSync(join(UI, name), "utf8");
-const PAGES = ["chat.html", "index.html"];
-const SCRIPTS = ["chat.js", "chat-dom.js", "chat-screens.js", "chat-text.js", "common.js", "details.js", "theme.js"];
-const SHEETS = ["chat.css", "details.css"];
+const PAGES = ["chat.html", "index.html", "tokens.html"];
+const SCRIPTS = ["chat.js", "chat-dom.js", "chat-screens.js", "chat-text.js", "common.js", "details.js", "theme.js", "tokens.js", "tokens-words.js"];
+const SHEETS = ["chat.css", "details.css", "tokens.css"];
 const ALL = [...PAGES, ...SCRIPTS, ...SHEETS, "theme.css", "mark.svg", "icons.svg"];
 
 const css = (name) => text(name).replace(/\/\*[\s\S]*?\*\//g, "");
@@ -80,7 +80,7 @@ test("every icon and logo that is used is there", () => {
   const lib = readFileSync(join(UI, "..", "..", "lib", "chat-view.mjs"), "utf8");
   const used = [
     ...[...SCRIPTS, ...PAGES].flatMap((name) => [...text(name).matchAll(/\bicon\("([\w-]+)"/g), ...text(name).matchAll(/icons\.svg#([\w-]+)/g)]),
-    ...[...text("details.js").matchAll(/\["\w+", "[^"]+", "([\w-]+)"\]/g)],
+    ...[.../const VIEWS = (.+);/.exec(text("chat-screens.js"))[1].matchAll(/"([\w-]+)"\]/g)],
     ...[.../const STATE = \{([^}]+)\}/.exec(text("chat-screens.js"))[1].matchAll(/: "([\w-]+)"/g)],
     ...[...lib.matchAll(/: \["([\w-]+)", "(?:stopped|plain|needs-you|done)"\]/g)],
   ].map((m) => m[1]);

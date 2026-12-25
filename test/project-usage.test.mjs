@@ -11,6 +11,7 @@ import { recordReceipt } from "../lib/receipts.mjs";
 import { recordUsageSample } from "../lib/usage.mjs";
 import { projectUsage, recordProjectUsage, localDir, projectPerformance } from "../lib/project-usage.mjs";
 import { saveLocalUsage } from "../lib/usage-import.mjs";
+import { openPage } from "./page-helpers.mjs";
 
 const names=["codex","claude","deepseek","antigravity","workbuddy"];
 const ts=n=>new Date(1700000000000+n*1000).toISOString();
@@ -110,8 +111,6 @@ test("local dashboard and usage API handle records, malformed requests and dupli
   const post=async sample=>fetch(new URL("api/usage",url),{method:"POST",body:JSON.stringify(sample),
     headers:{"Content-Type":"application/json"}});
   const get=async path=>fetch(new URL(path,url));
-  assert.match(await (await get("tokens.html")).text(),/api\/usage/);
-  assert.match(await (await get("ui/details.js")).text(),/tokens\.html/);
   const s=sample(1,{taskId:"SYN-01",prompt:"PRIVATE"});
   assert.equal((await (await post(s)).json()).recorded,true);
   assert.equal((await (await post(s)).json()).duplicate,true);
@@ -124,4 +123,13 @@ test("local dashboard and usage API handle records, malformed requests and dupli
   assert.equal(result.totals.totalTokens,120);
   assert.equal(result.tasks[0].taskId,"SYN-01");
   assert.doesNotMatch(JSON.stringify(result),/PRIVATE|streamId|sampleId/);
+
+  // The page with this hub: everything it asks for is there, and it says the same.
+  const page=await openPage(t,"tokens.html",get);
+  assert.equal(page.$("trouble").hidden,true);
+  assert.equal(page.$("offline").hidden,true);
+  assert.deepEqual(page.lines(".matrix").map(line=>line.slice(0,3)),
+    [["Task","Total","Codex"],["SYN-01","120","120"],["All tasks","120*, measured in part","120"]]);
+  assert.deepEqual(page.all("#rows a").map(a=>a.getAttribute("href")).slice(0,5),
+    ["/index.html#board","/index.html#messages","/index.html#numbers","/index.html#plan","/tokens.html"]);
 });
