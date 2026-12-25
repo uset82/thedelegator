@@ -16,8 +16,9 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { writeJson } from "../../lib/store.mjs";
 
 const STATE = process.env.FAKE_CODEX_STATE;
 const MODE = process.env.FAKE_CODEX_MODE || "normal";
@@ -28,9 +29,7 @@ const load = () => (existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) 
 function save(mutate) {
   const s = load();
   mutate(s);
-  const tmp = `${STATE}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(s, null, 2));
-  renameSync(tmp, STATE);
+  writeJson(STATE, s); // Windows can refuse this while a test reads the file, so it tries again
   return s;
 }
 
