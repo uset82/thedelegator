@@ -71,13 +71,21 @@ function templateCommand() {
 }
 
 /** Exit code of the template's command in `cwd`. */
-function runTemplate(cwd) {
+function runTemplate(cwd, env = {}) {
   try {
-    execSync(templateCommand(), { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    execSync(templateCommand(), { cwd, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
     return 0;
   } catch (e) {
     return e.status ?? 1;
   }
+}
+
+/** What GitHub leaves on the disk for a pull request: its merge commit, and no branch. */
+function runOnGitHub(dir, branch) {
+  git(["checkout", "-q", "--detach", "main"], dir);
+  git(["merge", "-q", "--no-ff", "-m", "Merge the pull request", branch], dir);
+  assert.equal(git(["rev-parse", "--abbrev-ref", "HEAD"], dir).trim(), "HEAD");
+  return runTemplate(dir, { GITHUB_HEAD_REF: branch });
 }
 
 test("template asks for the history the gate needs", () => {
@@ -111,4 +119,21 @@ test("REGRESSION: the template actually fails a branch that left its lane", (t) 
   git(["commit", "-qm", "codex: out of lane"], dir);
 
   assert.equal(runTemplate(dir), 1);
+});
+
+test("REGRESSION: on GitHub it tells whose pull request it is", (t) => {
+  // Every pull request failed there, the good ones too: git had no branch name to go by.
+  const dir = scaffold();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  git(["checkout", "-qb", "feat/build"], dir);
+  writeFileSync(join(dir, "src/a.txt"), "a changed\n");
+  git(["commit", "-qam", "codex: own lane"], dir);
+  assert.equal(runOnGitHub(dir, "feat/build"), 0, "inside its lane");
+
+  git(["checkout", "-q", "-b", "feat/platform", "main"], dir);
+  writeFileSync(join(dir, "src/a.txt"), "grok touching codex's lane\n");
+  git(["commit", "-qam", "grok: out of lane"], dir);
+  assert.equal(runOnGitHub(dir, "feat/platform"), 1, "outside its lane");
+  assert.equal(runOnGitHub(dir, "main"), 2, "a branch that belongs to nobody");
 });
