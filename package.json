@@ -14,7 +14,8 @@
   },
   "author": "Carlos Carpio (https://github.com/uset82)",
   "bin": {
-    "delegator": "bin/delegator.mjs"
+    "delegator": "bin/delegator.mjs",
+    "thedelegator": "bin/delegator.mjs"
   },
   "files": [
     "bin/",
