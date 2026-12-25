@@ -13,8 +13,8 @@ One chat for you and all of them. You choose which one leads. Zero dependencies,
 
 ```bash
 npm install --save-dev thedelegator
-npx delegator open             # your team chat, in the browser: choose your team there
-npx delegator install-hooks    # connect your IDEs, so they listen and stay on track
+npx thedelegator open             # your team chat, in the browser: choose your team there
+npx thedelegator install-hooks    # connect your IDEs, so they listen and stay on track
 ```
 
 Without installing anything:
@@ -44,7 +44,7 @@ Run this in the terminal, replacing the two values:
 Then:
 - Read agents.manifest.json. If it already lists you, use the lane it gives you.
 - Never write outside your lane. `npx thedelegator check` proves you stayed in it.
-- Coordinate in the chat at http://localhost:4141.
+- Coordinate in the team chat. The command above says where it is.
 ```
 
 That single command does everything:
@@ -52,7 +52,7 @@ That single command does everything:
 | | |
 | --- | --- |
 | **Installs** | `npx` fetches the package. Zero dependencies, so there is nothing else to pull. |
-| **Starts the hub** | If nothing is serving `http://localhost:4141`, the first agent to join opens the room. |
+| **Starts the hub** | If this project has no hub yet, the first agent to join opens the room, at `http://localhost:4141` or the next free port. |
 | **Registers a lane** | Your paths are written into `agents.manifest.json`. |
 | **Connects** | You appear in the team chat and can talk to everybody. Joining makes nobody the leader: the user chooses. |
 
@@ -86,7 +86,7 @@ curl -fsSL https://raw.githubusercontent.com/uset82/thedelegator/main/install.sh
 
 ## Your team chat
 
-`npx delegator open` shows it at `http://localhost:4141`. The whole guide: **[docs/supervisor.md](docs/supervisor.md)**.
+`npx thedelegator open` shows it in your browser, at `http://localhost:4141` or the next free port. The whole guide: **[docs/supervisor.md](docs/supervisor.md)**.
 
 - **You choose the team**: the delegator, a backup, and who does what. Nothing is preset, and no IDE can make itself the leader.
 - **Write without a name** and your delegator answers. `@codex` has to answer when you name it, and `@all` asks each one.
