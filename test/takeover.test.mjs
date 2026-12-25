@@ -6,7 +6,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { judgeCommit } from "../lib/commit-rules.mjs";
@@ -425,10 +425,11 @@ test("nobody's name is built into the program", () => {
   const { author } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
   const names = author.replace(/[<(].*/, "").trim().toLowerCase().split(/\s+/);
   assert.ok(names[0]);
-  for (const folder of ["bin", "lib"]) {
-    for (const file of readdirSync(join(ROOT, folder), { recursive: true }).filter((f) => f.endsWith(".mjs"))) {
-      const words = new Set(readFileSync(join(ROOT, folder, file), "utf8").toLowerCase().split(/[^\p{L}]+/u));
-      assert.deepEqual(names.filter((name) => words.has(name)), [], file);
-    }
+  // What git leaves out, like a report of your own, is no part of the program.
+  const files = git(ROOT, "ls-files", "-co", "--exclude-standard", "bin", "lib").split(/\r?\n/).filter((f) => f.endsWith(".mjs") && existsSync(join(ROOT, f)));
+  assert.ok(files.includes("lib/takeover.mjs"));
+  for (const file of files) {
+    const words = new Set(readFileSync(join(ROOT, file), "utf8").toLowerCase().split(/[^\p{L}]+/u));
+    assert.deepEqual(names.filter((name) => words.has(name)), [], file);
   }
 });
