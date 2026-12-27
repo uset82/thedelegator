@@ -1517,6 +1517,13 @@ option {
   max-width: 230px;
   color: var(--muted);
 }
+.member-meta {
+  display: block;
+  color: var(--muted);
+  font: var(--note);
+}
+.member-state .is-hooks { color: var(--stopped); }
+.member-state .is-setup { color: var(--working); }
 .member .turns {
   grid-column: 5;
   color: var(--muted);

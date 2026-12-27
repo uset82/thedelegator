@@ -10,6 +10,7 @@ import { askCard, chatList, chips, head, planTalk, settingsPage, sidePanel, stri
 import { homePage } from "./home.js";
 import { copy, hub, kept, listen, look, menu, toast } from "./common.js";
 import { YOU, mentionsIn, partName, whoGets } from "./mentions.mjs";
+import { read, shorten } from "./chat-text.js";
 
 const ui = {
   section: "chats",
@@ -231,6 +232,12 @@ function render() {
   const planOpen = tasks && ui.task?.startsWith("plan:");
   fill($("talk"), v.stale ? null : planOpen ? planTalk(ui, v) : tasks && !ui.task ? planTalk(ui, v, { overview: true }) : talk(ui, v));
 
+  // Jumped to a long, collapsed answer: open it so the match is there to read.
+  if (ui.goTo) {
+    const target = v.items.find((i) => i.id === ui.goTo);
+    if (target && target.text && shorten(read(target.text))) ui.open.add(`text:${target.id}`);
+  }
+
   const { asks } = askNow();
   // With nobody in the team there is nobody to write to.
   $("foot").hidden = (tasks && (!ui.task || planOpen)) || !v.team.members.length;
@@ -423,6 +430,8 @@ const ACTS = {
   },
   show({ id }) {
     ui.goTo = id;
+    const target = v && v.items.find((i) => i.id === id);
+    if (target && target.text && shorten(read(target.text))) ui.open.add(`text:${id}`);
     if ($(id)) goToMessage();
     else load(); // it is further back
   },

@@ -65,6 +65,24 @@ export function strip(ui, v) {
 
 const AWAKE = { working: "Working", listening: "Listening" };
 
+/** What the connection to one member looks like right now: listening, wake, polling, or silent hooks. */
+function memberConnection(m) {
+  if (!m.connected) return m.wake ? { tier: "setup", say: "Setup needed" } : { tier: "hooks", say: "Hooks not active yet" };
+  if (m.state === "listening") return { tier: "awake", say: "Listening" };
+  if (m.state === "working") return { tier: "awake", say: "Working" };
+  return m.wake ? { tier: "polls", say: "Turn-end wake" } : { tier: "polls", say: "Poll-only" };
+}
+
+function memberMeta(m) {
+  const parts = [];
+  if (m.hookIde) parts.push(h("span", { class: "chip" }, h("span", null, m.hookIde)));
+  if (m.model || m.running) {
+    const both = m.model && m.running && m.model !== m.running;
+    parts.push(h("span", { class: "member-model" }, both ? `asked ${m.model} · runs ${m.running}` : `runs ${m.running || m.model}`));
+  }
+  return parts.length ? h("span", { class: "member-meta" }, parts) : null;
+}
+
 function chatRow(ui, v, c) {
   const member = v.team.members.find((m) => m.name === c.id);
   const awake = AWAKE[member?.state] ? member.state : null;
@@ -140,9 +158,11 @@ export function taskList(ui, v) {
       if (!mine.length) return null;
       return [
         h("p", { class: "group", key: `g-${id}` }, say),
-        mine.map((t) =>
-          h("a", { class: "row tall", key: t.assignmentId, href: `#tasks/${t.id}`, "aria-current": ui.task === t.id ? "true" : null }, h("span", { class: "who" }, face(v.people[t.who])), h("span", { class: "row-name" }, h("span", { class: "two" }, t.title), h("small", null, t.id, " ", h("span", { class: `is-${t.state}` }, t.text)))),
-        ),
+        mine.map((t) => {
+          const reviewer = t.reviewer && v.people[t.reviewer];
+          const actor = t.nextActor && v.people[t.nextActor];
+          return h("a", { class: "row tall", key: t.assignmentId, href: `#tasks/${t.id}`, "aria-current": ui.task === t.id ? "true" : null }, h("span", { class: "who" }, face(v.people[t.who])), h("span", { class: "row-name" }, h("span", { class: "two" }, t.title), h("small", null, t.id, " ", h("span", { class: `is-${t.state}` }, t.text), reviewer && h("span", null, ` · review ${reviewer.show}`), actor && h("span", null, ` · Next: ${actor.show}`))), t.caveats && h("p", { class: "hint" }, t.caveats.join(" · ")), t.isPreview && h("span", { class: "badge" }, "WIP preview · not approved"), t.commit && h("small", null, t.branch ? `into ${t.branch} @ ${t.commit}` : `commit ${t.commit}`));
+        }),
       ];
     }),
   ];
@@ -407,8 +427,8 @@ export function talk(ui, v) {
       before = null;
       continue;
     }
-    const joined = item.kind === "ide" && before?.by === item.by && Date.parse(item.at) - Date.parse(before.at) < TOGETHER_MS && !item.to.length && !item.label && !item.quote && !item.verdict;
-    const parts = [item, joined, ui.task, names, item.states.length ? doing : "", [...ui.open].filter((what) => what.endsWith(item.id))];
+    const joined = item.kind === "ide" && before?.by === item.by && Date.parse(item.at) - Date.parse(before.at) < TOGETHER_MS && !item.to.length && !item.label && !item.quote && !item.verdict && !item.replyTo;
+    const parts = [item, joined, ui.task, names, item.states.length ? doing : "", Boolean(item.replyTo), [...ui.open].filter((what) => what.endsWith(item.id))];
     out.push(keep(item.id, parts, () => (item.kind === "you" ? yours(ui, v, item) : theirs(ui, v, item, joined))));
     before = item;
   }
@@ -578,10 +598,12 @@ export const segments = (name, value, options, change, label) => h("div", { clas
 function memberRow(ui, v, extra, m) {
   const open = ui.editing === m.name;
   const tools = extra?.tools?.[m.name];
+  const connection = memberConnection(m);
+  const say = m.paused ? "Control paused" : m.hold ? `Stopped: ${m.hold.short}` : m.state === "working" ? m.say : connection.say;
   return h(
     "li",
     { key: m.name },
-    h("button", { type: "button", class: "member", act: "edit-member", data: { name: m.name }, "aria-expanded": String(open) }, face(m, "big"), h("span", { class: "member-name" }, h("b", null, m.show), h("small", null, m.job || "No job written down yet")), m.role && badge(m.role), h("span", { class: "member-state" }, m.paused ? "Control paused" : m.say), icon("chevron-down", "turns")),
+    h("button", { type: "button", class: "member", act: "edit-member", data: { name: m.name }, "aria-expanded": String(open), title: m.say || null }, face(m, "big"), h("span", { class: "member-name" }, h("b", null, m.show), h("small", null, m.job || "No job written down yet"), memberMeta(m)), m.role && badge(m.role), h("span", { class: "member-state" }, h("span", { class: `connection ${connection.tier}` }, say)), icon("chevron-down", "turns")),
     open &&
       h(
         "form",

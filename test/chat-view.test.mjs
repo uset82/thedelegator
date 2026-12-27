@@ -6,9 +6,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { acknowledgeAssignment, assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
-import { chatView, findMessages, forYou } from "../lib/chat-view.mjs";
+import { chatView, findMessages, forYou, taskStateFor } from "../lib/chat-view.mjs";
 import { cancelRequest, markChatRead, postMessage } from "../lib/chat.mjs";
 import { reportTask } from "../lib/guidance.mjs";
+import { situation } from "../lib/obligations.mjs";
 import { ANSWERS, openPermission } from "../lib/permissions.mjs";
 import { markSeen } from "../lib/presence.mjs";
 import { TEAM, fakeClock, makeProject } from "./team-helpers.mjs";
@@ -32,6 +33,7 @@ function start(t, { manifest = led } = {}) {
     },
     see: (agent, ...messages) => markSeen(where, { agent, ids: messages.map((m) => m.id ?? m), session: `${agent}-1` }),
     view: (what = {}) => chatView(now(), what),
+    snap: () => situation({ ...now(), now: clock.now() }),
     give(receiver, taskId, content, sender = "linus") {
       clock.minutes(1);
       return assignTask({ ...work(), sender, receiver, taskId, content });
@@ -287,6 +289,86 @@ test("how an answer was checked is one line, with the tool as it was named", (t)
   });
   assert.equal(line("REA inspect_web_page", "http://localhost:3000/").lines[0].name, "REA, inspect web page");
   assert.equal(line("web_search", "nodejs.org").lines[0].name, "web search");
+});
+
+test("an accepted task tells its builder they can stop, and the team it awaits integration", (t) => {
+  const { give, begin, deliver, decide, now, snap, view } = start(t);
+  give("ada", "PAGE-1", "Build the new page");
+  begin("ada", "PAGE-1");
+  const one = deliver("ada", "PAGE-1", "abcdef1234567", "The page is ready.");
+  decide("linus", "ada", "PAGE-1", one.deliveryId, "accepted", "Approved.");
+  const a = snap().work.find((x) => x.taskId === "PAGE-1");
+  assert.equal(taskStateFor(snap(), a, { viewer: "ada" }).text, "Accepted · you can stop");
+  assert.equal(taskStateFor(snap(), a, { viewer: "human" }).text, "Awaiting confirmation on feat/PAGE-1");
+  assert.equal(view().tasks.find((x) => x.id === "PAGE-1").text, "Awaiting confirmation on feat/PAGE-1");
+
+  // Without a branch named on the delivery it stays the plain words.
+  give("ada", "PAGE-2", "Write the notes");
+  const plain = deliverAssignment({ ...now(), agent: "ada", taskId: "PAGE-2", sha: "3333333333333333333333333333333333333333", tests: { command: "npm test", result: "passed" } });
+  decide("linus", "ada", "PAGE-2", plain.deliveryId, "accepted", "Approved.");
+  const b = snap().work.find((x) => x.taskId === "PAGE-2");
+  assert.equal(taskStateFor(snap(), b).text, "Accepted · awaiting integration", "the page is the user's view");
+});
+
+test("tasks show their reviewer, who acts next, the tests, and the commit", (t) => {
+  const { give, begin, deliver, view } = start(t);
+  give("ada", "PAGE-1", "Build the new page");
+  begin("ada", "PAGE-1");
+  deliver("ada", "PAGE-1", "abcdef1234567", "The page is ready.");
+  const page = view().tasks.find((x) => x.id === "PAGE-1");
+  assert.equal(page.reviewer, "linus");
+  assert.equal(page.nextActor, "linus");
+  assert.equal(page.waitingSince != null, true);
+  assert.deepEqual(page.tests, { command: "npm test", result: "passed", untested: null });
+  assert.equal(page.commit, "abcdef1");
+  assert.equal(page.isPreview, true, "delivered but not decided is a preview");
+  assert.equal(page.group, "open", "delivered isn't done yet");
+});
+
+test("a delivery without tests marks the task Not tested", (t) => {
+  const { give, now, view } = start(t);
+  give("ada", "PAGE-1", "Build the page");
+  deliverAssignment({ ...now(), agent: "ada", taskId: "PAGE-1", sha: "1111111111111111111111111111111111111111", tests: { command: "npm test", result: "not_run" } });
+  const page = view().tasks.find((x) => x.id === "PAGE-1");
+  assert.deepEqual(page.caveats, ["Not tested"]);
+  assert.equal(page.untested, null);
+  assert.equal(page.isPreview, true);
+});
+
+test("an untested note becomes a caveat", (t) => {
+  const { give, now, view } = start(t);
+  give("ada", "PAGE-1", "Build the page");
+  deliverAssignment({ ...now(), agent: "ada", taskId: "PAGE-1", sha: "2222222222222222222222222222222222222222", tests: { command: "npm test", result: "passed", untested: "the flip animation" } });
+  const page = view().tasks.find((x) => x.id === "PAGE-1");
+  assert.deepEqual(page.caveats, ["Not tested: the flip animation"]);
+  assert.equal(page.untested, "the flip animation");
+});
+
+test("assignments nobody has started yet are pending requests", (t) => {
+  const { give, begin, view } = start(t);
+  give("ada", "PAGE-1", "Build the page");
+  assert.deepEqual(view().assignmentRequests.map((r) => [r.taskId, r.recipient[0], r.age >= 0]), [["PAGE-1", "Ada", true]]);
+  begin("ada", "PAGE-1");
+  assert.equal(view().assignmentRequests.length, 0, "started assignments are no longer pending");
+});
+
+test("team members show the open questions they sent out", (t) => {
+  const { say, view } = start(t);
+  say("ada", "@Linus is the footer responsive?", { to: "linus", type: "question" });
+  const ada = view().team.members.find((m) => m.name === "ada");
+  assert.equal(ada.outgoingQuestions.length, 1);
+  assert.equal(ada.outgoingQuestions[0].recipient[0], "Linus");
+  assert.equal(ada.outgoingQuestions[0].taskId, null);
+  assert.equal(ada.outgoingQuestions[0].age >= 0, true);
+  const linus = view().team.members.find((m) => m.name === "linus");
+  assert.equal(linus.outgoingQuestions.length, 0);
+});
+
+test("a delegator from older settings says the choice is still yours", (t) => {
+  const older = start(t, { manifest: { ...structuredClone(TEAM), leadership: {}, agents: { ...TEAM.agents, ada: { ...TEAM.agents.ada, role: "architect" } } } });
+  assert.equal(older.view().team.chosen, false);
+  assert.match(older.view().team.older, /haven't chosen yet/);
+  assert.equal(older.view().team.lead, "ada");
 });
 
 test("lines for IDEs speak to you on the page", () => {
