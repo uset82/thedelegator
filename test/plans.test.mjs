@@ -11,7 +11,7 @@ import { chatView } from "../lib/chat-view.mjs";
 import { introText } from "../lib/hooks/texts.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { situation } from "../lib/obligations.mjs";
-import { markPhase, plansView, writePlan } from "../lib/plans.mjs";
+import { markPhase, phaseUid, plansView, writePlan } from "../lib/plans.mjs";
 import { TEAM, cli, makeProject, startHub } from "./team-helpers.mjs";
 import { MessageBus } from "../lib/bus.mjs";
 
@@ -33,6 +33,7 @@ test("the lead writes the main plan and a personal plan, and the page shows both
   assert.equal(view.main.title, "Ship the pages");
   assert.deepEqual(view.main.phases.map((p) => p.text), ["Pages", "Docs", "Review"]);
   assert.equal(view.members.find((m) => m.who === "ada").title, "Ada's pages");
+  assert.ok(view.main.phases.every((p) => p.uid), "each phase keeps a stable uid");
   const page = chatView({ ...ctx, bus: startBus(ctx) });
   assert.equal(page.plans.main.total, 3);
   assert.equal(page.plans.members.find((m) => m.who === "ada").total, 2);
@@ -126,4 +127,19 @@ test("personal prompts sync to .delegator/prompts, inject into hooks, and phases
   const unchecked = await hub.call("POST", "/api/chat/phase", { plan: "main", phase: "p1", done: false }, { as: "page" });
   assert.equal(unchecked.status, 200);
   assert.equal(unchecked.json.phase.done, false);
+});
+
+test("phase uids stay with the same work when phases are reordered", (t) => {
+  const { ctx } = start(t);
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada", phases: ["Login", "Logout", "Review"] });
+  const before = plansView(ctx, ctx.manifest).members.find((m) => m.who === "ada").phases;
+  const login = before.find((p) => p.text === "Login");
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada", phases: ["Review", "Login", "Logout"] });
+  const after = plansView(ctx, ctx.manifest).members.find((m) => m.who === "ada").phases;
+  assert.deepEqual(after.map((p) => p.text), ["Review", "Login", "Logout"]);
+  assert.equal(after.find((p) => p.text === "Login").uid, login.uid);
+  assert.equal(after[1].id, "p2");
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: login.uid });
+  assert.equal(plansView(ctx, ctx.manifest).members.find((m) => m.who === "ada").phases.find((p) => p.uid === login.uid).done, true);
+  assert.equal(phaseUid({ text: "Login" }), phaseUid({ text: "Login" }));
 });

@@ -275,6 +275,26 @@ test("a claim by the agent itself counts as a start, labelled as the agent's wor
   }
 });
 
+test("pending assignment requests appear on the snapshot and are not assignments", () => {
+  const r = room();
+  try {
+    r.bus.publish({
+      sender: "codex",
+      receiver: "claude",
+      type: "assignment_request",
+      content: "CH2.10 — request assignment",
+      metadata: { kind: "assignment_request", proposedTaskId: "CH2.10", planPhase: "p2", requestKey: "CH2.10:nosha", questionIds: ["q1"], state: "requested" },
+    });
+    const s = snap(r);
+    assert.equal(s.assignments.length, 0);
+    assert.equal(s.requested.length, 1);
+    assert.equal(s.requested[0].proposedTaskId, "CH2.10");
+    assert.equal(s.requested[0].state, "requested");
+  } finally {
+    r.cleanup();
+  }
+});
+
 test("a newer revision of the same task replaces the open older one", () => {
   const r = room();
   try {

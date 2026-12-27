@@ -13,6 +13,7 @@ import { MessageBus } from "../lib/bus.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { Orchestrator } from "../lib/orchestrator.mjs";
 import { createBridgeServer } from "../lib/server.mjs";
+import { buildAttention, requestAssignment } from "../lib/assignments.mjs";
 
 const manifest = {
   version: 1,
@@ -61,7 +62,7 @@ test("MCP: assign → inbox leaves a receipt → started → deliver on a SHA �
 
     await assert.rejects(() => r.call("delegator_deliver", { agent: "deepseek", taskId: "G1", sha, testResult: "passed" }), /No assignment of G1 to deepseek\. deepseek was given no task, so there is nothing to confirm\. Tell the team with delegator_send\./);
     await assert.rejects(() => r.call("delegator_receipt", { agent: "codex", taskId: "G2", state: "started" }), /No assignment of G2 to codex\. Tasks given to codex: G1\./);
-    await assert.rejects(() => r.call("delegator_deliver", { agent: "codex", taskId: "G1", sha: "not-a-sha", testResult: "passed" }), /commit that was tested/);
+    await assert.rejects(() => r.call("delegator_deliver", { agent: "codex", taskId: "G1", sha: "not-a-sha", testResult: "passed" }), /does not exist|commit that was tested/);
     const delivery = await r.call("delegator_deliver", {
       agent: "codex",
       taskId: "G1",
@@ -154,6 +155,37 @@ test("hub: /api/assignments and /api/board carry the owner's list, behind the sa
   } finally {
     await hub.close();
     bus.close();
+    r.cleanup();
+  }
+});
+
+test("a pending assignment request is visible and is not an accepted delivery", () => {
+  const r = repo();
+  try {
+    const first = requestAssignment({
+      repoRoot: r.root,
+      storageDir: r.storageDir,
+      manifest,
+      agent: "codex",
+      proposedTaskId: "CH2.10",
+      planPhase: "p2",
+      title: "chapter groundwork",
+    });
+    const again = requestAssignment({
+      repoRoot: r.root,
+      storageDir: r.storageDir,
+      manifest,
+      agent: "codex",
+      proposedTaskId: "CH2.10",
+      planPhase: "p2",
+    });
+    assert.equal(again.duplicate, true);
+    assert.equal(again.requestId, first.requestId);
+    const view = buildAttention({ repoRoot: r.root, storageDir: r.storageDir, manifest });
+    assert.equal(view.requested.length, 1);
+    assert.equal(view.assignments.length, 0);
+    assert.equal(view.requested[0].state, "requested");
+  } finally {
     r.cleanup();
   }
 });
