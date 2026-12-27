@@ -5,8 +5,8 @@
  * duties, reviews or the team. It asks again after every change it hears of.
  */
 
-import { $, fill, fillPart, h, icon } from "./chat-dom.js";
-import { askCard, chatList, chips, head, settingsPage, sidePanel, strip, talk, taskList, teamPage, toLine } from "./chat-screens.js";
+import { $, face, fill, fillPart, h, icon } from "./chat-dom.js";
+import { askCard, chatList, chips, head, planTalk, settingsPage, sidePanel, strip, talk, taskList, teamPage, toLine } from "./chat-screens.js";
 import { copy, hub, kept, listen, look, menu, toast } from "./common.js";
 import { YOU, mentionsIn, partName, whoGets } from "./mentions.mjs";
 
@@ -18,6 +18,8 @@ const ui = {
   goTo: null,
   /** What you opened: long texts, checks, notices. */
   open: new Set(),
+  /** Folders on Tasks that you closed. */
+  shut: new Set(),
   /** From when on you see the conversation, once you went further back. */
   from: null,
   /** Where "New" starts, and whether to work that out again. */
@@ -63,7 +65,7 @@ async function load() {
   const mine = ++turn;
   const q = new URLSearchParams({ chat: ui.chat });
   const { goTo, older } = ui;
-  if (ui.section === "tasks" && ui.task) q.set("task", ui.task);
+  if (ui.section === "tasks" && ui.task && !ui.task.startsWith("plan:")) q.set("task", ui.task);
   if (goTo) q.set("around", goTo);
   if (older || ui.from) q.set("from", ui.from ?? v?.from ?? "");
   if (older) q.set("earlier", "1");
@@ -222,11 +224,12 @@ function render() {
   const fromEnd = scroll.scrollHeight - scroll.scrollTop;
   const older = ui.older;
   ui.older = false;
-  fill($("talk"), v.stale ? null : tasks && !ui.task ? h("div", { class: "nothing", key: "pick" }, h("h2", null, v.tasks.length ? "Pick a task" : "No tasks yet"), h("p", null, v.tasks.length ? "You see what was said about it, what was delivered, and the review." : "Write in Chats and choose “Make it a task” behind the +."), v.tasks.length > 0 && h("button", { type: "button", class: "button only-narrow", act: "menu" }, "Show the tasks")) : talk(ui, v));
+  const planOpen = tasks && ui.task?.startsWith("plan:");
+  fill($("talk"), v.stale ? null : planOpen ? planTalk(ui, v) : tasks && !ui.task ? planTalk(ui, v, { overview: true }) : talk(ui, v));
 
   const { asks } = askNow();
   // With nobody in the team there is nobody to write to.
-  $("foot").hidden = (tasks && !ui.task) || !v.team.members.length;
+  $("foot").hidden = (tasks && (!ui.task || planOpen)) || !v.team.members.length;
   fill($("ask"), [askCard(ui, v, asks, ui.ask)].filter(Boolean));
   drawBox();
   if (older) scroll.scrollTop = scroll.scrollHeight - fromEnd;
@@ -284,7 +287,7 @@ function goWhere() {
   const before = `${ui.section}/${ui.section === "tasks" ? ui.task : ui.chat}`;
   ui.drafts.set(draftKey(), text.value);
   ui.section = ["tasks", "team", "settings"].includes(section) ? section : "chats";
-  ui.task = (section === "tasks" && what) || null;
+  ui.task = section === "tasks" ? (what === "plan" && message ? `plan:${message}` : what || null) : null;
   if (ui.section === "chats") ui.chat = what || "everyone";
   ui.goTo = section === "chat" && message ? message : null;
   // In a narrow window the tasks are in the menu, so it stays until you pick one.
@@ -331,7 +334,7 @@ function drawOver() {
 
 const faceOf = (name) => {
   const p = name === "all" ? { ide: "all" } : v.people[name];
-  return h("span", { class: "who" }, p.ide === "all" ? h("span", { class: "face plain" }, icon("users")) : p.ide ? h("span", { class: "face" }, h("img", { src: `/ui/logos/${p.ide}.svg`, alt: "" })) : h("span", { class: "face plain" }, p.show[0]));
+  return h("span", { class: "who" }, face(p.ide === "all" ? { ide: "all" } : p));
 };
 
 function lookForName() {
@@ -400,6 +403,9 @@ const again = () => (render(), undefined);
 
 const ACTS = {
   toggle: ({ what }) => (ui.open.has(what) ? ui.open.delete(what) : ui.open.add(what), again()),
+  "toggle-folder": ({ folder }) => (ui.shut.has(folder) ? ui.shut.delete(folder) : ui.shut.add(folder), again()),
+  "toggle-phase": ({ plan, phase, done }) => act("/api/chat/phase", { plan, phase, done: done === "true" }),
+  "refresh-logo": ({ name }) => act("/api/team/logo", { name }, { at: `member:${name}`, done: "Looked up the logo" }),
   look: () => setLook(ui.dark ? "light" : "dark"),
   menu,
   down() {
@@ -561,18 +567,19 @@ const SUBMITS = {
   async "save-member"(form) {
     const { name } = form.dataset;
     const said = Object.fromEntries(new FormData(form));
-    const change = { members: { [name]: { job: said.job, owns: said.owns.split(/\r?\n/).map((l) => l.trim()).filter(Boolean), model: said.model.trim(), worktree: said.worktree.trim() } } };
+    const change = { members: { [name]: { label: said.label.trim(), ide: said.ide, logoSource: said.logoSource.trim(), job: said.job, owns: said.owns.split(/\r?\n/).map((l) => l.trim()).filter(Boolean), model: said.model.trim(), worktree: said.worktree.trim() } } };
     if (await act("/api/team", { change }, { at: `member:${name}`, done: ({ changed }) => (changed.length ? changed.join(" ") : "Nothing changed") })) ui.editing = null;
     again();
   },
   async "add-member"(form) {
     const { ide, name } = Object.fromEntries(new FormData(form));
-    const wanted = (name.trim() || { claude_code: "claude", dsh: "deepseek" }[ide] || ide).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+    const label = name.trim();
+    const wanted = label.toLowerCase().replace(/[^a-z0-9 ._-]+/g, "-").replace(/^-+|-+$/g, "");
     if (!wanted) {
       ui.wrong = { at: "add", say: "Give it a name." };
       return again();
     }
-    if (await act("/api/team", { change: { members: { [wanted]: { ...(ide ? { ide } : {}), owns: [] } } } }, { at: "add" })) {
+    if (await act("/api/team", { change: { members: { [wanted]: { label, ...(ide ? { ide } : {}), owns: [] } } } }, { at: "add" })) {
       form.reset();
       ui.editing = wanted;
     }

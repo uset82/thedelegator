@@ -92,20 +92,119 @@ function found(ui, v) {
 
 const GROUPS = [["you", "Needs you"], ["open", "Open"], ["done", "Done"]];
 
+const planHref = (id) => `#tasks/plan/${id}`;
+const planKey = (id) => `plan:${id}`;
+const matches = (words, text) => words.every((w) => text.toLowerCase().includes(w));
+const folderOpen = (ui, id) => !ui.shut?.has(id);
+
+function planRow(ui, v, plan, hrefId) {
+  const who = plan.who ? v.people[plan.who] : { show: "Main Task" };
+  const member = plan.who ? v.team.members.find((m) => m.name === plan.who) : null;
+  const model = member?.running || member?.model;
+  const progress = plan.total ? `${plan.done} of ${plan.total} phases` : "No phases yet";
+  return h("a", { class: "row tall", key: planKey(hrefId), href: planHref(hrefId), "aria-current": ui.task === planKey(hrefId) ? "true" : null }, h("span", { class: "who" }, plan.who ? face(who) : h("span", { class: "face plain" }, icon("checklist"))), h("span", { class: "row-name" }, h("span", { class: "two" }, plan.title || plan.show), h("small", null, progress, model && [" · ", h("span", { class: "badge" }, model)])));
+}
+
+function folderHead(ui, id, say) {
+  const open = folderOpen(ui, id);
+  return h("button", { type: "button", class: "folder", key: id, act: "toggle-folder", data: { folder: id }, "aria-expanded": String(open) }, icon(open ? "folder-open" : "folder"), h("span", null, say), icon("chevron-down", "turns"));
+}
+
 export function taskList(ui, v) {
-  const wanted = (ui.found?.words ?? "").toLowerCase().split(/\s+/);
-  const tasks = v.tasks.filter((t) => wanted.every((w) => `${t.id} ${t.title} ${t.show} ${t.text}`.toLowerCase().includes(w)));
-  if (v.tasks.length && !tasks.length) return h("p", { class: "hint" }, `No task says “${ui.found.words}”.`);
-  return GROUPS.map(([id, say]) => {
-    const mine = tasks.filter((t) => t.group === id);
-    if (!mine.length) return null;
-    return [
-      h("p", { class: "group", key: `g-${id}` }, say),
-      mine.map((t) =>
-        h("a", { class: "row tall", key: t.assignmentId, href: `#tasks/${t.id}`, "aria-current": ui.task === t.id ? "true" : null }, h("span", { class: "who" }, face(v.people[t.who])), h("span", { class: "row-name" }, h("span", { class: "two" }, t.title), h("small", null, t.id, " ", h("span", { class: `is-${t.state}` }, t.text)))),
+  const wanted = (ui.found?.words ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  const plans = v.plans ?? { main: { id: "main", show: "Main Task", title: "", phases: [], done: 0, total: 0 }, members: [] };
+  const main = matches(wanted, `${plans.main.show} ${plans.main.title} ${plans.main.detail} ${plans.main.prompt ?? ""}`) ? plans.main : null;
+  const members = (plans.members ?? []).filter((p) => matches(wanted, `${p.show} ${p.title} ${p.detail} ${p.prompt ?? ""}`));
+  const tasks = v.tasks.filter((t) => matches(wanted, `${t.id} ${t.title} ${t.show} ${t.text}`));
+  if ((v.tasks.length || plans.main.total || members.some((p) => p.total)) && !main && !members.length && !tasks.length) return h("p", { class: "hint" }, `No task says “${ui.found.words}”.`);
+  const mainOpen = folderOpen(ui, "folder:main-task");
+  const ideOpen = folderOpen(ui, "folder:ide-tasks");
+  return [
+    folderHead(ui, "folder:main-task", "Main Task"),
+    mainOpen && main && planRow(ui, v, main, "main"),
+    folderHead(ui, "folder:ide-tasks", "IDE / Model Tasks"),
+    ideOpen && members.map((p) => planRow(ui, v, p, p.id)),
+    ...GROUPS.map(([id, say]) => {
+      const mine = tasks.filter((t) => t.group === id);
+      if (!mine.length) return null;
+      return [
+        h("p", { class: "group", key: `g-${id}` }, say),
+        mine.map((t) =>
+          h("a", { class: "row tall", key: t.assignmentId, href: `#tasks/${t.id}`, "aria-current": ui.task === t.id ? "true" : null }, h("span", { class: "who" }, face(v.people[t.who])), h("span", { class: "row-name" }, h("span", { class: "two" }, t.title), h("small", null, t.id, " ", h("span", { class: `is-${t.state}` }, t.text)))),
+        ),
+      ];
+    }),
+  ];
+}
+
+function whenDone(p, v) {
+  if (!p.done) return "Open";
+  const who = p.doneBy ? (v.people[p.doneBy]?.show ?? p.doneBy) : null;
+  return ["Done", who && `by ${who}`, p.doneModel, p.doneAt && clock(p.doneAt)].filter(Boolean).flatMap((part, i) => (i ? [" · ", part] : [part]));
+}
+
+function phaseList(plan, v) {
+  if (!plan.total) return h("p", { class: "hint" }, "The delegator hasn't written this plan yet.");
+  const which = plan.id === "main" || !plan.who ? "main" : plan.id;
+  return h(
+    "ol",
+    { class: "phases" },
+    plan.phases.map((p) =>
+      h(
+        "li",
+        { key: p.id, class: p.done ? "done" : null },
+        h("button", { type: "button", class: "phase-toggle", act: "toggle-phase", data: { plan: which, phase: p.id, done: String(!p.done) }, role: "checkbox", "aria-checked": String(Boolean(p.done)), "aria-label": p.done ? `Mark ${p.text} as open` : `Mark ${p.text} as done` }, icon(p.done ? "circle-check" : "circle-dashed", p.done ? "is-done" : "is-waiting")),
+        h("span", null, p.text),
+        h("small", null, whenDone(p, v)),
       ),
-    ];
-  });
+    ),
+  );
+}
+
+function promptCard(ui, plan) {
+  const text = String(plan.prompt || plan.detail || "").trim();
+  if (!text) return null;
+  const what = `prompt:${plan.id}`;
+  const open = ui.open.has(what);
+  return h(
+    "div",
+    { class: "prompt-card" },
+    h(
+      "div",
+      { class: "prompt-head" },
+      h("button", { type: "button", class: "quiet", act: "toggle", data: { what }, "aria-expanded": String(open) }, "Personal Prompt", icon("chevron-down", "turns")),
+      h("button", { type: "button", class: "button", act: "copy", data: { text } }, icon("copy"), "Copy prompt"),
+    ),
+    open && h("pre", { class: "prompt-text" }, text),
+  );
+}
+
+function onePlan(ui, v, plan, heading) {
+  const member = plan.who ? v.team.members.find((m) => m.name === plan.who) : null;
+  const model = member?.running || member?.model;
+  const prompt = String(plan.prompt || "").trim();
+  const detail = String(plan.detail || "").trim();
+  return h(
+    "section",
+    { class: "plan-card", key: plan.id },
+    h("h2", null, heading, model && h("span", { class: "badge" }, model)),
+    plan.title && h("p", { class: "plan-title" }, plan.title),
+    detail && prompt && detail !== prompt && h("p", { class: "plan-detail" }, plan.detail),
+    phaseList(plan, v),
+    promptCard(ui, plan),
+  );
+}
+
+/** The main plan, or one IDE's plan. With overview, both sections together. */
+export function planTalk(ui, v, { overview = false } = {}) {
+  const plans = v.plans ?? { main: { id: "main", show: "Main Task", title: "", detail: "", phases: [], done: 0, total: 0 }, members: [] };
+  if (overview) {
+    return h("div", { class: "plans", key: "plans" }, onePlan(ui, v, plans.main, "Main Task"), h("h2", { class: "plans-each" }, "IDE / Model Tasks"), ...(plans.members.length ? plans.members.map((p) => onePlan(ui, v, p, p.show)) : [h("p", { class: "hint" }, "Add the IDEs on the Team screen. Then the delegator writes a plan for each one.")]), v.tasks.length > 0 && h("button", { type: "button", class: "button only-narrow", act: "menu" }, "Show the tasks"));
+  }
+  const id = ui.task.slice(5);
+  const plan = id === "main" ? plans.main : plans.members.find((p) => p.id === id);
+  if (!plan) return h("div", { class: "nothing", key: "no-plan" }, h("h2", null, "There is no such plan"), h("p", null, "Pick the main plan or one IDE."));
+  return h("div", { class: "plans", key: planKey(id) }, onePlan(ui, v, plan, id === "main" ? "Main Task" : plan.show));
 }
 
 // ── the list of Details ──────────────────────────────────────────────────────
@@ -328,8 +427,13 @@ export const lookButton = (ui) => h("button", { type: "button", class: "icon-but
 
 export function head(ui, v) {
   if (ui.section === "tasks") {
+    if (ui.task?.startsWith("plan:")) {
+      const id = ui.task.slice(5);
+      const plan = id === "main" ? v.plans?.main : v.plans?.members.find((p) => p.id === id);
+      return [menuButton(), id !== "main" && plan?.who ? face(v.people[plan.who]) : h("span", { class: "face plain" }, icon("checklist")), h("h1", null, id === "main" ? "Main Task" : (plan?.show ?? "Plan")), h("span", { class: "sub", title: plan?.title }, plan?.title ?? ""), lookButton(ui)];
+    }
     const task = v.tasks.find((t) => t.id === ui.task);
-    if (!task) return [menuButton(), h("h1", null, "Tasks"), h("span", { class: "sub" }, ""), lookButton(ui)];
+    if (!task) return [menuButton(), h("h1", null, "Tasks"), h("span", { class: "sub" }, v.plans?.main?.title ?? ""), lookButton(ui)];
     return [menuButton(), face(v.people[task.who]), h("h1", null, task.id), h("span", { class: "sub", title: task.title }, task.title), lookButton(ui)];
   }
   const { chat } = v;
@@ -471,6 +575,9 @@ function memberRow(ui, v, extra, m) {
       h(
         "form",
         { class: "member-form", "data-submit": "save-member", data: { name: m.name } },
+        field("Display name", input("label", m.show, { maxlength: "40", placeholder: "The name you want to see" })),
+        field("Hook compatibility", pick("ide", m.ide ?? "", [...(extra?.ides ?? []).map((i) => [i.id, i.label]), ["", "None / MCP only"]], null, "Hook compatibility"), "Which IDE's hooks to install. None if it only uses the tools."),
+        field("Logo URL (optional)", h("span", { class: "logo-url" }, input("logoSource", m.logoSource ?? "", { placeholder: "https://… or leave empty", maxlength: "300" }), h("button", { type: "button", class: "button", act: "refresh-logo", data: { name: m.name } }, icon("link"), "Find logo online")), "TheDelegator looks up the official logo and keeps a copy on this PC."),
         field("What it does", input("job", m.job, { maxlength: "160", placeholder: "For example: builds the pages" })),
         field("Files it may edit", h("textarea", { name: "owns", rows: String(Math.max(2, m.files.length)), spellcheck: "false" }, m.files.join("\n")), "One per line, for example pages/**. Two IDEs can't have the same file."),
         field("Model", input("model", m.model, { placeholder: "Any" }), m.running ? `It runs ${m.running} now. TheDelegator can't switch it: with another model this IDE keeps its files, but doesn't lead or review.` : "Leave it empty unless only one model will do."),
@@ -489,7 +596,7 @@ export function teamPage(ui, v, extra) {
   const { team } = v;
   const names = team.members.map((m) => [m.name, m.show]);
   const nobody = (say) => ["", say];
-  const missing = (extra?.ides ?? []).filter((i) => !team.members.some((m) => m.ide === i.id));
+  const ides = extra?.ides ?? [];
   return h(
     "div",
     { class: "sheet" },
@@ -516,7 +623,7 @@ export function teamPage(ui, v, extra) {
       "div",
       { class: "card team" },
       team.members.length > 0 && h("ul", { class: "members" }, team.members.map((m) => memberRow(ui, v, extra, m))),
-      h("form", { class: "add", "data-submit": "add-member" }, pick("ide", (missing[0]?.id ?? ""), [...missing.map((i) => [i.id, i.label]), ["", "Another one"]], null, "Which IDE"), input("name", "", { placeholder: missing.length ? "Name, if it needs one" : "Name", "aria-label": "Name", maxlength: "40" }), h("button", { type: "submit", class: "button" }, icon("plus"), "Add")),
+      h("form", { class: "add", "data-submit": "add-member" }, input("name", "", { placeholder: "Name", "aria-label": "Name", maxlength: "40", required: true }), pick("ide", "", [["", "None / MCP only"], ...ides.map((i) => [i.id, i.label])], null, "Hook compatibility"), h("button", { type: "submit", class: "button" }, icon("plus"), "Add")),
       ui.wrong?.at === "add" && h("p", { class: "wrong", role: "alert" }, ui.wrong.say),
     ),
 

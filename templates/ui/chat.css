@@ -463,6 +463,32 @@ small {
   color: var(--muted);
   font: var(--note);
 }
+.folder {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-row);
+  background: transparent;
+  color: var(--text);
+  font: var(--row);
+  font-weight: var(--medium);
+  cursor: pointer;
+}
+.folder:hover {
+  background: var(--soft);
+}
+.folder span {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+.folder .turns {
+  color: var(--muted);
+}
 .row {
   width: 100%;
   min-height: 36px;
@@ -1523,6 +1549,102 @@ option {
 }
 .add + .wrong {
   padding: 0 14px 12px;
+}
+.add .select {
+  flex: 1 1 140px;
+}
+
+/* The main plan and each IDE's plan, on Tasks. */
+.plans {
+  width: 100%;
+  display: grid;
+  gap: 16px;
+  padding: 8px 4px 24px;
+  align-content: start;
+}
+.talk > .plans:first-child {
+  margin-top: 0;
+}
+.plans-each {
+  font: var(--row);
+  font-weight: var(--bold);
+  color: var(--muted);
+}
+.plan-card {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+}
+.plan-card h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: var(--row);
+  font-weight: var(--bold);
+}
+.plan-title {
+  font: var(--message);
+  font-weight: var(--medium);
+}
+.plan-detail {
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+.phases {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  list-style: none;
+}
+.phases li {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+}
+.phases li.done span {
+  color: var(--muted);
+}
+.phases small {
+  color: var(--muted);
+  font: var(--note);
+}
+.phase-toggle {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.prompt-card {
+  display: grid;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--soft);
+  border-radius: var(--r-row);
+}
+.prompt-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.prompt-text {
+  white-space: pre-wrap;
+  font: var(--code);
+}
+.logo-url {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.logo-url input {
+  flex: 1 1 180px;
 }
 .segments {
   width: fit-content;

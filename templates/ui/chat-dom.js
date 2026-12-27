@@ -28,10 +28,12 @@ export function h(tag, props, ...children) {
 export const icon = (name, cls = "") => h("svg", { class: `icon ${cls}`.trim(), "aria-hidden": "true", viewBox: "0 0 24 24" }, h("use", { href: `/ui/icons.svg#${name}` }));
 
 /** The logo of an IDE in a white round frame; a letter for one we have no logo of. */
-export function face({ ide = null, show = "" } = {}, cls = "") {
+export function face({ ide = null, show = "", logo = null, logoSource = null } = {}, cls = "") {
   if (ide === "all") return h("span", { class: `face plain ${cls}`.trim(), "aria-hidden": "true" }, icon("users"));
-  if (!ide) return h("span", { class: `face plain ${cls}`.trim(), "aria-hidden": "true" }, show.trim()[0]?.toUpperCase() ?? "?");
-  return h("span", { class: `face ${cls}`.trim(), "aria-hidden": "true" }, h("img", { src: `/ui/logos/${ide}.svg`, alt: "" }));
+  const local = [logo, logoSource].find((src) => typeof src === "string" && src.startsWith("/"));
+  const src = local || (ide ? `/ui/logos/${ide}.svg` : null);
+  if (!src) return h("span", { class: `face plain ${cls}`.trim(), "aria-hidden": "true" }, show.trim()[0]?.toUpperCase() ?? "?");
+  return h("span", { class: `face ${cls}`.trim(), "aria-hidden": "true" }, h("img", { src, alt: "" }));
 }
 
 const alike = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName && a.dataset?.key === b.dataset?.key;

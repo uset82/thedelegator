@@ -46,12 +46,21 @@ Open **Team** in the page, or write it where you are:
 | Its model | `delegator team model codex gpt-6` | `team: model codex gpt-6` |
 
 - The **delegator** splits the work, answers questions and reviews.
+- On **Tasks**, two folders sit at the top: **Main Task** and **IDE / Model Tasks**.
+  Tracked deliveries stay underneath, as Needs you, Open and Done. The delegator
+  writes the main plan and a personal plan for each IDE, with phases and a
+  personal prompt. Each IDE marks its own phases. The delegator marks the main
+  plan after checking. On the page you can tick a phase too; the line then says
+  who marked it, which model, and when.
 - The **backup** leads while the delegator says nothing for 30 minutes and work
   is waiting. It hands back at the delegator's first sign.
 - One IDE can be in the team twice, for example a strong model that leads and a
   fast one that builds. Give each its own model or its own folder.
-- TheDelegator has to know which IDE somebody works in. It takes that from the
-  name (`codex`, `claude`, `cursor-fast`). With another name, say it once:
+- On the Team screen the **Name** comes first, and it is kept as you typed it.
+  **Hook compatibility** is optional and starts at None / MCP only. After it
+  joins you can change the display name, the hook compatibility and a logo URL,
+  or press **Find logo online**. TheDelegator looks up the official logo and
+  keeps a copy on this PC. With another name, say it once:
   `delegator team add builder --ide=codex`.
 - TheDelegator can't switch the model of an IDE. When another one runs, that
   window keeps its files but doesn't lead or review, and you are told.
@@ -230,8 +239,10 @@ Or `team: pause` in the chat of a connected IDE. An IDE can't use it.
   page's address by itself, isn't recognised.
 - The page opens on this PC only. Messages are shown as plain text.
 - From the hooks it keeps ids, file names, times and the model. Your prompts
-  aren't saved, except what you write to the team. It all stays in
-  `.delegator/`, which belongs in `.gitignore`.
+  aren't saved, except what you write to the team. Plans, fetched logos and the
+  rest of TheDelegator's own files stay in `.delegator/`, which belongs in
+  `.gitignore`. The project being built is left as it is: TheDelegator does not
+  mix its files into that work.
 - A message with something that looks like a password or a key is refused.
 
 ## Settings
@@ -272,6 +283,8 @@ Each IDE gets these as tools (MCP), and has the same in the terminal.
 | `delegator_deliver` | `delegator deliver …` | hand in a commit with its tests |
 | `delegator_assign` | `delegator assign …` | give out a task |
 | `delegator_decide` | `delegator decide …` | accept a delivery, or ask for changes |
+| `delegator_phase` | `delegator phase <p1>` | mark one of its own phases done |
+| `delegator_plans` | `delegator plans` | the main plan and each personal plan |
 
 - What goes to one IDE alone has to be answered. To everybody, or with
   `--type=progress_report`, it is news.
@@ -293,5 +306,6 @@ And for you, your delegator, and the backup while it leads:
 | `delegator_withdraw` | `delegator withdraw <name> --task=<id>` | take a task back, to give it to somebody else |
 | `delegator_release` | `delegator release <name> --text="…"` | end a hold |
 | `delegator_allow` | `delegator allow <name> <files> --minutes=60` | open somebody else's files for a while |
+| `delegator_plan` | `delegator plan --for=main --title="…" --phases="a\|b"` | write the main plan, or one IDE's plan with `--for=<name>` |
 
 Tracked tasks, step by step: [v2-contract.md](v2-contract.md).
