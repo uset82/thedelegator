@@ -256,8 +256,8 @@ test("an agent that edits the team file doesn't become the delegator", async (t)
   assert.match(seen.out, /Linus is the delegator/);
   assert.match(seen.out, /names Ada as the delegator\. You didn't choose that, so it is ignored/);
 
-  // Nobody chosen yet: a choice that appears in the file isn't yours either,
-  // while the older settings keep working as they always did.
+  // Nobody chosen yet: a choice or shared.owner/architect edit that appears in
+  // the file isn't yours either; the remembered team stays until you accept it.
   const older = makeProject(t, { manifest: led() });
   rememberTeam(ctxOf(older));
   editFile(older, (m) => (m.leadership = { lead: "grace" }));
@@ -265,8 +265,16 @@ test("an agent that edits the team file doesn't become the delegator", async (t)
   editFile(older, (m) => {
     delete m.leadership;
     m.shared.owner = "grace";
+    m.agents = { grace: { ...m.agents.grace, role: "architect" }, ada: m.agents.ada, linus: m.agents.linus };
   });
-  assert.equal(resolveArchitectName(loadTeam(ctxOf(older))), "grace");
+  assert.equal(resolveArchitectName(loadTeam(ctxOf(older))), "ada", "changing shared.owner or reordering architects on disk never appoints a new delegator");
+  assert.equal(teamFileNotice(loadTeam(ctxOf(older))).says.lead, "grace");
+
+  // Changing sharedOwner through changeTeam keeps file ownership separate from leadership.
+  changeTeam({ ...ctxOf(older), change: { sharedOwner: "linus" } });
+  assert.equal(older.manifest().shared.owner, "linus");
+  assert.equal(resolveArchitectName(loadTeam(ctxOf(older))), "ada", "changing shared file owner does not replace the delegator");
+
   // A project TheDelegator never ran in: the file is all there is.
   const fresh = makeProject(t, { manifest: led({ leadership: { lead: "grace" } }) });
   assert.equal(resolveArchitectName(applyApproved(fresh.manifest(), ctxOf(fresh))), "grace");

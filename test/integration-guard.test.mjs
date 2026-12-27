@@ -1,0 +1,179 @@
+/**
+ * TD-01 & TD-08 verification:
+ * - Only the user's explicit choice grants delegator & integration authority.
+ * - Multi-task single-commit (0bcbaf5 style) closes all reviewed tasks in one
+ *   fast-forward push to the designated development branch while leaving `main`
+ *   and tags untouched.
+ * - Wrong project, wrong branch (`main`), unreviewed ancestors, self-review,
+ *   revoked/unchosen authority, non-fast-forward drift, and interrupted pushes
+ *   are safely guarded.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
+import {
+  assertIntegrationAuthority,
+  previewIntegration,
+  pushVerifiedCandidate,
+  setIntegrationTarget,
+  verifyCandidateInIsolation,
+} from "../lib/integration.mjs";
+import { changeTeam, chosenLeadOf, loadTeam, setStandIn, suggestedLeadOf } from "../lib/team.mjs";
+import { TEAM, atEnd, git, makeProject, removeDir } from "./team-helpers.mjs";
+
+function makeRepoWithBareRemote(t, { manifest = TEAM } = {}) {
+  const bare = mkdtempSync(join(tmpdir(), "delegator-bare-"));
+  atEnd(t, () => removeDir(bare));
+  git(bare, "init", "--bare", "-q");
+
+  const project = makeProject(t, {
+    manifest,
+    repo: true,
+    files: {
+      "pages/a.js": "export const a = 1;\n",
+      "engine/b.js": "export const b = 1;\n",
+      "docs/c.md": "# Docs\n",
+    },
+  });
+  git(project.root, "remote", "add", "origin", bare);
+  git(project.root, "push", "-q", "-u", "origin", "main");
+  git(project.root, "tag", "v0.4.0");
+  git(project.root, "push", "-q", "origin", "v0.4.0");
+  const mainSha = git(project.root, "rev-parse", "main");
+  return { bare, project, mainSha, ctx: { repoRoot: project.root, storageDir: project.storageDir } };
+}
+
+test("TD-01: only an explicit user choice grants delegator authority (legacy shared.owner is suggestion only)", (t) => {
+  const legacy = { ...structuredClone(TEAM), shared: { owner: "ada", paths: ["package.json"] } };
+  legacy.agents.ada.role = "architect";
+  const { project, ctx } = makeRepoWithBareRemote(t, { manifest: legacy });
+
+  assert.equal(chosenLeadOf(loadTeam(ctx)), null);
+  assert.equal(suggestedLeadOf(loadTeam(ctx)), "ada");
+  assert.throws(() => assertIntegrationAuthority(ctx, "ada"), /no delegator has been explicitly chosen/);
+
+  // Explicit vacancy keeps nobody leading.
+  changeTeam({ ...ctx, change: { lead: "" } });
+  assert.equal(chosenLeadOf(loadTeam(ctx)), null);
+  assert.throws(() => assertIntegrationAuthority(ctx, "ada"), /no delegator has been explicitly chosen/);
+
+  // Explicit user appointment survives reload and stays separate from sharedOwner & silence.
+  changeTeam({ ...ctx, change: { lead: "linus", sharedOwner: "ada" } });
+  assert.equal(chosenLeadOf(loadTeam(ctx)), "linus");
+  assert.equal(assertIntegrationAuthority(ctx, "linus").actor, "linus");
+  assert.throws(() => assertIntegrationAuthority(ctx, "ada"), /only the user-chosen delegator/);
+
+  // While silent without backup, appointment stays Linus's, and push authority pauses until back.
+  setStandIn(ctx, { lead: "linus", since: "2026-12-27T00:00:00.000Z" });
+  assert.equal(chosenLeadOf(loadTeam(ctx)), "linus");
+  assert.throws(() => assertIntegrationAuthority(ctx, "linus"), /not actively leading right now/);
+  setStandIn(ctx, null);
+  assert.equal(assertIntegrationAuthority(ctx, "linus").actor, "linus");
+});
+
+test("TD-08: three accepted tasks sharing one commit produce one verified develop push and leave main untouched", (t) => {
+  const { bare, project, mainSha, ctx } = makeRepoWithBareRemote(t);
+  changeTeam({ ...ctx, change: { lead: "linus", reviewer: "grace" } });
+
+  // main, defaultBranch, and release/tag destinations are always refused.
+  assert.throws(() => setIntegrationTarget(ctx, { branch: "main", via: "page" }), /never "main"/);
+  assert.throws(() => setIntegrationTarget(ctx, { branch: "release/1.0", via: "page" }), /never "main" or a release/);
+  assert.throws(() => setIntegrationTarget(ctx, { branch: "refs/tags/v1.0.0", via: "page" }), /release\/tag/);
+
+  // Missing destination blocks push before touching remote.
+  project.write("pages/a.js", "export const a = 2;\n");
+  git(project.root, "add", "pages/a.js");
+  git(project.root, "commit", "-qm", "feat: shared multi-task commit");
+  const sharedSha = git(project.root, "rev-parse", "HEAD");
+
+  for (const id of ["CH2.08", "CH2.09", "CH2.14"]) {
+    assignTask({ ...ctx, manifest: loadTeam(ctx), sender: "linus", receiver: "ada", taskId: id, reviewer: "grace", content: `Build ${id}` });
+    deliverAssignment({ ...ctx, manifest: loadTeam(ctx), agent: "ada", taskId: id, sha: sharedSha, cwd: project.root, tests: { command: "npm test", result: "passed" } });
+  }
+
+  // Cannot push before target is approved or while tasks are unreviewed.
+  assert.throws(() => pushVerifiedCandidate(ctx, { agent: "linus", candidateRef: sharedSha }), /no approved development branch/);
+  setIntegrationTarget(ctx, { branch: "develop", via: "page" });
+  assert.throws(() => pushVerifiedCandidate(ctx, { agent: "linus", candidateRef: sharedSha }), /not accepted/);
+
+  // Self-review is rejected; independent reviewer Grace approves all three tasks sharing sharedSha.
+  assert.throws(() => decideDelivery({ ...ctx, manifest: loadTeam(ctx), sender: "ada", taskId: "CH2.08", agent: "ada", verdict: "accepted" }), /cannot close the review of its own/);
+  for (const id of ["CH2.08", "CH2.09", "CH2.14"]) {
+    decideDelivery({ ...ctx, manifest: loadTeam(ctx), sender: "grace", taskId: id, agent: "ada", verdict: "accepted", checked: { tool: "node --test", source: sharedSha.slice(0, 7), result: "green" } });
+  }
+
+  const preview = previewIntegration(ctx, { candidateRef: sharedSha });
+  assert.equal(preview.readyToPush, true);
+  assert.equal(preview.tasks.length, 3);
+
+  const isolated = verifyCandidateInIsolation(ctx, { candidateRef: sharedSha, baseRef: mainSha, testCommand: "node -e \"process.exit(0)\"" });
+  assert.equal(isolated.verified, true);
+
+  const pushed = pushVerifiedCandidate(ctx, { agent: "linus", candidateRef: sharedSha, expectedRemoteSha: null });
+  assert.equal(pushed.branch, "develop");
+  assert.equal(pushed.beforeRemoteSha, null);
+  assert.equal(pushed.observedRemoteSha, sharedSha);
+  assert.equal(pushed.tasks.length, 3);
+  assert.ok(pushed.tasks.every((x) => x.receiptRecorded));
+
+  // Verify bare remote directly: develop is at sharedSha, main is still at mainSha, tag v0.4.0 is untouched.
+  assert.equal(git(bare, "rev-parse", "refs/heads/develop"), sharedSha);
+  assert.equal(git(bare, "rev-parse", "refs/heads/main"), mainSha);
+  assert.equal(git(bare, "rev-parse", "refs/tags/v0.4.0"), mainSha);
+
+  // Wrong project root is rejected.
+  const other = makeProject(t);
+  assert.throws(() => pushVerifiedCandidate(ctx, { agent: "linus", repoRoot: other.root, candidateRef: sharedSha }), /Project root mismatch/);
+});
+
+test("TD-08: interrupted push checks remote before retrying, and unexpected remote drift stops safely", (t) => {
+  const { bare, project, ctx } = makeRepoWithBareRemote(t);
+  changeTeam({ ...ctx, change: { lead: "linus", reviewer: "grace" } });
+  setIntegrationTarget(ctx, { branch: "develop", via: "page" });
+
+  project.write("pages/a.js", "export const a = 'v2';\n");
+  git(project.root, "add", "pages/a.js");
+  git(project.root, "commit", "-qm", "feat: step 1");
+  const sha1 = git(project.root, "rev-parse", "HEAD");
+
+  assignTask({ ...ctx, manifest: loadTeam(ctx), sender: "linus", receiver: "ada", taskId: "T-DROP", reviewer: "grace", content: "Test dropped connection" });
+  deliverAssignment({ ...ctx, manifest: loadTeam(ctx), agent: "ada", taskId: "T-DROP", sha: sha1, cwd: project.root, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, manifest: loadTeam(ctx), sender: "grace", taskId: "T-DROP", agent: "ada", verdict: "accepted" });
+
+  // Simulate push updating the bare remote and then dropping the connection right afterward.
+  const recovered = pushVerifiedCandidate(ctx, {
+    agent: "linus",
+    candidateRef: sha1,
+    verifyIsolation: false,
+    pushTransport: ({ cwd, remote, refspec }) => {
+      git(cwd, "push", remote, refspec);
+      throw new Error("ECONNRESET simulated after remote updated");
+    },
+  });
+  assert.equal(recovered.recoveredAfterDrop, true);
+  assert.equal(recovered.observedRemoteSha, sha1);
+
+  // Advance remote develop out-of-band to simulate unexpected remote drift; push must stop and never force-push.
+  const clone = mkdtempSync(join(tmpdir(), "delegator-other-writer-"));
+  atEnd(t, () => removeDir(clone));
+  git(clone, "clone", "-q", "-b", "develop", bare, ".");
+  git(clone, "commit", "--allow-empty", "-qm", "external drift on develop");
+  git(clone, "push", "-q", "origin", "develop");
+  const driftedSha = git(bare, "rev-parse", "refs/heads/develop");
+
+  project.write("pages/a.js", "export const a = 'v3';\n");
+  git(project.root, "add", "pages/a.js");
+  git(project.root, "commit", "-qm", "feat: divergent local commit");
+  const divergentSha = git(project.root, "rev-parse", "HEAD");
+
+  assignTask({ ...ctx, manifest: loadTeam(ctx), sender: "linus", receiver: "ada", taskId: "T-DRIFT", reviewer: "grace", content: "Test drift" });
+  deliverAssignment({ ...ctx, manifest: loadTeam(ctx), agent: "ada", taskId: "T-DRIFT", sha: divergentSha, cwd: project.root, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, manifest: loadTeam(ctx), sender: "grace", taskId: "T-DRIFT", agent: "ada", verdict: "accepted" });
+
+  assert.throws(() => pushVerifiedCandidate(ctx, { agent: "linus", candidateRef: divergentSha, expectedRemoteSha: sha1, verifyIsolation: false }), /moved unexpectedly|not a fast-forward/);
+  assert.equal(git(bare, "rev-parse", "refs/heads/develop"), driftedSha, "remote develop is never force-overwritten");
+});

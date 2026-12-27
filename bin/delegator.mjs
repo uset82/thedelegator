@@ -41,6 +41,9 @@ import { readArgs } from "../lib/args.mjs";
 import { signer, thisShell } from "../lib/shell.mjs";
 import { freePort, openInBrowser, placeToJoin, runningHub } from "../lib/browser.mjs";
 import { ensureGitExcluded, keepOutOfGit, stateDir } from "../lib/store.mjs";
+import { checkAgentScope } from "../lib/verifier.mjs";
+import { inspectTeamStatus, stageAgentLane } from "../lib/status-check.mjs";
+import { previewIntegration, pushVerifiedCandidate, readIntegrationTarget, setIntegrationTarget, verifyCandidateInIsolation } from "../lib/integration.mjs";
 import { VERSION } from "../lib/version.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -188,6 +191,25 @@ function cmdCheck(argv) {
     process.exit(2);
   }
 
+  const shaArg = argv.find((a) => a.startsWith("--sha="))?.slice("--sha=".length) || null;
+  const stagedFlag = argv.includes("--staged");
+  const wtFlag = argv.includes("--working-tree");
+  const mineFlag = argv.includes("--mine") || argv.includes("--only-mine");
+  if (stagedFlag || wtFlag || shaArg || mineFlag) {
+    const mode = stagedFlag ? "staged" : wtFlag ? "working-tree" : shaArg ? "sha" : "branch";
+    const scoped = checkAgentScope({ agentName: agent, manifest: m, cwd: checkDir, mode, sha: shaArg, base, mine: mineFlag });
+    if (argv.includes("--json")) {
+      console.log(JSON.stringify(scoped, null, 2));
+    } else {
+      console.log(scoped.summary);
+      if (scoped.unclaimed?.length) {
+        console.log(C.yellow(`  unclaimed (${scoped.unclaimed.length}): ${scoped.unclaimed.slice(0, 10).join(", ")}`));
+      }
+    }
+    if (!scoped.passed) process.exit(1);
+    return;
+  }
+
   const mergeBase = git(["merge-base", base, "HEAD"], checkDir) || base;
   const changed = git(["diff", "--name-only", `${mergeBase}...HEAD`], checkDir)
     .split("\n")
@@ -233,7 +255,70 @@ function cmdCheck(argv) {
   process.exit(1);
 }
 
-function cmdStatus() {
+function cmdStage(argv) {
+  const { manifest: m, root, folder } = loadManifest();
+  const kv = parseKv(argv);
+  const agent = whose(kv.agent, m, "agent", root);
+  if (agent === HUMAN) {
+    console.error(C.red("stage --lane needs an IDE name: --agent=<name>"));
+    process.exit(2);
+  }
+  const res = stageAgentLane({ cwd: folder, agentName: agent, manifest: m, dryRun: Boolean(kv["dry-run"]) });
+  if (kv.json) {
+    console.log(JSON.stringify(res, null, 2));
+  } else {
+    console.log((res.ok ? C.green : C.red)(res.summary));
+    if (res.staged.length) res.staged.forEach((f) => console.log(`  + ${f}`));
+    if (res.skipped.length) res.skipped.slice(0, 15).forEach((s) => console.log(C.dim(`  · skipped ${s.path} (${s.owner ?? s.reason})`)));
+  }
+  if (!res.ok) process.exit(1);
+}
+
+function cmdIntegrate(argv) {
+  const { manifest: m, root } = loadManifest();
+  const kv = parseKv(argv);
+  const storageDir = join(root, ".delegator", "messages");
+  const ctx = { repoRoot: root, storageDir, manifest: m };
+  try {
+    if (typeof kv.target === "string") {
+      if (!isYourTerminal()) {
+        console.error(C.red("Only the user chooses the integration branch, in their own terminal or on the Team screen."));
+        process.exit(2);
+      }
+      const out = setIntegrationTarget({ ...ctx, via: "terminal" }, { targetBranch: kv.target });
+      console.log(kv.json ? JSON.stringify(out, null, 2) : C.green(`Integration branch set to ${out.targetBranch} (remote: ${out.remote}).`));
+      return;
+    }
+    const sha = typeof kv.sha === "string" ? kv.sha : "HEAD";
+    const taskIds = typeof kv.tasks === "string" ? kv.tasks.split(",").map((s) => s.trim()).filter(Boolean) : null;
+    const testCommand = typeof kv["test-cmd"] === "string" ? kv["test-cmd"] : undefined;
+    if (kv.status) {
+      const out = readIntegrationTarget(ctx, m);
+      console.log(JSON.stringify(out, null, 2));
+      return;
+    }
+    if (kv.verify) {
+      const out = verifyCandidateInIsolation({ repoRoot: root, sha, command: testCommand });
+      console.log(JSON.stringify(out, null, 2));
+      if (!out.ok) process.exit(1);
+      return;
+    }
+    if (kv.push) {
+      const by = whose(kv.agent ?? kv.by, m, "agent", root);
+      const out = pushVerifiedCandidate({ ...ctx, by, sha, taskIds, testCommand });
+      console.log(JSON.stringify(out, null, 2));
+      if (!out.ok) process.exit(1);
+      return;
+    }
+    const out = previewIntegration({ ...ctx, sha, taskIds });
+    console.log(JSON.stringify(out, null, 2));
+  } catch (err) {
+    console.error(C.red(`integrate: ${err.message}`));
+    process.exit(1);
+  }
+}
+
+function cmdStatus(argv = []) {
   const { manifest: m, root } = loadManifest();
   git(["fetch", "origin", "--quiet", "--prune"], root);
 
@@ -250,11 +335,18 @@ function cmdStatus() {
   const moved = [];
   const stuck = [];
 
+  const localView = inspectTeamStatus({ root, manifest: m, openPrs });
   for (const [name, a] of Object.entries(m.agents)) {
     const ref = `origin/${a.branch}`;
     const exists = git(["rev-parse", "--verify", "--quiet", ref], root);
     if (!exists) {
-      stuck.push(`${name} — branch ${a.branch} does not exist on origin. Never started.`);
+      const loc = localView.agents?.[name];
+      if (loc && !loc.neverStarted) {
+        const line = `${name} — local ${loc.ref || a.branch} (${loc.ahead} local commit(s), ${loc.agentFiles.length} lane file(s), state: ${loc.state})`;
+        (loc.ahead > 0 || loc.localDirty.length > 0 ? moved : stuck).push(line);
+      } else {
+        stuck.push(`${name} — branch ${a.branch} does not exist on origin. Never started.`);
+      }
       continue;
     }
 
@@ -866,11 +958,13 @@ async function cmdSay(argv) {
   }
   const text = (v) => (typeof v === "string" ? v : undefined);
   const send = (args) => handler.callTool("delegator_send", args).catch((err) => (console.error(C.red(`say: ${err.message}`)), process.exit(2)));
+  const resolves = typeof kv.resolves === "string" ? kv.resolves.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
   const res = await send({
     sender: from,
     receiver: said.to,
     type: text(kv.type),
     replyTo: text(kv.reply),
+    resolves,
     content,
     taskId: typeof kv.task === "string" ? kv.task : undefined,
     branch: typeof kv.branch === "string" ? kv.branch : undefined,
@@ -1038,6 +1132,8 @@ const commands = {
   ...team,
   open: cmdOpen,
   check: cmdCheck,
+  stage: cmdStage,
+  integrate: cmdIntegrate,
   status: cmdStatus,
   board: cmdBoard,
   doctor: cmdDoctor,
@@ -1083,7 +1179,9 @@ if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a ==
   ${C.bold("everything else")}
   ${C.cyan("delegator init")}       create a manifest
   ${C.cyan("delegator doctor")}     is every agent actually able to work?
-  ${C.cyan("delegator check")}      did this branch write outside its lane?  ${C.dim("(CI gate)")}
+  ${C.cyan("delegator check")}      did this branch write outside its lane?  ${C.dim("(--staged --working-tree --sha= --mine)")}
+  ${C.cyan("delegator stage")}      stage only your own lane files (${C.dim("--lane --agent= [--dry-run]")})
+  ${C.cyan("delegator integrate")}  preview, verify, or fast-forward push accepted work to integration branch
   ${C.cyan("delegator status")}     what moved, what is stuck
   ${C.cyan("delegator board")}      everything at a glance: git, messages, tasks and tokens
   ${C.cyan("delegator prompts")}    generate each agent's prompt from the manifest
