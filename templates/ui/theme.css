@@ -61,9 +61,10 @@
   --shadow-over: 0 1px 2px rgb(0 0 0 / 0.06), 0 8px 24px rgb(0 0 0 / 0.12);
   --behind: rgb(0 0 0 / 0.32);
 
-  /* Four sizes: page titles, messages, rows and buttons, times and notes. */
+  /* Five sizes: overview hero, page titles, messages, rows and buttons, times and notes. */
   --sans: Inter, system-ui, "Segoe UI", sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+  --hero: 600 30px/36px var(--sans);
   --title: 600 22.5px/30px var(--sans);
   --message: 400 15px/22.5px var(--sans);
   --row: 400 13.125px/20px var(--sans);

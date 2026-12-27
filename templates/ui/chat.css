@@ -344,6 +344,14 @@ small {
   border-radius: var(--r-round);
   background: var(--strong);
   color: var(--on-strong);
+  text-decoration: none;
+}
+.strip .mark:hover {
+  opacity: 0.86;
+  text-decoration: none;
+}
+.strip .mark[aria-current="page"] {
+  box-shadow: 0 0 0 2px var(--frame), 0 0 0 4px var(--focus);
 }
 .nav {
   display: grid;
@@ -1766,8 +1774,224 @@ option {
 .offline {
   top: 14px;
 }
+/* ── presentation overview (#home) ──────────────────────────────────────── */
+
+.sheet.home {
+  max-width: 820px;
+}
+.home-top {
+  margin-bottom: 12px;
+}
+.home-hero {
+  display: grid;
+  gap: 14px;
+  padding-bottom: 24px;
+}
+.home-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.home-mark {
+  width: 52px;
+  height: 52px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-round);
+  background: var(--strong);
+  color: var(--on-strong);
+  box-shadow: var(--shadow);
+}
+.home-mark .icon {
+  width: 26px;
+  height: 26px;
+}
+.home-wordmark {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+.home-name {
+  font: var(--message);
+  font-weight: var(--bold);
+}
+.home-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.home-title {
+  font: var(--hero);
+  letter-spacing: -0.025em;
+  max-width: 22ch;
+}
+.home-intro {
+  font: var(--message);
+  color: var(--muted);
+  max-width: 64ch;
+}
+.home-acts {
+  margin-top: 6px;
+}
+.home-flow {
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+}
+.home-flow-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.home-flow-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.1fr) auto minmax(0, 1.5fr);
+  align-items: center;
+  gap: 10px;
+}
+.home-node {
+  min-width: 0;
+  height: 100%;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--panel);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.home-node > div {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.home-node.is-hub {
+  background: var(--soft);
+}
+.home-node.is-ides {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+.home-node-title {
+  display: grid;
+  gap: 2px;
+}
+.home-arrow {
+  color: var(--muted);
+}
+.home-ides {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.home-ide {
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px 3px 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-badge);
+  background: var(--card);
+  color: var(--text);
+  font: var(--note);
+  font-weight: var(--medium);
+}
+a.home-ide:hover {
+  background: var(--soft);
+  text-decoration: none;
+}
+.home-ide-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 120px;
+}
+.home-ide-add {
+  padding-left: 8px;
+  color: var(--muted);
+}
+.home-ide-add .icon {
+  width: 13px;
+  height: 13px;
+}
+.home-steps {
+  margin-top: 12px;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.home-step {
+  padding: 16px;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+}
+.home-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+}
+.home-num {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-round);
+  background: var(--soft);
+  color: var(--text);
+  font: var(--note);
+  font-weight: var(--bold);
+}
+.home-step h3,
+.home-pillar h3 {
+  font: var(--row);
+  font-weight: var(--bold);
+}
+.home-step p,
+.home-pillar p {
+  color: var(--muted);
+}
+.home-pillars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.home-pillar {
+  padding: 14px;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+.home-pillar-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.home-start {
+  padding: 14px;
+  display: grid;
+  gap: 12px;
+}
+.home-cmd {
+  display: grid;
+  gap: 6px;
+}
+.home-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* These screens have no message box to cover. */
-:is([data-section="team"], [data-section="settings"], [data-section="details"]) .toast {
+:is([data-section="home"], [data-section="team"], [data-section="settings"], [data-section="details"]) .toast {
   top: auto;
   bottom: 24px;
 }
@@ -1788,6 +2012,17 @@ option {
 @media (max-width: 760px) {
   .panel {
     grid-template-columns: 200px minmax(0, 1fr);
+  }
+  .home-flow-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .home-arrow {
+    justify-self: center;
+    transform: rotate(90deg);
+  }
+  .home-steps,
+  .home-pillars {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 560px) {
@@ -1897,13 +2132,15 @@ option {
   }
   .button,
   .option,
-  .send {
-    transition: scale 120ms ease-out;
+  .send,
+  .strip .mark {
+    transition: scale 120ms ease-out, opacity 120ms ease-out;
   }
   .button:active,
   .option:active,
-  .send:active:not(:disabled) {
-    scale: 0.97;
+  .send:active:not(:disabled),
+  .strip .mark:active {
+    scale: 0.96;
   }
 }
 @media (forced-colors: active) {

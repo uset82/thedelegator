@@ -54,7 +54,7 @@ test("the page comes whole from this PC, and nothing in it runs by itself", asyn
 
 test("only the page's own files are sent, each as what it is", async (t) => {
   const { get } = await open(t);
-  for (const [file, type] of [["chat.js", "text/javascript"], ["mentions.mjs", "text/javascript"], ["theme.css", "text/css"], ["icons.svg", "image/svg+xml"], ["fonts/inter-latin.woff2", "font/woff2"], ["LICENSES.txt", "text/plain"]]) {
+  for (const [file, type] of [["chat.js", "text/javascript"], ["home.js", "text/javascript"], ["mentions.mjs", "text/javascript"], ["theme.css", "text/css"], ["icons.svg", "image/svg+xml"], ["fonts/inter-latin.woff2", "font/woff2"], ["LICENSES.txt", "text/plain"]]) {
     const res = await get(`/ui/${file}`);
     assert.equal(res.status, 200, file);
     assert.ok(res.headers["content-type"].startsWith(type), file);
@@ -316,5 +316,15 @@ test("the page's scripts load each other, and nothing else", () => {
   follow("chat.js");
   follow("details.js");
   follow("tokens.js");
-  assert.ok(seen.size >= 9);
+  assert.ok(seen.has("home.js"), "chat.js loads the presentation overview screen");
+  assert.ok(seen.size >= 10);
+});
+
+test("the logo routes to the presentation overview, and /api/chat reports the version", async (t) => {
+  const { get } = await open(t);
+  const view = (await get("/api/chat")).json;
+  assert.match(String(view.version ?? ""), /^\d+\.\d+\.\d+/);
+  const screens = readFileSync(join(UI, "chat-screens.js"), "utf8");
+  assert.match(screens, /homeHref = ui\.section === "details" \? "\/#home" : "#home"/);
+  assert.match(screens, /class: "mark"[\s\S]*href: homeHref/);
 });

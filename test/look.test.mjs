@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 const UI = join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "ui");
 const text = (name) => readFileSync(join(UI, name), "utf8");
 const PAGES = ["chat.html", "index.html", "tokens.html"];
-const SCRIPTS = ["chat.js", "chat-dom.js", "chat-screens.js", "chat-text.js", "common.js", "details.js", "theme.js", "tokens.js", "tokens-words.js"];
+const SCRIPTS = ["chat.js", "chat-dom.js", "chat-screens.js", "chat-text.js", "common.js", "details.js", "home.js", "theme.js", "tokens.js", "tokens-words.js"];
 const SHEETS = ["chat.css", "details.css", "tokens.css"];
 const ALL = [...PAGES, ...SCRIPTS, ...SHEETS, "theme.css", "mark.svg", "icons.svg"];
 

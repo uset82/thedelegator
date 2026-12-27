@@ -7,6 +7,7 @@
 
 import { $, face, fill, fillPart, h, icon } from "./chat-dom.js";
 import { askCard, chatList, chips, head, planTalk, settingsPage, sidePanel, strip, talk, taskList, teamPage, toLine } from "./chat-screens.js";
+import { homePage } from "./home.js";
 import { copy, hub, kept, listen, look, menu, toast } from "./common.js";
 import { YOU, mentionsIn, partName, whoGets } from "./mentions.mjs";
 
@@ -199,7 +200,7 @@ let shownLast = null;
 function render() {
   if (!v) return;
   const { section } = ui;
-  const screen = section === "team" || section === "settings";
+  const screen = section === "home" || section === "team" || section === "settings";
   document.body.dataset.section = section;
   $("chat").hidden = screen;
   $("page").hidden = !screen;
@@ -207,7 +208,10 @@ function render() {
   fill($("strip"), strip(ui, v));
   const count = v.asks.length;
   document.title = `${count ? `(${count}) ` : ""}TheDelegator${v.project ? `, ${v.project}` : ""}`;
-  if (screen) return fillPart($("page"), section === "team" ? teamPage(ui, v, extra) : settingsPage(ui, v));
+  if (screen) {
+    const view = section === "home" ? homePage(ui, v) : section === "team" ? teamPage(ui, v, extra) : settingsPage(ui, v);
+    return fillPart($("page"), view);
+  }
 
   const tasks = section === "tasks";
   $("list-title").textContent = tasks ? "Tasks" : "Chats";
@@ -286,7 +290,7 @@ function goWhere() {
   const [section = "", what = "", message = ""] = decodeURIComponent(location.hash.slice(1)).split("/");
   const before = `${ui.section}/${ui.section === "tasks" ? ui.task : ui.chat}`;
   ui.drafts.set(draftKey(), text.value);
-  ui.section = ["tasks", "team", "settings"].includes(section) ? section : "chats";
+  ui.section = ["home", "tasks", "team", "settings"].includes(section) ? section : "chats";
   ui.task = section === "tasks" ? (what === "plan" && message ? `plan:${message}` : what || null) : null;
   if (ui.section === "chats") ui.chat = what || "everyone";
   ui.goTo = section === "chat" && message ? message : null;
@@ -303,7 +307,7 @@ function goWhere() {
   }
   render();
   load().then(() => {
-    if (ui.section === "team" || ui.section === "settings") $("page").focus({ preventScroll: true });
+    if (["home", "team", "settings"].includes(ui.section)) $("page").focus({ preventScroll: true });
     else if (finePointer.matches && !document.activeElement?.closest?.("#side-left, #strip")) text.focus({ preventScroll: true });
   });
 }

@@ -40,9 +40,20 @@ const whenSay = (at) => (dayOf(at) === dayOf(Date.now()) ? hour : date).format(n
 
 export function strip(ui, v) {
   // Details is a page of its own, so from there the others are a way back.
+  const homeHref = ui.section === "details" ? "/#home" : "#home";
   const nav = (id, say, pic, dot, href = `${ui.section === "details" ? "/" : ""}#${id}`) => h("a", { class: "nav", href, "aria-current": ui.section === id ? "page" : null }, h("span", null, icon(pic), dot && h("i", { class: "dot" })), say, dot && h("b", { class: "unseen" }, ", something needs you"));
   return [
-    h("span", { class: "mark", title: v?.project ? `TheDelegator, ${v.project}` : "TheDelegator" }, icon("arrows-split-2")),
+    h(
+      "a",
+      {
+        class: "mark",
+        href: homeHref,
+        "aria-current": ui.section === "home" ? "page" : null,
+        "aria-label": "TheDelegator overview",
+        title: v?.project ? `TheDelegator, ${v.project}` : "TheDelegator",
+      },
+      icon("arrows-split-2"),
+    ),
     nav("chats", "Chats", "message-circle", v?.asks.length > 0 && ui.section !== "chats", ui.section === "details" ? "/#chat/everyone" : "#chat/everyone"),
     nav("tasks", "Tasks", "checklist"),
     nav("team", "Team", "users", Boolean(v?.team.notice) && ui.section !== "team"),
@@ -590,7 +601,7 @@ function memberRow(ui, v, extra, m) {
   );
 }
 
-const command = (text) => h("p", { class: "command" }, h("code", null, text), h("button", { type: "button", class: "icon-button", act: "copy", data: { text }, "aria-label": "Copy the command", title: "Copy" }, icon("copy")));
+export const command = (text) => h("p", { class: "command" }, h("code", null, text), h("button", { type: "button", class: "icon-button", act: "copy", data: { text }, "aria-label": "Copy the command", title: "Copy" }, icon("copy")));
 
 export function teamPage(ui, v, extra) {
   const { team } = v;
