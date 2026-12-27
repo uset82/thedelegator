@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { applyPlan, isConnected, isTemporaryCopy, planHooks } from "../lib/hooks/install.mjs";
+import { applyPlan, connectionDiagnostics, isConnected, isTemporaryCopy, planHooks } from "../lib/hooks/install.mjs";
 import { childEnv } from "./helpers.mjs";
 import { CLI, atEnd, cli, git, makeProject, removeDir, stop } from "./team-helpers.mjs";
 
@@ -295,6 +295,110 @@ test("without git the files are written just the same", (t) => {
   assert.ok(p.has(".codex/hooks.json"));
   p.go({ remove: true });
   assert.ok(!p.has(".codex"));
+});
+
+test("opencode reads opencode.json: install, repeat, remove and unrelated keys stay", (t) => {
+  const original = `${JSON.stringify(
+    {
+      $schema: "https://opencode.ai/config.json",
+      theme: "dark",
+      mcp: { pencil: { type: "local", command: ["pencil", "--agent", "openCodeCLI"], enabled: true } },
+    },
+    null,
+    "\t",
+  ).replaceAll("\n", "\r\n")}\r\n`;
+  const p = setUp(t, { op: "opencode" });
+  p.write("opencode.json", original);
+  const before = p.status();
+  const env = alone(p.home);
+
+  const run = cli(p.root, ["install-hooks", "--ide=opencode"], { env });
+  assert.equal(run.code, 0, run.err);
+  assert.match(run.out, /OpenCode/);
+  assert.match(run.out, /wake: poll-only/);
+  assert.match(run.out, /next --agent=op/);
+  assert.match(run.out, /delegator_wait/);
+  const merged = p.json("opencode.json");
+  assert.equal(merged.$schema, "https://opencode.ai/config.json");
+  assert.equal(merged.theme, "dark");
+  assert.deepEqual(merged.mcp.pencil, { type: "local", command: ["pencil", "--agent", "openCodeCLI"], enabled: true });
+  assert.equal(merged.mcp.thedelegator.type, "local");
+  assert.equal(merged.mcp.thedelegator.enabled, true);
+  assert.equal(merged.mcp.thedelegator.command[0], "node");
+  assert.ok(merged.mcp.thedelegator.command.includes("mcp"));
+  assert.ok(merged.mcp.thedelegator.command.some((a) => a.startsWith("--root=")));
+  assert.match(p.read("opencode.json"), /\r\n\t"theme"/, "tabs and CRLF stay");
+  assert.doesNotMatch(p.read("opencode.json"), /[^\r]\n/);
+  assert.match(p.exclude(), /^\/opencode\.json$/m);
+  assert.equal(p.status(), "", "local OpenCode config stays out of git");
+
+  for (const f of p.plan().files) assert.equal(f.state, "same", `${f.path}: ${f.state}`);
+  const again = cli(p.root, ["install-hooks", "--ide=opencode"], { env });
+  assert.equal(again.code, 0, again.err);
+  assert.match(again.out, /opencode\.json\s+already right/);
+
+  const removed = cli(p.root, ["install-hooks", "--remove", "--ide=opencode"], { env });
+  assert.equal(removed.code, 0, removed.err);
+  assert.equal(p.read("opencode.json"), original, "byte for byte, including unrelated keys");
+  assert.equal(p.status(), before);
+});
+
+test("workbuddy on a git-tracked .mcp.json prints tracked-missing and writes a local fallback", (t) => {
+  const tracked = `${JSON.stringify({ mcpServers: { other: { command: "other" } } }, null, 2)}\n`;
+  const p = setUp(t, { barbara: "workbuddy" }, { files: { ".mcp.json": tracked } });
+  const env = alone(p.home);
+  const run = cli(p.root, ["install-hooks"], { env });
+  assert.equal(run.code, 0, run.err);
+  assert.match(run.out, /tracked-missing/);
+  assert.match(run.out, /\.codebuddy\/mcp\.json/);
+  assert.match(run.out, /\.delegator\/mcp-snippet\.json/);
+  assert.match(run.out, /install-hooks --ide=workbuddy/);
+  assert.equal(p.read(".mcp.json"), tracked, "the tracked file is never edited");
+  assert.equal(p.json(".codebuddy/mcp.json").mcpServers.thedelegator.command, "node");
+  assert.equal(p.json(".delegator/mcp-snippet.json").mcpServers.thedelegator.command, "node");
+  assert.equal(p.status(), "");
+
+  const diag = connectionDiagnostics(p.manifest(), { repoRoot: p.root, where: p.where });
+  assert.equal(diag.barbara.toolsState, "tracked-missing");
+  assert.equal(diag.barbara.installed.trackedBlocker, ".mcp.json");
+  assert.equal(diag.barbara.installed.toolsOnDisk, true);
+  assert.match(diag.barbara.remediation, /\.codebuddy\/mcp\.json[\s\S]*install-hooks --ide=workbuddy/);
+
+  const removed = cli(p.root, ["install-hooks", "--remove"], { env });
+  assert.equal(removed.code, 0, removed.err);
+  assert.equal(p.read(".mcp.json"), tracked);
+  assert.ok(!p.has(".codebuddy/mcp.json"));
+  assert.ok(!p.has(".delegator/mcp-snippet.json"));
+  assert.equal(p.status(), "");
+});
+
+test("zcode with config on disk but no hook session is configured, not active yet", (t) => {
+  const p = setUp(t, { edsger: "zcode" });
+  const env = alone(p.home);
+  const run = cli(p.root, ["install-hooks", "--ide=zcode"], { env });
+  assert.equal(run.code, 0, run.err);
+  assert.match(run.out, /configured, not active yet/);
+  assert.match(run.out, /wake: turn-end/);
+  assert.equal(isConnected({ repoRoot: p.root, manifest: p.manifest(), name: "edsger" }), true);
+  const diag = connectionDiagnostics(p.manifest(), { repoRoot: p.root, where: p.where });
+  assert.equal(diag.edsger.installed.hooksOnDisk, true);
+  assert.equal(diag.edsger.runtime.activeHookSession, false);
+  assert.equal(diag.edsger.status, "configured, not active yet");
+});
+
+test("deepseek is labeled poll-only with its explicit fallback", (t) => {
+  const p = setUp(t, { dennis: "dsh" });
+  const env = alone(p.home);
+  const run = cli(p.root, ["install-hooks", "--ide=dsh"], { env });
+  assert.equal(run.code, 0, run.err);
+  assert.match(run.out, /wake: poll-only/);
+  assert.match(run.out, /next --agent=dennis/);
+  assert.match(run.out, /delegator_wait/);
+  const diag = connectionDiagnostics(p.manifest(), { repoRoot: p.root, where: p.where });
+  assert.equal(diag.dennis.wake.mode, "poll-only");
+  assert.equal(diag.dennis.wake.canAutoWake, false);
+  assert.match(diag.dennis.wake.fallbackCommand, /delegator next --agent=dennis/);
+  assert.match(diag.dennis.wake.fallbackCommand, /delegator_wait/);
 });
 
 test("delegator open starts one hub for the project, then only opens the page", async (t) => {

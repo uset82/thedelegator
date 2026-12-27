@@ -48,7 +48,16 @@ function team(t, { mode = "block", ides = { ada: "claude_code", linus: "codex", 
   const p = makeProject(t, { manifest, files: { "engine/a.js": "1\n" } });
   const ctx = { repoRoot: p.root, storageDir: p.storageDir };
   rememberTeam(ctx);
-  const inputs = { claude_code: (s) => ({ session_id: s, cwd: p.root }), codex: (s) => ({ session_id: s, cwd: p.root }), zcode: (s) => ({ session_id: s, cwd: p.root }), antigravity: (s) => ({ conversationId: s, cwd: p.root }), cursor: (s) => ({ conversation_id: s, workspace_roots: [p.root], cursor_version: "3" }) };
+  const inputs = {
+    claude_code: (s) => ({ session_id: s, cwd: p.root }),
+    codex: (s) => ({ session_id: s, cwd: p.root }),
+    zcode: (s) => ({ session_id: s, cwd: p.root }),
+    workbuddy: (s) => ({ session_id: s, cwd: p.root }),
+    dsh: (s) => ({ session_id: s, cwd: p.root }),
+    opencode: (s) => ({ sessionID: s, cwd: p.root }),
+    antigravity: (s) => ({ conversationId: s, cwd: p.root }),
+    cursor: (s) => ({ conversation_id: s, workspace_roots: [p.root], cursor_version: "3" }),
+  };
   return {
     ...p,
     ctx,
@@ -200,6 +209,31 @@ test("what doesn't fit is announced, not swallowed", async (t) => {
   assert.match(first, /4\. .*question 4/s);
   assert.match(first, /And 3 more: call delegator_next/);
   assert.match(text(await p.hook("claude_code", "prompt", { prompt: "next" })), /question 5[\s\S]*question 7[\s\S]*Still open for you: answer Cursor \(grace\)/);
+});
+
+// ── arrival and wake contracts ────────────────────────────────────────────────
+
+test("poll-only sessions get an explicit fallback reminder and never enter listening", async (t) => {
+  const p = team(t, { ides: { ada: "dsh", linus: "opencode", grace: "claude_code" } });
+  const deep = text(await p.hook("dsh", "start", {}, { session: "d1" }));
+  assert.match(deep, /poll-only/);
+  assert.match(deep, /next --agent=ada/);
+  assert.match(deep, /delegator_wait/);
+  assert.match(deep, /long-running tool calls? defers? hook delivery/i);
+  assert.equal(text(await p.hook("dsh", "end", { last_assistant_message: "Done." }, { session: "d1" })), "");
+  assert.notEqual(p.window("ada", "d1")?.turn, "listening");
+
+  const open = text(await p.hook("opencode", "start", {}, { session: "o1" }));
+  assert.match(open, /poll-only/);
+  assert.match(open, /next --agent=linus/);
+  assert.match(open, /delegator_wait/);
+  assert.equal(text(await p.hook("opencode", "end", { last_assistant_message: "Done." }, { session: "o1" })), "");
+  assert.notEqual(p.window("linus", "o1")?.turn, "listening");
+
+  // Hooked IDEs still hear the deferral boundary and can be woken.
+  const claude = text(await p.hook("claude_code", "start", {}, { session: "c1" }));
+  assert.match(claude, /Wake mode: beside/);
+  assert.match(claude, /long-running tool calls? defers? hook delivery/i);
 });
 
 // ── listening ────────────────────────────────────────────────────────────────
