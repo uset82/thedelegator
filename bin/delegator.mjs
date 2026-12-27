@@ -33,14 +33,14 @@ import { assertSlotOperator } from "../lib/zcode-operator.mjs";
 import { createContractCommands, renderAttention } from "../lib/contract-cli.mjs";
 import { findProject, noProjectMessage, rootFlag } from "../lib/project-root.mjs";
 import { buildPrompt, cliCommand } from "../lib/prompts.mjs";
-import { HUMAN, agentShell, applyApproved, displayName, findMember, isYourTerminal, leadershipOf, loadTeam, memberNames, supervisionOf, validNames } from "../lib/team.mjs";
+import { HUMAN, agentShell, applyApproved, displayName, findMember, isYourTerminal, leadershipOf, loadTeam, memberNames, supervisionOf, teamFilePath, validNames } from "../lib/team.mjs";
 import { askForTeam, createTeamCommands, writeEmptyTeam } from "../lib/team-cli.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { createHookCommands } from "../lib/hooks/cli.mjs";
 import { readArgs } from "../lib/args.mjs";
 import { signer, thisShell } from "../lib/shell.mjs";
 import { freePort, openInBrowser, placeToJoin, runningHub } from "../lib/browser.mjs";
-import { keepOutOfGit, stateDir } from "../lib/store.mjs";
+import { ensureGitExcluded, keepOutOfGit, stateDir } from "../lib/store.mjs";
 import { VERSION } from "../lib/version.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -132,9 +132,10 @@ function loadManifest({ create = false } = {}) {
     }
     const root = resolve(rootFlag(process.argv.slice(2)) ?? findRepoRoot());
     const m = writeEmptyTeam(root, { defaultBranch: git(["symbolic-ref", "--short", "HEAD"], root) || "main" });
-    console.log(`${C.green("✓")} New team in ${join(root, MANIFEST)}. Add your IDEs on the Team screen.`);
+    const manifestPath = teamFilePath(root);
+    console.log(`${C.green("✓")} New team in ${manifestPath}. Add your IDEs on the Team screen.`);
     console.log(C.dim(`  Wrong folder? Stop this, delete that file, and add --root=<project folder>.`));
-    return { manifest: m, manifestPath: join(root, MANIFEST), root, folder: root };
+    return { manifest: m, manifestPath, root, folder: root };
   }
   const { root, manifestPath, folder } = project;
   const m = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -506,27 +507,32 @@ function cmdPrompts(argv) {
 }
 
 async function cmdInit() {
-  const target = join(process.cwd(), MANIFEST);
-  if (existsSync(target)) {
-    console.log(C.yellow(`${MANIFEST} already exists. Nothing written.`));
+  const cwd = process.cwd();
+  const localTarget = join(cwd, ".delegator", MANIFEST);
+  const legacyTarget = join(cwd, MANIFEST);
+  if (existsSync(localTarget) || existsSync(legacyTarget)) {
+    console.log(C.yellow(`${existsSync(localTarget) ? `.delegator/${MANIFEST}` : MANIFEST} already exists. Nothing written.`));
     return;
   }
   const example = readFileSync(join(HERE, "..", "templates", "manifest.starter.json"), "utf8");
-  const defaultBranch = git(["symbolic-ref", "--short", "HEAD"], process.cwd()) || "main";
-  const asked = isYourTerminal() ? await askForTeam({ root: process.cwd(), defaultBranch, starter: JSON.parse(example) }) : null;
-  writeFileSync(target, asked ? `${JSON.stringify(asked, null, 2)}\n` : example);
-  console.log(`${C.green("✓")} wrote ${target}`);
+  const defaultBranch = git(["symbolic-ref", "--short", "HEAD"], cwd) || "main";
+  const asked = isYourTerminal() ? await askForTeam({ root: cwd, defaultBranch, starter: JSON.parse(example) }) : null;
+  mkdirSync(dirname(localTarget), { recursive: true });
+  writeFileSync(localTarget, asked ? `${JSON.stringify(asked, null, 2)}\n` : example);
+  keepOutOfGit(dirname(localTarget));
+  ensureGitExcluded(cwd);
+  console.log(`${C.green("✓")} wrote ${localTarget}`);
   const lead = asked?.leadership.lead;
   const template = join(HERE, "..", "templates", "lane-check.yml");
-  const near = relative(process.cwd(), template);
+  const near = relative(cwd, template);
   const laneCheck = (/^(\.\.|[a-z]:|[\\/])/i.test(near) ? template : near).replaceAll("\\", "/");
   console.log(`
 Next:
-  1. ${C.cyan("npx thedelegator open")}                      open the team chat, and see or change the team there
+  1. ${C.cyan("npx thedelegator open")}                                  open the team chat, and see or change the team there
      ${lead ? `${displayName(lead, asked)} leads.` : `Nobody leads yet: questions and reviews come to you. Choose with ${C.cyan("npx thedelegator team lead <name>")}`}
-  2. Give each agent its own files, there or in ${MANIFEST}. ${C.bold("They must not overlap.")}
-  3. ${C.cyan("npx thedelegator prompts --out=./prompts")}   generate each agent's prompt
-  4. ${C.cyan("npx thedelegator doctor")}                    verify every agent can work
+  2. Give each agent its own files, there or in .delegator/${MANIFEST}. ${C.bold("They must not overlap.")}
+  3. ${C.cyan("npx thedelegator prompts --out=.delegator/prompts")}      generate each agent's prompt
+  4. ${C.cyan("npx thedelegator doctor")}                                verify every agent can work
   5. Copy ${C.cyan(laneCheck)} into .github/workflows/ to enforce lanes in CI
 `);
 }
@@ -1100,6 +1106,9 @@ if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a ==
   ${C.cyan("delegator withdraw")}   take a task back from an IDE (${C.dim("<name> --task= --text=")})
   ${C.cyan("delegator release")}    end a hold (${C.dim("<name> --text=")})
   ${C.cyan("delegator allow")}      open somebody else's files to an IDE for a while (${C.dim("<name> <files> --minutes=")})
+  ${C.cyan("delegator plan")}       the delegator writes the main plan or one IDE's plan (${C.dim("--for= --title= --phases=")})
+  ${C.cyan("delegator phase")}      mark one phase done (${C.dim("<p1> [--plan=main]")})
+  ${C.cyan("delegator plans")}      the main plan and each personal plan (${C.dim("[--for=]")})
   ${C.cyan("delegator pause")}      the off switch, for one IDE or for everybody; ${C.cyan("resume")} ends it (${C.dim("only you")})
   ${C.cyan("delegator supervise")}  look for late answers and wrong edits now (${C.dim("--watch")})
 
@@ -1138,6 +1147,7 @@ if (!commands[cmd]) {
 }
 // Not every command opens the mailbox, but whatever it leaves in .delegator/ isn't for git.
 process.once("exit", () => {
+  if (argv.includes("--dry-run")) return;
   const { root } = findProject({ root: rootFlag(argv) });
   if (root) keepOutOfGit(stateDir({ repoRoot: root }));
 });

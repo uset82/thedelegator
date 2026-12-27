@@ -369,7 +369,7 @@ test("the console's own same-origin requests still work, by either loopback name
   });
   assert.equal(added.status, 200);
   assert.ok(orchestrator.manifest.agents.gemini);
-  assert.ok(existsSync(join(dir, "agents.manifest.json")));
+  assert.ok(existsSync(join(dir, ".delegator", "agents.manifest.json")));
 
   const history = JSON.parse((await send(port, "/api/history", { headers: consoleGet(`127.0.0.1:${port}`) })).text);
   assert.deepEqual(

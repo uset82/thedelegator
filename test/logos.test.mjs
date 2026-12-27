@@ -1,0 +1,133 @@
+/**
+ * A custom name gets the logo of that product, from its official website,
+ * saved on this PC. The page never loads an image from somewhere else.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { changeTeam } from "../lib/team.mjs";
+import { iconsIn, isSquareEnough, logoFile, logoUrl, rememberLogo } from "../lib/logos.mjs";
+import { chatView } from "../lib/chat-view.mjs";
+import { TEAM, makeProject, startHub } from "./team-helpers.mjs";
+
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452" + "00".repeat(20), "hex");
+function pngOf(width, height) {
+  const b = Buffer.alloc(36);
+  Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(b, 0);
+  b.writeUInt32BE(width, 16);
+  b.writeUInt32BE(height, 20);
+  return b;
+}
+
+function site({ html, image = PNG, type = "image/png" } = {}) {
+  return async (url) => {
+    const href = String(url);
+    if (href.includes("favicon") || href.endsWith(".png") || href.endsWith(".ico") || href.endsWith(".svg")) {
+      return { ok: true, status: 200, headers: { get: (k) => (k === "content-type" ? type : null) }, arrayBuffer: async () => image };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: (k) => (k === "content-type" ? "text/html" : null) },
+      arrayBuffer: async () => Buffer.from(html ?? `<html><link rel="icon" href="/favicon.png"></html>`),
+    };
+  };
+}
+
+const resolve = async () => [{ address: "1.1.1.1", family: 4 }];
+
+test("a custom name is kept, and its official logo is saved", async (t) => {
+  const project = makeProject(t, { manifest: { ...structuredClone(TEAM), agents: { ...TEAM.agents } } });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  const { manifest } = changeTeam({ ...ctx, change: { members: { opencode: { ide: "codex", label: "OpenCode", owns: [] } } } });
+  assert.equal(manifest.agents.opencode.label, "OpenCode");
+  assert.equal(manifest.agents.opencode.ide, "codex");
+  const url = await rememberLogo({ ...ctx, manifest }, "opencode", { manifest, fetchImpl: site(), resolve, force: true });
+  assert.equal(url, "/logo/opencode");
+  assert.ok(logoFile({ ...ctx, manifest }, "opencode"));
+  const view = chatView({ ...ctx, manifest, bus: project.bus() });
+  const one = view.team.members.find((m) => m.name === "opencode");
+  assert.equal(one.show, "OpenCode");
+  assert.equal(one.logo, "/logo/opencode");
+});
+
+test("the page serves a saved logo, and nothing outside that folder", async (t) => {
+  const project = makeProject(t, { manifest: TEAM });
+  mkdirSync(join(project.root, ".delegator", "logos"), { recursive: true });
+  writeFileSync(join(project.root, ".delegator", "logos", "opencode.png"), PNG);
+  const hub = await startHub(t, project);
+  const hit = await hub.call("GET", "/logo/opencode");
+  assert.equal(hit.status, 200);
+  assert.match(hit.headers["content-type"], /image\/png/);
+  assert.equal((await hub.call("GET", "/logo/../package")).status, 404);
+  assert.equal(logoUrl({ repoRoot: project.root, storageDir: project.storageDir }, "opencode"), "/logo/opencode");
+  assert.equal(existsSync(join(project.root, ".delegator", "logos", "opencode.png")), true);
+});
+
+test("a private address is never fetched", async (t) => {
+  const project = makeProject(t, { manifest: TEAM });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const url = await rememberLogo(ctx, "ada", {
+    manifest: { agents: { ada: { label: "Secret", ide: "codex" } } },
+    fetchImpl: site(),
+    resolve: async () => [{ address: "127.0.0.1", family: 4 }],
+    force: true,
+  });
+  assert.equal(url, null);
+  assert.equal(logoFile(ctx, "ada"), null);
+});
+
+test("wide social banners are rejected in favor of square icons, and custom logo URLs work", async (t) => {
+  const wide = pngOf(1200, 630);
+  const square = pngOf(128, 128);
+  assert.equal(isSquareEnough(wide, ".png"), false);
+  assert.equal(isSquareEnough(square, ".png"), true);
+
+  const html = `<html>
+    <meta property="og:image" content="/banner-1200x630.png">
+    <link rel="icon" href="/wide-logo.png">
+    <link rel="apple-touch-icon" href="/square-icon.png">
+  </html>`;
+  const links = iconsIn(html, "https://opencode.ai");
+  assert.equal(links.some((u) => u.includes("banner-1200x630")), false, "og:image is skipped");
+  assert.equal(links[0], "https://opencode.ai/square-icon.png", "apple-touch-icon ranks before generic icon");
+
+  const project = makeProject(t, { manifest: { ...structuredClone(TEAM), agents: { ...TEAM.agents } } });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  const { manifest } = changeTeam({ ...ctx, change: { members: { opencode: { ide: "codex", label: "OpenCode", owns: [] } } } });
+
+  // Before any logo is downloaded, OpenCode keeps its exact name and hookIde=codex without borrowing Codex's avatar.
+  const beforeView = chatView({ ...ctx, manifest, bus: project.bus() });
+  const memberBefore = beforeView.team.members.find((m) => m.name === "opencode");
+  assert.equal(memberBefore.show, "OpenCode");
+  assert.equal(memberBefore.ide, null, "never shows Codex's logo for OpenCode");
+  assert.equal(memberBefore.hookIde, "codex", "preserves hook compatibility in editor");
+
+  // Fetch rejects a wide PNG and accepts the square icon.
+  const fetched = await rememberLogo({ ...ctx, manifest }, "opencode", {
+    manifest,
+    resolve,
+    force: true,
+    fetchImpl: async (url) => {
+      const href = String(url);
+      if (href.includes("wide-logo")) return { ok: true, status: 200, headers: { get: () => "image/png" }, arrayBuffer: async () => wide };
+      if (href.includes("square-icon")) return { ok: true, status: 200, headers: { get: () => "image/png" }, arrayBuffer: async () => square };
+      return { ok: true, status: 200, headers: { get: () => "text/html" }, arrayBuffer: async () => Buffer.from(html) };
+    },
+  });
+  assert.equal(fetched, "/logo/opencode");
+
+  // Custom /ui/ asset override via logoSource saves locally and survives offline.
+  const updated = changeTeam({ ...ctx, change: { members: { grok: { label: "Grok", logoSource: "/ui/grok.png", owns: [] } } } });
+  const grokUrl = await rememberLogo({ ...ctx, manifest: updated.manifest }, "grok", { manifest: updated.manifest });
+  assert.equal(grokUrl, "/logo/grok");
+  const hub = await startHub(t, project);
+  const res = await hub.call("POST", "/api/team/logo", { name: "grok", url: "/ui/grok.png" }, { as: "page" });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.logo, "/logo/grok");
+  const served = await hub.call("GET", "/logo/grok");
+  assert.equal(served.status, 200);
+  assert.equal(served.headers["cache-control"], "no-cache");
+});

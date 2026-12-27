@@ -576,7 +576,7 @@ function memberRow(ui, v, extra, m) {
         "form",
         { class: "member-form", "data-submit": "save-member", data: { name: m.name } },
         field("Display name", input("label", m.show, { maxlength: "40", placeholder: "The name you want to see" })),
-        field("Hook compatibility", pick("ide", m.ide ?? "", [...(extra?.ides ?? []).map((i) => [i.id, i.label]), ["", "None / MCP only"]], null, "Hook compatibility"), "Which IDE's hooks to install. None if it only uses the tools."),
+        field("Hook compatibility", pick("ide", m.hookIde ?? m.ide ?? "", [...(extra?.ides ?? []).map((i) => [i.id, i.label]), ["", "None / MCP only"]], null, "Hook compatibility"), "Which IDE's hooks to install. None if it only uses the tools."),
         field("Logo URL (optional)", h("span", { class: "logo-url" }, input("logoSource", m.logoSource ?? "", { placeholder: "https://… or leave empty", maxlength: "300" }), h("button", { type: "button", class: "button", act: "refresh-logo", data: { name: m.name } }, icon("link"), "Find logo online")), "TheDelegator looks up the official logo and keeps a copy on this PC."),
         field("What it does", input("job", m.job, { maxlength: "160", placeholder: "For example: builds the pages" })),
         field("Files it may edit", h("textarea", { name: "owns", rows: String(Math.max(2, m.files.length)), spellcheck: "false" }, m.files.join("\n")), "One per line, for example pages/**. Two IDEs can't have the same file."),
@@ -584,7 +584,7 @@ function memberRow(ui, v, extra, m) {
         field("Its own folder", input("worktree", m.folder, { placeholder: "None, it works in the project folder" })),
         ui.wrong?.at === `member:${m.name}` && h("p", { class: "wrong", role: "alert" }, ui.wrong.say),
         h("div", { class: "acts" }, h("button", { type: "submit", class: "button strong" }, "Save"), quiet("edit-member", "Cancel", { name: m.name }), h("span", { class: "gap" }), quiet("pause", m.paused ? "Turn control on again" : "Pause control", { agent: m.name, paused: String(!m.paused) }), quiet("remove-member", ui.sure === m.name ? "Yes, take it out" : "Take out of the team", { name: m.name }, { class: ui.sure === m.name ? "quiet is-stopped" : "quiet" })),
-        !m.connected && m.ide && h("div", { class: "how" }, h("p", null, "Not connected yet. Run this once in the project folder, then start the IDE again:"), command(`${v.command} install-hooks --ide=${m.ide}`)),
+        !m.connected && (m.hookIde || m.ide) && h("div", { class: "how" }, h("p", null, "Not connected yet. Run this once in the project folder, then start the IDE again:"), command(`${v.command} install-hooks --ide=${m.hookIde || m.ide}`)),
         tools?.add && h("div", { class: "how" }, h("p", null, "REA, for checks with real tools, isn't in its settings. REA shows its plan and asks before it changes anything:"), command(tools.add)),
       ),
   );

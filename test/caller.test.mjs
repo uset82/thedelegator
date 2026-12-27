@@ -92,9 +92,11 @@ const SIGNED = (messageId) => ({
   delegator_withdraw: { sender: "ada", agent: "ada", taskId: "T1" },
   delegator_release: { sender: "ada", agent: "grace" },
   delegator_allow: { sender: "ada", agent: "linus", files: ["pages/**"] },
+  delegator_plan: { sender: "ada", for: "main", title: "The work", phases: ["Start", "Finish"] },
+  delegator_phase: { agent: "ada", phase: "p1" },
 });
 /** These sign nothing. A name in them says who the question is about. */
-const ABOUT = ["delegator_whoami", "delegator_board", "delegator_assignments", "delegator_check_lane", "delegator_diff", "delegator_usage", "delegator_recover_inspect", "delegator_task_update"];
+const ABOUT = ["delegator_whoami", "delegator_board", "delegator_assignments", "delegator_check_lane", "delegator_diff", "delegator_usage", "delegator_recover_inspect", "delegator_task_update", "delegator_plans"];
 
 test("no tool takes the name of another IDE, and nothing is noted for that one", async (t) => {
   const { project, where, as, all, held } = await start(t);

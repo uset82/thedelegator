@@ -1,0 +1,129 @@
+/**
+ * The delegator writes the plans. Each IDE marks its own phases. The lead
+ * marks the main plan. Nobody else does.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { chatView } from "../lib/chat-view.mjs";
+import { introText } from "../lib/hooks/texts.mjs";
+import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
+import { situation } from "../lib/obligations.mjs";
+import { markPhase, plansView, writePlan } from "../lib/plans.mjs";
+import { TEAM, cli, makeProject, startHub } from "./team-helpers.mjs";
+import { MessageBus } from "../lib/bus.mjs";
+
+const startBus = (ctx) => new MessageBus({ storageDir: ctx.storageDir, persist: true, watch: false });
+
+const led = { ...structuredClone(TEAM), leadership: { lead: "linus", backup: "grace" } };
+
+function start(t) {
+  const project = makeProject(t, { manifest: led });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  return { project, ctx };
+}
+
+test("the lead writes the main plan and a personal plan, and the page shows both", (t) => {
+  const { ctx } = start(t);
+  writePlan(ctx, { sender: "linus", for: "main", title: "Ship the pages", detail: "Ada builds, Grace writes.", phases: ["Pages", "Docs", "Review"] });
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada's pages", phases: ["Login", "Logout"] });
+  const view = plansView(ctx, ctx.manifest);
+  assert.equal(view.main.title, "Ship the pages");
+  assert.deepEqual(view.main.phases.map((p) => p.text), ["Pages", "Docs", "Review"]);
+  assert.equal(view.members.find((m) => m.who === "ada").title, "Ada's pages");
+  const page = chatView({ ...ctx, bus: startBus(ctx) });
+  assert.equal(page.plans.main.total, 3);
+  assert.equal(page.plans.members.find((m) => m.who === "ada").total, 2);
+});
+
+test("only the lead writes a plan, and only the owner marks its phases", (t) => {
+  const { ctx } = start(t);
+  assert.throws(() => writePlan(ctx, { sender: "ada", for: "main", title: "Mine", phases: ["One"] }), /Only Codex \(linus\)|Only Linus|writes the plans/);
+  writePlan(ctx, { sender: "linus", for: "main", title: "Ship", phases: ["Pages"] });
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada", phases: ["Login"] });
+  assert.throws(() => markPhase(ctx, { agent: "ada", plan: "main", phase: "p1" }), /Only/);
+  assert.throws(() => markPhase(ctx, { agent: "linus", plan: "ada", phase: "p1" }), /Only Ada|Only .* marks its own/);
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: "p1" });
+  markPhase(ctx, { agent: "linus", plan: "main", phase: "p1" });
+  const view = plansView(ctx, ctx.manifest);
+  assert.equal(view.members.find((m) => m.who === "ada").phases[0].done, true);
+  assert.equal(view.main.phases[0].done, true);
+});
+
+test("the tools and the commands do the same", async (t) => {
+  const { project, ctx } = start(t);
+  const handler = createMcpStdioHandler({ repoRoot: project.root, manifest: project.manifest(), storageDir: project.storageDir });
+  await handler.callTool("delegator_plan", { sender: "linus", for: "main", title: "Ship", phases: ["Pages", "Docs"] });
+  await handler.callTool("delegator_plan", { sender: "linus", for: "ada", title: "Ada", phases: ["Login"] });
+  await handler.callTool("delegator_phase", { agent: "ada", plan: "ada", phase: "p1" });
+  const shown = await handler.callTool("delegator_plans", {});
+  assert.equal(shown.members.find((m) => m.who === "ada").done, 1);
+  const run = cli(project.root, ["plans"]);
+  assert.equal(run.code, 0, run.err);
+  assert.match(run.out, /Main plan: Ship/);
+  assert.match(run.out, /\[x\] p1 Login/);
+  const next = await handler.callTool("delegator_next", { agent: "linus" });
+  assert.ok(next.plans?.some((p) => p.plan === "main" && p.left.length === 2));
+});
+
+test("personal prompts sync to .delegator/prompts, inject into hooks, and phases toggle via browser API", async (t) => {
+  const manifest = structuredClone(led);
+  manifest.agents.ada.model = "grok-4";
+  const project = makeProject(t, { manifest });
+  const handler = createMcpStdioHandler({ repoRoot: project.root, manifest: project.manifest(), storageDir: project.storageDir });
+
+  await handler.callTool("delegator_plan", {
+    sender: "linus",
+    for: "main",
+    title: "Master rollout",
+    detail: "Coordinate backend and UI.",
+    phases: ["Backend API", "UI folders"],
+  });
+  await handler.callTool("delegator_plan", {
+    sender: "linus",
+    for: "ada",
+    title: "Ada UI work",
+    detail: "Build collapsible folders.",
+    prompt: "Focus only on pages/** and tick each phase as you verify it.",
+    phases: ["Sidebar folders", "Prompt card"],
+  });
+
+  // Personal prompt file is synced under .delegator/prompts/ and exposed in chatView + hook introText.
+  const promptFile = join(project.root, ".delegator", "prompts", "ada.prompt.md");
+  assert.equal(existsSync(promptFile), true);
+  assert.match(readFileSync(promptFile, "utf8"), /Focus only on pages\/\*\*/);
+
+  const bus = startBus({ storageDir: project.storageDir });
+  const s = situation({ repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest(), bus });
+  const hookIntro = introText(s, "ada");
+  assert.match(hookIntro, /YOUR PLAN/);
+  assert.match(hookIntro, /Focus only on pages\/\*\*/);
+  assert.match(hookIntro, /\[ \] p1 Sidebar folders/);
+
+  // Agent marks phase done and records its model; agent can also reopen with done=false.
+  await handler.callTool("delegator_phase", { agent: "ada", plan: "ada", phase: "p1" });
+  const afterDone = chatView({ repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest(), bus });
+  const adaPlan = afterDone.plans.members.find((m) => m.who === "ada");
+  assert.equal(adaPlan.phases[0].done, true);
+  assert.equal(adaPlan.phases[0].doneBy, "ada");
+  assert.equal(adaPlan.phases[0].doneModel, "grok-4");
+  assert.match(adaPlan.prompt, /Focus only on pages\/\*\*/);
+  assert.equal(afterDone.people.human.show, "You");
+
+  await handler.callTool("delegator_phase", { agent: "ada", plan: "ada", phase: "p1", done: false });
+  assert.equal(plansView({ repoRoot: project.root, storageDir: project.storageDir }, project.manifest()).members.find((m) => m.who === "ada").phases[0].done, false);
+
+  // User toggles phases directly from the browser via POST /api/chat/phase.
+  const hub = await startHub(t, project);
+  const blocked = await hub.call("POST", "/api/chat/phase", { plan: "main", phase: "p1", done: true }, { as: "program" });
+  assert.equal(blocked.status, 403);
+  const checked = await hub.call("POST", "/api/chat/phase", { plan: "main", phase: "p1", done: true }, { as: "page" });
+  assert.equal(checked.status, 200);
+  assert.equal(checked.json.phase.done, true);
+  assert.equal(checked.json.phase.doneBy, "human");
+  const unchecked = await hub.call("POST", "/api/chat/phase", { plan: "main", phase: "p1", done: false }, { as: "page" });
+  assert.equal(unchecked.status, 200);
+  assert.equal(unchecked.json.phase.done, false);
+});

@@ -271,7 +271,7 @@ test("the team as it is: who leads now, and nothing preset", (t) => {
   const { team, people } = start(t).view();
   assert.deepEqual([team.lead, team.backup, team.chosen, team.older], ["linus", "grace", true, null]);
   assert.deepEqual(team.members.map((m) => m.say), ["Not connected yet", "Not connected yet", "Not connected yet"]);
-  assert.deepEqual(people.ada, { show: "Ada", ide: null });
+  assert.deepEqual(people.ada, { show: "Ada", ide: null, logo: null });
 });
 
 test("how an answer was checked is one line, with the tool as it was named", (t) => {

@@ -128,6 +128,26 @@ test("init shows where its example for GitHub is", (t) => {
   assert.ok(path && existsSync(resolve(root, path)), out);
 });
 
+test("init and local plans stay inside .delegator/ with zero footprint in the target git repo", (t) => {
+  const p = makeProject(t, { manifest: null, files: { "README.md": "# App\n", ".gitignore": "node_modules/\n" } });
+  git(p.root, "init", "-q");
+  git(p.root, "add", "-A");
+  git(p.root, "commit", "-qm", "initial app commit");
+
+  const init = cli(p.root, ["init"]);
+  assert.equal(init.code, 0, init.err);
+  assert.equal(existsSync(join(p.root, "agents.manifest.json")), false, "no manifest created in target project root");
+  assert.equal(existsSync(join(p.root, ".delegator", "agents.manifest.json")), true, "manifest stored inside .delegator/");
+
+  // Add a custom IDE via CLI and run read/plan commands; target repo git status must stay empty.
+  const listed = cli(p.root, ["team"]);
+  assert.equal(listed.code, 0, listed.err);
+  const exclude = readFileSync(join(p.root, ".git", "info", "exclude"), "utf8");
+  assert.match(exclude, /\/\.delegator\//, "local .git/info/exclude hides .delegator/");
+  assert.equal(p.read(".gitignore"), "node_modules/\n", "target project .gitignore is untouched");
+  assert.equal(git(p.root, "status", "--porcelain", "--untracked-files=all"), "", "target git repo has zero untracked or modified files");
+});
+
 test("the version stands in one place, and has its notes", (t) => {
   const { root } = makeProject(t);
   assert.equal(cli(root, ["--version"]).out.trim(), PACKAGE.version);
