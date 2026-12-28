@@ -10,8 +10,9 @@ import { join } from "node:path";
 import { chatView } from "../lib/chat-view.mjs";
 import { introText } from "../lib/hooks/texts.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
-import { situation } from "../lib/obligations.mjs";
+import { closeoutFor, situation } from "../lib/obligations.mjs";
 import { markPhase, phaseUid, plansView, writePlan } from "../lib/plans.mjs";
+import { nextStep } from "../lib/supervision-tools.mjs";
 import { TEAM, cli, makeProject, startHub } from "./team-helpers.mjs";
 import { MessageBus } from "../lib/bus.mjs";
 
@@ -142,4 +143,27 @@ test("phase uids stay with the same work when phases are reordered", (t) => {
   markPhase(ctx, { agent: "ada", plan: "ada", phase: login.uid });
   assert.equal(plansView(ctx, ctx.manifest).members.find((m) => m.who === "ada").phases.find((p) => p.uid === login.uid).done, true);
   assert.equal(phaseUid({ text: "Login" }), phaseUid({ text: "Login" }));
+});
+
+test("leftover main-plan and personal phases stay the lead's open work", (t) => {
+  const { project, ctx } = start(t);
+  writePlan(ctx, { sender: "linus", for: "main", title: "Ship", phases: ["Pages", "Docs"] });
+  writePlan(ctx, { sender: "linus", for: "grace", title: "Grace's part", phases: ["Mark each phase when done"] });
+  const s = situation({ ...ctx, bus: startBus(ctx) });
+  const close = closeoutFor(s, "linus");
+  assert.ok(close);
+  assert.match(close.text, /main plan still has 2 open phases/);
+  assert.match(close.text, /personal phase still open/);
+  assert.match(close.text, /Grace p1/);
+  const next = nextStep(s, "linus");
+  assert.equal(next.step.kind, "closeout");
+  assert.doesNotMatch(next.text ?? "", /Nothing waits for you/);
+  markPhase(ctx, { agent: "linus", plan: "main", phase: "p1" });
+  markPhase(ctx, { agent: "linus", plan: "main", phase: "p2" });
+  const afterMain = closeoutFor(situation({ ...ctx, bus: startBus(ctx) }), "linus");
+  assert.match(afterMain.text, /Grace p1/);
+  assert.match(afterMain.text, /Say so instead of going idle/);
+  markPhase(ctx, { agent: "grace", plan: "grace", phase: "p1" });
+  assert.equal(closeoutFor(situation({ ...ctx, bus: startBus(ctx) }), "linus"), null);
+  assert.equal(project.manifest().leadership.lead, "linus");
 });

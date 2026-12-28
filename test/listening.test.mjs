@@ -5,17 +5,18 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { postMessage } from "../lib/chat.mjs";
 import { allow } from "../lib/guidance.mjs";
 import { mailMarks, readUnreadForAgent, waitForNewMessages } from "../lib/mail-state.mjs";
-import { situation, waitsFor } from "../lib/obligations.mjs";
+import { closeoutFor, situation, waitsFor } from "../lib/obligations.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { markSeen, noteWindow, presenceOf, seenAt } from "../lib/presence.mjs";
 import { cliCommand } from "../lib/prompts.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { rememberTeam } from "../lib/team.mjs";
 import { eventually } from "./helpers.mjs";
-import { TEAM, cli, fakeClock, makeProject, startHub } from "./team-helpers.mjs";
+import { TEAM, cli, fakeClock, git, makeProject, startHub } from "./team-helpers.mjs";
 
 function setup(t, { mode = "guide", lead = "linus", supervision = {} } = {}) {
   const manifest = { ...structuredClone(TEAM), leadership: { lead }, supervision: { mode, ...supervision } };
@@ -266,4 +267,30 @@ test("mail-state wait can be cancelled, survives a restart, and keeps two consum
   const replay = await waitForNewMessages(p.storageDir, p.root, "grace", { timeoutSec: 1, peek: true });
   assert.equal(replay.timedOut, true);
   assert.deepEqual(replay.messages, []);
+});
+
+test("the lead stays on closeout while accepted work is not integrated", async (t) => {
+  const manifest = { ...structuredClone(TEAM), leadership: { lead: "linus" } };
+  const project = makeProject(t, { manifest, repo: true });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  rememberTeam(ctx);
+  git(project.root, "checkout", "-qb", "feat/ada");
+  project.write("pages/done.txt", "done\n");
+  git(project.root, "add", "pages/done.txt");
+  git(project.root, "commit", "-qm", "ada work");
+  const sha = git(project.root, "rev-parse", "HEAD");
+  assignTask({ ...ctx, sender: "linus", receiver: "ada", taskId: "T9", content: "Finish the page" });
+  deliverAssignment({ ...ctx, agent: "ada", taskId: "T9", sha, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, sender: "linus", taskId: "T9", agent: "ada", verdict: "accepted", content: "Looks right." });
+
+  const call = createMcpStdioHandler({ ...ctx }).callTool;
+  const lead = await call("delegator_next", { agent: "linus" });
+  assert.equal(lead.step?.kind, "closeout");
+  assert.match(lead.step.text, /Closeout is still open/);
+  assert.match(lead.step.text, /await integration/);
+  assert.match(lead.step.text, /Ask the user before any push/);
+  assert.match(lead.step.text, /develop branch only/);
+  assert.doesNotMatch(lead.text ?? "", /Nothing waits for you/);
+  assert.equal(closeoutFor(situation({ ...ctx, bus: project.bus() }), "ada"), null, "builders are not kept on closeout");
+  assert.match((await call("delegator_next", { agent: "grace" })).text, /Nothing waits for you/);
 });

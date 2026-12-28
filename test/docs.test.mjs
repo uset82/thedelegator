@@ -68,6 +68,27 @@ test("links between the documents lead somewhere", () => {
   for (const [, anchor] of guide.matchAll(/\]\(#([^)]+)\)/g)) assert.ok(heads.includes(anchor), `#${anchor}`);
 });
 
+test("the supervisor guide keeps the delegator on closeout", () => {
+  const guide = read("docs/supervisor.md");
+  assert.match(guide, /Closeout stays with the delegator/);
+  assert.match(guide, /asks\s+you before any push/);
+  assert.match(guide, /designated `develop`/);
+  assert.match(guide, /never pushes `main` unless you name `main`/);
+  assert.match(guide, /Nothing waits\s+for you` is not done/);
+  const rule = read(".agents/rules/delegator-closeout.md");
+  assert.match(rule, /^---\ntrigger: always_on\n/);
+  assert.match(rule, /Stay alert when the builders finish/);
+  assert.match(rule, /origin\/develop/);
+  for (const name of ["delegator-plans.md", "builder-phases.md", "delegator-closeout.md"]) {
+    const text = read(`.agents/rules/${name}`);
+    assert.match(text, /^---\ntrigger: always_on\n/, name);
+  }
+  assert.match(read(".agents/rules/delegator-plans.md"), /detailed handoff prompt/);
+  assert.match(read(".agents/rules/builder-phases.md"), /delegator_phase/);
+  assert.match(guide, /detailed handoff prompt/);
+  assert.match(guide, /local rule files each IDE reads/);
+});
+
 test("no document names a boss for you", () => {
   for (const doc of DOCS) {
     const text = read(doc);

@@ -16,6 +16,7 @@ import { commandIn, teamLine, youAreThere } from "../lib/hooks/team-line.mjs";
 import { listPermissions, openPermission } from "../lib/permissions.mjs";
 import { presenceOf, readWindow, seenAt } from "../lib/presence.mjs";
 import { situation } from "../lib/obligations.mjs";
+import { writePlan } from "../lib/plans.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
 import { changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
 import { cli, makeProject } from "./team-helpers.mjs";
@@ -456,4 +457,16 @@ test("what a hook says to do works as it is written", async (t) => {
   const done = cli(p.root, [verb, id, agent, "--text=The login page"]);
   assert.equal(done.code, 0, done.err);
   assert.equal((await p.hook("claude_code", "end")).stdout, "");
+});
+
+test("the lead stop hook keeps closeout open while a plan phase is still open", async (t) => {
+  const p = team(t, { ides: { ada: "claude_code", linus: "antigravity", grace: "cursor" } });
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "main", title: "Ship", phases: ["Pages"] });
+  const start = text(await p.hook("antigravity", "start", {}, { session: "ag-lead" }));
+  assert.match(start, /stay alert/);
+  assert.match(start, /Ask the user before any push/);
+  const first = text(await p.hook("antigravity", "end", { last_assistant_message: "Done." }, { session: "ag-lead" }));
+  assert.match(first, /Closeout is still open/);
+  assert.doesNotMatch(first, /Nothing waits for you/);
+  assert.equal(nextStep(situation(p.at()), "linus").step.kind, "closeout");
 });

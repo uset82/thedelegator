@@ -67,6 +67,8 @@ test("the installers register Claude Code where it reads, and prompts start with
   const body = out.split("\n").filter((l) => l.trim() && !/^[═A-Z]+$/.test(l));
   assert.match(body[0], /read and answer your messages first/i);
   assert.match(out, /next --agent=ada/);
+  const lead = cli(project.root, ["prompts", "linus"]).out;
+  assert.match(lead, /When every tracked delivery is accepted/);
 });
 
 test("a delivery is reviewed by somebody else than its author", (t) => {
@@ -479,4 +481,30 @@ test("resolves closes only the named questions, and a repeat writes nothing new"
   const assigned = route({ sender: "linus", receiver: "ada", type: "task_assign", taskId: "DS-CH2", content: "Build the chapter", resolves: [other.id] });
   assert.deepEqual(assigned.message.metadata.resolves, [other.id]);
   assert.deepEqual(waiting(), []);
+});
+
+test("the lead prompt and next step keep closeout open after acceptance", async (t) => {
+  const project = makeProject(t, { manifest: led({ leadership: { lead: "linus", backup: "grace" } }), repo: true });
+  const { out } = cli(project.root, ["prompts", "linus"]);
+  assert.match(out, /stay alert/);
+  assert.match(out, /Ask the user before any push/);
+  assert.match(out, /designated develop branch only/);
+  assert.match(out, /Never push\s+main unless the user names main/);
+  assert.match(out, /Nothing waits for you as done/);
+  assert.match(out, /detailed handoff prompt/);
+  assert.match(out, /personal plan for each IDE/);
+
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  git(project.root, "checkout", "-qb", "feat/ada");
+  project.write("pages/done.txt", "done\n");
+  git(project.root, "add", "pages/done.txt");
+  git(project.root, "commit", "-qm", "ada work");
+  const sha = git(project.root, "rev-parse", "HEAD");
+  assignTask({ ...ctx, sender: "linus", receiver: "ada", taskId: "T20", content: "work" });
+  deliverAssignment({ ...ctx, agent: "ada", taskId: "T20", sha, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, sender: "linus", taskId: "T20", agent: "ada", verdict: "accepted", content: "ok" });
+  const next = await tools(project).callTool("delegator_next", { agent: "linus" });
+  assert.equal(next.step?.kind, "closeout");
+  assert.match(next.step.text, /await integration/);
+  assert.doesNotMatch(next.text ?? "", /Nothing waits for you/);
 });

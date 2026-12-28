@@ -49,9 +49,18 @@ Open **Team** in the page, or write it where you are:
 - On **Tasks**, two folders sit at the top: **Main Task** and **IDE / Model Tasks**.
   Tracked deliveries stay underneath, as Needs you, Open and Done. The delegator
   writes the main plan and a personal plan for each IDE, with phases and a
-  personal prompt. Each IDE marks its own phases. The delegator marks the main
-  plan after checking. On the page you can tick a phase too; the line then says
-  who marked it, which model, and when.
+  detailed handoff prompt. Each IDE marks its own phases. The delegator marks
+  the main plan after checking the whole project. On the page you can tick a
+  phase too; the line then says who marked it, which model, and when.
+- Closeout stays with the delegator. When every tracked delivery is accepted,
+  or you ask for closeout, it re-reads the tasks, plans, receipts and the exact
+  candidate SHA, confirms each task was executed and independently reviewed,
+  and marks remaining main-plan phases only after that check. Personal phases
+  stay with each IDE; a leftover still open is reported, not ignored. It asks
+  you before any push. An authorized push goes to the designated `develop`
+  branch only. It never pushes `main` unless you name `main`. `Nothing waits
+  for you` is not done while a card still says awaiting integration or a plan
+  phase is still open.
 - The **backup** leads while the delegator says nothing for 30 minutes and work
   is waiting. It hands back at the delegator's first sign.
 - One IDE can be in the team twice, for example a strong model that leads and a
@@ -196,8 +205,10 @@ others. It shows its plan, and you approve it there.
 ## Each IDE
 
 `install-hooks` writes only files that git ignores, and keeps what was there in
-`.delegator/backups/`. When git tracks a settings file it changes nothing and
-prints what you can add yourself.
+`.delegator/backups/`. That includes the local rule files each IDE reads: the
+delegator's plans and handoff prompts, each IDE marking its own phases, and
+closeout. When git tracks a settings file it changes nothing and prints what
+you can add yourself.
 
 | IDE | Guided and stopped | Listens | What you do once |
 | --- | --- | --- | --- |

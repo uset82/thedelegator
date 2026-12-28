@@ -71,6 +71,34 @@ test("each IDE gets its hooks and tools, and git sees none of it", (t) => {
   assert.deepEqual(p.json(".mcp.json").mcpServers.thedelegator, { command: "node", args: [CLI.replaceAll("\\", "/"), "mcp", `--root=${root}`] });
   assert.deepEqual(p.json(".zcode/config.json").mcp.servers.thedelegator.args.slice(1), ["mcp", `--root=${root}`]);
   assert.match(p.read(".codex/config.toml"), /\[mcp_servers\.thedelegator\]\ncommand = "node"\nargs = \[".*delegator\.mjs", "mcp", "--root=.*"\]/);
+  assert.match(p.read(".agents/rules/delegator-plans.md"), /^---\ntrigger: always_on\n/);
+  assert.match(p.read(".cursor/rules/builder-phases.mdc"), /alwaysApply: true/);
+  assert.match(p.read(".claude/rules/delegator-closeout.md"), /origin\/develop/);
+  assert.match(p.read(".codebuddy/rules/delegator-plans.md"), /alwaysApply: true/);
+  assert.match(p.read("AGENTS.md"), /detailed handoff prompt/);
+  assert.equal(p.status(), "", "rule files stay out of git too");
+});
+
+test("a tracked AGENTS.md is left unchanged, and the rule text is printed", (t) => {
+  const tracked = "# Project rules\n\nKeep the public API stable.\n";
+  const p = setUp(t, { linus: "codex" }, { files: { "AGENTS.md": tracked } });
+  const env = alone(p.home);
+  const run = cli(p.root, ["install-hooks"], { env });
+  assert.equal(run.code, 0, run.err);
+  assert.equal(p.read("AGENTS.md"), tracked);
+  assert.match(run.out, /AGENTS\.md: git tracks this file/);
+  assert.match(run.out, /detailed handoff prompt/);
+  assert.equal(p.status(), "");
+});
+
+test("deepseek and opencode get their own local instruction files", (t) => {
+  const p = setUp(t, { dennis: "dsh", op: "opencode" });
+  p.go();
+  assert.match(p.read("AGENTS.local.md"), /delegator_phase/);
+  assert.match(p.read("AGENTS.md"), /main plan/);
+  assert.equal(p.status(), "");
+  p.go({ remove: true });
+  assert.ok(!p.has("AGENTS.local.md") && !p.has("AGENTS.md"));
 });
 
 test("the lines work as each IDE starts them: in its shell, with its input", (t) => {
