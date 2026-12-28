@@ -1110,6 +1110,207 @@ async function cmdTelemetry(argv) {
   console.log("");
 }
 
+async function cmdRea(argv) {
+  const kv = parseKv(argv);
+  const sub = (argv[0] && !argv[0].startsWith("--") ? argv[0] : "status").toLowerCase();
+  const { installReaRuntime, reaEngineStatus, searchReaCatalog } = await import("../lib/rea-engine.mjs");
+  const cwd = process.cwd();
+  const storageDir = join(cwd, ".delegator", "messages");
+
+  if (sub === "setup" || sub === "install") {
+    const res = installReaRuntime({
+      repoRoot: cwd,
+      dryRun: argv.includes("--dry-run"),
+      force: argv.includes("--force"),
+    });
+    if (kv.json) console.log(JSON.stringify(res, null, 2));
+    else console.log(res.summary);
+    return;
+  }
+
+  if (sub === "status") {
+    const status = await reaEngineStatus({ repoRoot: cwd, storageDir }, { refresh: argv.includes("--refresh") });
+    if (kv.json) {
+      console.log(JSON.stringify(status, null, 2));
+      return;
+    }
+    if (status.available) {
+      console.log(
+        `${C.green("✓")} REA${status.version ? ` ${status.version}` : ""} · ${C.bold("Engine active")} (${status.catalogCount} tools: ${status.readOnlyCount} read-only, ${status.gatedCount} permission-gated)`,
+      );
+      console.log(C.dim(`  runtime: ${status.runtimeCommand}`));
+    } else {
+      console.log(`${C.yellow("!")} REA engine is offline on this PC. Run ${C.cyan("delegator rea setup")} in your terminal to install it.`);
+    }
+    return;
+  }
+
+  if (sub === "search") {
+    const queryWords = argv.slice(1).filter((a) => !a.startsWith("--")).join(" ");
+    const query = typeof kv.query === "string" ? kv.query : queryWords;
+    const found = await searchReaCatalog(
+      { repoRoot: cwd, storageDir },
+      {
+        query,
+        family: typeof kv.family === "string" ? kv.family : "",
+        readOnlyOnly: argv.includes("--read-only"),
+        limit: Number(kv.limit) || 15,
+        refresh: argv.includes("--refresh"),
+      },
+    );
+    if (kv.json) {
+      console.log(JSON.stringify(found, null, 2));
+      return;
+    }
+    if (!found.available) {
+      console.log(C.yellow(found.message));
+      return;
+    }
+    console.log(`${C.bold(`REA ${found.version ?? ""} catalog`)} — showing ${found.matches.length} of ${found.totalCatalog} tools:`);
+    for (const t of found.matches) {
+      const badge = t.readOnly ? C.green("read-only") : C.yellow("asks-user");
+      console.log(`  ${C.cyan(t.name.padEnd(34))} [${badge} · ${t.family}] ${t.description}`);
+    }
+    return;
+  }
+
+  if (sub === "call") {
+    const tool = argv[1] && !argv[1].startsWith("--") ? argv[1] : kv.tool;
+    if (!tool || typeof tool !== "string") {
+      console.error(C.red('rea call: name the REA tool (e.g. delegator rea call analyze_web_bundle --agent=<name> --args=\'{"path":"dist"}\')'));
+      process.exit(2);
+    }
+    const { manifest: m, root } = loadManifest();
+    const msgDir = join(root, ".delegator", "messages");
+    const handler = createMcpStdioHandler({
+      repoRoot: root,
+      manifest: m,
+      storageDir: msgDir,
+      caller: isYourTerminal() ? "terminal" : "agent",
+      seen: thisShell(),
+    });
+    const agent = isYourTerminal() && !kv.agent ? HUMAN : whose(kv.agent, m, "agent", root);
+    let parsedArgs = {};
+    if (typeof kv.args === "string" && kv.args.trim()) {
+      try {
+        parsedArgs = JSON.parse(kv.args);
+      } catch (err) {
+        console.error(C.red(`rea call: invalid --args JSON: ${err.message}`));
+        process.exit(2);
+      }
+    }
+    const res = await handler.callTool("delegator_rea", {
+      agent,
+      action: "call",
+      tool,
+      args: parsedArgs,
+      taskId: typeof kv.task === "string" ? kv.task : undefined,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    if (!res.ok) process.exitCode = res.blocked ? 3 : 1;
+    return;
+  }
+
+  console.error(C.red(`rea: unknown subcommand "${sub}". Use status, setup, search, or call.`));
+  process.exit(2);
+}
+
+async function cmdBootstrap(argv) {
+  const kv = parseKv(argv);
+  const { bootstrapProject } = await import("../lib/bootstrap.mjs");
+  let spec = {};
+  if (typeof kv.spec === "string") {
+    if (!existsSync(kv.spec)) {
+      console.error(C.red(`bootstrap: spec file not found: ${kv.spec}`));
+      process.exit(2);
+    }
+    spec = JSON.parse(readFileSync(kv.spec, "utf8"));
+  }
+  if (typeof kv.name === "string") spec.projectName = kv.name;
+  if (typeof kv.idea === "string") spec.idea = kv.idea;
+  if (typeof kv.stack === "string") spec.stack = kv.stack;
+  if (typeof kv.members === "string") spec.members = JSON.parse(kv.members);
+  if (argv.includes("--track-blueprint")) spec.trackBlueprint = true;
+  if (argv.includes("--worktrees")) spec.useWorktrees = true;
+  if (argv.includes("--dry-run")) spec.dryRun = true;
+  if (argv.includes("--install-hooks")) spec.installHooks = true;
+
+  const cwd = process.cwd();
+  if (isYourTerminal() && !kv.from && !kv.sender) {
+    const res = await bootstrapProject(
+      { repoRoot: cwd, storageDir: join(cwd, ".delegator", "messages") },
+      { ...spec, sender: HUMAN, via: "terminal" },
+    );
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  const { manifest: m, root } = loadManifest();
+  const storageDir = join(root, ".delegator", "messages");
+  const sender = whose(kv.from ?? kv.sender ?? kv.agent, m, "from", root);
+  const handler = createMcpStdioHandler({
+    repoRoot: root,
+    manifest: m,
+    storageDir,
+    caller: isYourTerminal() ? "terminal" : "agent",
+    seen: thisShell(),
+  });
+  const res = await handler.callTool("delegator_bootstrap", { ...spec, sender });
+  console.log(JSON.stringify(res, null, 2));
+}
+
+async function cmdSwarm(argv) {
+  const kv = parseKv(argv);
+  const sub = (argv[0] && !argv[0].startsWith("--") ? argv[0] : "list").toLowerCase();
+  const { manifest: m, root } = loadManifest();
+  const storageDir = join(root, ".delegator", "messages");
+  const { manageAgentSwarm } = await import("../lib/bootstrap.mjs");
+
+  if ((sub === "list" || sub === "inspect") && !kv.from) {
+    const fallbackSender = Object.keys(m.agents || {})[0] || HUMAN;
+    const res = await manageAgentSwarm(
+      { repoRoot: root, storageDir, manifest: m },
+      {
+        sender: fallbackSender,
+        agent: typeof kv.agent === "string" ? kv.agent : null,
+        action: sub,
+      },
+    );
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (isYourTerminal() && !kv.from) {
+    const res = await manageAgentSwarm(
+      { repoRoot: root, storageDir, manifest: m },
+      {
+        sender: HUMAN,
+        agent: typeof kv.agent === "string" ? kv.agent : null,
+        action: sub,
+        dryRun: argv.includes("--dry-run"),
+      },
+    );
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  const sender = whose(kv.from ?? kv.agent, m, "from", root);
+  const handler = createMcpStdioHandler({
+    repoRoot: root,
+    manifest: m,
+    storageDir,
+    caller: isYourTerminal() ? "terminal" : "agent",
+    seen: thisShell(),
+  });
+  const res = await handler.callTool("delegator_swarm", {
+    sender,
+    agent: typeof kv.agent === "string" ? kv.agent : sender,
+    action: sub,
+    dryRun: argv.includes("--dry-run"),
+  });
+  console.log(JSON.stringify(res, null, 2));
+}
+
 /* ── entry ────────────────────────────────────────────────────────────────── */
 
 /** An IDE that knows the tool delegator_send tries `delegator send` as well. */
@@ -1148,6 +1349,9 @@ const commands = {
   wait: cmdWait,
   telemetry: cmdTelemetry,
   usage: cmdUsage,
+  rea: cmdRea,
+  bootstrap: cmdBootstrap,
+  swarm: cmdSwarm,
   device: async argv => {
     try {
       const {manifest,root:repoRoot}=loadManifest();
@@ -1174,6 +1378,9 @@ if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a ==
   ${C.cyan("delegator team")}           who leads, who does what: see it or change it (${C.dim("team lead <name>")})
   ${C.cyan("delegator install-hooks")}  connect your IDEs, so they listen and stay on track (${C.dim("--dry-run --remove")})
   ${C.cyan("delegator tools")}          which IDE can check things with real tools
+  ${C.cyan("delegator rea")}            built-in REA engine status, setup, catalog search and tool call (${C.dim("status | setup | search | call")})
+  ${C.cyan("delegator bootstrap")}      one-command SETTINGUP project blueprint, disjoint folders and swarms (${C.dim("--spec= --track-blueprint --worktrees")})
+  ${C.cyan("delegator swarm")}          inspect, sync or remove folder-confined IDE swarms (${C.dim("list | sync | remove")})
 
   ${C.bold("everything else")}
   ${C.cyan("delegator init")}       create a manifest

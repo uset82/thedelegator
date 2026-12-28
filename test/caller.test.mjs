@@ -100,6 +100,9 @@ const SIGNED = (messageId) => ({
   delegator_request_assignment: { agent: "ada", proposedTaskId: "T2" },
   delegator_resolve_request: { sender: "ada", requestIds: ["req_1"], action: "decline", reason: "nope" },
   delegator_preview: { agent: "ada", taskId: "T1" },
+  delegator_rea: { agent: "ada", action: "status" },
+  delegator_bootstrap: { sender: "ada", projectName: "Demo", idea: "Test app", members: { ada: { folders: ["pages"] } } },
+  delegator_swarm: { sender: "ada", action: "inspect" },
 });
 /** These sign nothing. A name in them says who the question is about. */
 const ABOUT = ["delegator_whoami", "delegator_board", "delegator_assignments", "delegator_check_lane", "delegator_diff", "delegator_usage", "delegator_recover_inspect", "delegator_task_update", "delegator_plans"];
