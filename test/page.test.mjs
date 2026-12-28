@@ -107,15 +107,19 @@ test("a request that isn't readable, or too long, says so", async (t) => {
 });
 
 test("your message becomes a task, and you review what comes back", async (t) => {
-  const { you, hub, project, where, get, said } = await open(t);
+  const { you, hub, project, where, get, said } = await open(t, { repo: true });
   const given = await you("/api/chat/task", { text: "Build the new page", to: "ada", files: ["pages/login.html"] });
   assert.equal(given.status, 200, given.text);
   const { taskId } = given.json;
   assert.match(said().content, /Files: pages\/login\.html/);
   assert.equal((await you("/api/chat/task", { text: "Build it", to: "nobody" })).status, 400);
 
+  project.write("pages/login.html", "<h1>Login</h1>\n");
+  git(project.root, "add", "pages/login.html");
+  git(project.root, "commit", "-qm", "first delivery");
+  const firstSha = git(project.root, "rev-parse", "HEAD");
   const work = { ...where, manifest: project.manifest() };
-  const { deliveryId } = deliverAssignment({ ...work, agent: "ada", taskId, sha: "abcdef1234", tests: { command: "npm test", result: "passed" } });
+  const { deliveryId } = deliverAssignment({ ...work, agent: "ada", taskId, sha: firstSha, tests: { command: "npm test", result: "passed" } });
   hub.bus.syncFromDisk();
   const without = await you("/api/chat/decide", { id: deliveryId, accept: false, text: " " });
   assert.equal(without.status, 400);
@@ -124,7 +128,11 @@ test("your message becomes a task, and you review what comes back", async (t) =>
   assert.equal((await you("/api/chat/decide", { id: deliveryId, accept: false, text: "The title is missing." })).status, 200);
   let card = (await get("/api/chat")).json.items.find((i) => i.id === deliveryId);
   assert.equal(card.delivery.text, "You asked for changes");
-  const again = deliverAssignment({ ...work, agent: "ada", taskId, sha: "1234567abc", tests: { command: "npm test", result: "passed" } });
+  project.write("pages/login.html", "<title>Login</title><h1>Login</h1>\n");
+  git(project.root, "add", "pages/login.html");
+  git(project.root, "commit", "-qm", "second delivery");
+  const secondSha = git(project.root, "rev-parse", "HEAD");
+  const again = deliverAssignment({ ...work, agent: "ada", taskId, sha: secondSha, tests: { command: "npm test", result: "passed" } });
   hub.bus.syncFromDisk();
   await you("/api/chat/decide", { id: again.deliveryId, accept: true });
   card = (await get("/api/chat")).json.items.find((i) => i.id === again.deliveryId);

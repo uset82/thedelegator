@@ -208,7 +208,7 @@ test("an agent can't use the off switch, and its commands say who it is", (t) =>
 // ── nobody there ─────────────────────────────────────────────────────────────
 
 test("a closed IDE is never held: its question goes to the delegator, its review to the next one", (t) => {
-  const p = team(t, { backup: "ada" });
+  const p = team(t, { backup: "ada", repo: true });
   p.here("linus");
   p.here("ada");
   p.here("grace", "closed");
@@ -226,8 +226,9 @@ test("a closed IDE is never held: its question goes to the delegator, its review
   assert.equal(stepsFor(p.look(), "grace").length, 0, "grace owes nothing any more");
 
   // A review: the reviewer named in the task is closed.
+  const sha = git(p.root, "rev-parse", "HEAD");
   assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T1", content: "build", reviewer: "grace" });
-  deliverAssignment({ ...p.now(), agent: "ada", taskId: "T1", sha: "abcdef1", tests: { result: "passed" } });
+  deliverAssignment({ ...p.now(), agent: "ada", taskId: "T1", sha, tests: { result: "passed" } });
   assert.equal(p.look().duties.find((d) => d.kind === "review").who, "grace");
   p.clock.minutes(46);
   p.here("linus");
@@ -675,7 +676,8 @@ test("two IDEs in circles are told once, then stopped until the delegator decide
 });
 
 test("messages that lead to something are not circles, and the delegator is no judge of its own talk", (t) => {
-  const p = team(t);
+  const p = team(t, { repo: true });
+  const sha = git(p.root, "rev-parse", "HEAD");
   NAMES.forEach((n) => p.here(n));
   assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "LOGIN-2", content: "build" });
   const talk = (a, b, n) => {
@@ -685,7 +687,7 @@ test("messages that lead to something are not circles, and the delegator is no j
     }
   };
   talk("ada", "grace", 5);
-  deliverAssignment({ ...p.now(), agent: "ada", taskId: "LOGIN-2", sha: "abcdef1" });
+  deliverAssignment({ ...p.now(), agent: "ada", taskId: "LOGIN-2", sha });
   talk("ada", "grace", 5);
   assert.equal(p.said("correction").length + p.run().said.length, 0, "a delivery in between");
   allow(p.now(), { by: "linus", agent: "ada", files: ["docs/x.md"] });
@@ -718,7 +720,8 @@ test("the same task with two IDEs is a warning, once", (t) => {
 });
 
 test("a task is taken back by whoever gave it, the delegator or you, and its IDE is told while it works", (t) => {
-  const p = team(t);
+  const p = team(t, { repo: true });
+  const sha = git(p.root, "rev-parse", "HEAD");
   NAMES.forEach((n) => p.here(n));
   assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T1", content: "Build the login page" });
   const mine = () => stepsFor(p.look(), "ada").map((x) => x.taskId);
@@ -736,7 +739,7 @@ test("a task is taken back by whoever gave it, the delegator or you, and its IDE
   assert.equal(p.said("warning").length, 0, "one owner: nothing to warn about");
 
   // What is delivered is reviewed, not taken back.
-  deliverAssignment({ ...p.now(), agent: "grace", taskId: "T1", sha: "abcdef1" });
+  deliverAssignment({ ...p.now(), agent: "grace", taskId: "T1", sha });
   assert.throws(() => withdraw(p.now(), { by: "human", agent: "grace", taskId: "T1" }), /Grace has no open task T1/);
 });
 
@@ -910,18 +913,20 @@ test("ten programs notice the same thing at once, and it is said once", async (t
 // ── the delegator's own rules ────────────────────────────────────────────────
 
 test("the delegator can't accept work it hasn't checked; you can", (t) => {
-  const p = team(t);
+  const p = team(t, { repo: true });
+  const sha = git(p.root, "rev-parse", "HEAD");
+  const shortSha = sha.slice(0, 7);
   const manifest = { ...p.now().manifest, checks: { verify: "npm test" } };
   const deliver = (taskId) => {
     assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId, content: "build" });
-    deliverAssignment({ ...p.now(), agent: "ada", taskId, sha: "abcdef1", tests: { result: "passed" } });
+    deliverAssignment({ ...p.now(), agent: "ada", taskId, sha, tests: { result: "passed" } });
   };
   deliver("T1");
   const decide = (more) => decideDelivery({ ...p.now(), manifest, sender: "linus", taskId: "T1", agent: "ada", verdict: "accepted", ...more });
-  assert.throws(() => decide({}), /Check it before you accept it: run npm test on commit abcdef1/);
+  assert.throws(() => decide({}), new RegExp(`Check it before you accept it: run npm test on commit ${shortSha}`));
   assert.throws(() => decide({ checked: "not checked" }), /Check it before/);
-  const done = decide({ checked: { tool: "npm test", source: "abcdef1", result: "24 passed" } });
-  assert.deepEqual(p.messages().find((m) => m.id === done.decisionId).metadata.checked, { tool: "npm test", source: "abcdef1", result: "24 passed" });
+  const done = decide({ checked: { tool: "npm test", source: shortSha, result: "24 passed" } });
+  assert.deepEqual(p.messages().find((m) => m.id === done.decisionId).metadata.checked, { tool: "npm test", source: shortSha, result: "24 passed" });
   deliver("T2");
   assert.ok(decide({ taskId: "T2", sender: "human" }), "your word is enough");
   deliver("T3");

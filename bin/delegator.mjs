@@ -285,32 +285,31 @@ function cmdIntegrate(argv) {
         console.error(C.red("Only the user chooses the integration branch, in their own terminal or on the Team screen."));
         process.exit(2);
       }
-      const out = setIntegrationTarget({ ...ctx, via: "terminal" }, { targetBranch: kv.target });
-      console.log(kv.json ? JSON.stringify(out, null, 2) : C.green(`Integration branch set to ${out.targetBranch} (remote: ${out.remote}).`));
+      const out = setIntegrationTarget(ctx, { branch: kv.target, remote: typeof kv.remote === "string" ? kv.remote : "origin", enabled: kv.disable !== true, via: "terminal" });
+      console.log(kv.json ? JSON.stringify(out, null, 2) : C.green(`Integration branch set to ${out.branch} (remote: ${out.remote}).`));
       return;
     }
-    const sha = typeof kv.sha === "string" ? kv.sha : "HEAD";
+    const candidateRef = typeof kv.sha === "string" ? kv.sha : "HEAD";
     const taskIds = typeof kv.tasks === "string" ? kv.tasks.split(",").map((s) => s.trim()).filter(Boolean) : null;
-    const testCommand = typeof kv["test-cmd"] === "string" ? kv["test-cmd"] : undefined;
+    const testCommand = typeof kv["test-cmd"] === "string" ? kv["test-cmd"] : null;
     if (kv.status) {
-      const out = readIntegrationTarget(ctx, m);
+      const out = readIntegrationTarget(ctx);
       console.log(JSON.stringify(out, null, 2));
       return;
     }
     if (kv.verify) {
-      const out = verifyCandidateInIsolation({ repoRoot: root, sha, command: testCommand });
+      const out = verifyCandidateInIsolation(ctx, { candidateRef, testCommand });
       console.log(JSON.stringify(out, null, 2));
-      if (!out.ok) process.exit(1);
+      if (!out.verified) process.exit(1);
       return;
     }
     if (kv.push) {
-      const by = whose(kv.agent ?? kv.by, m, "agent", root);
-      const out = pushVerifiedCandidate({ ...ctx, by, sha, taskIds, testCommand });
+      const agent = whose(kv.agent ?? kv.by, m, "agent", root);
+      const out = pushVerifiedCandidate(ctx, { agent, candidateRef, taskIds, testCommand });
       console.log(JSON.stringify(out, null, 2));
-      if (!out.ok) process.exit(1);
       return;
     }
-    const out = previewIntegration({ ...ctx, sha, taskIds });
+    const out = previewIntegration(ctx, { candidateRef, taskIds });
     console.log(JSON.stringify(out, null, 2));
   } catch (err) {
     console.error(C.red(`integrate: ${err.message}`));
@@ -1212,6 +1211,9 @@ if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a ==
 
   ${C.bold("tracked work")} ${C.dim("(receipts — docs/v2-contract.md)")}
   ${C.cyan("delegator assign")}     give one task to one agent, with receipts (${C.dim("--to= --task= --text=")})
+  ${C.cyan("delegator request-assignment")} builder requests assignment for planned work (${C.dim("--agent= --task= [--phase=]")})
+  ${C.cyan("delegator resolve-request")} lead groups, assigns, links or declines pending requests (${C.dim("--requests= --action=")})
+  ${C.cyan("delegator preview")}    post non-approving WIP preview on an active task (${C.dim("--agent= --task= [--sha=]")})
   ${C.cyan("delegator deliver")}    deliver on the commit you tested (${C.dim("--agent= --task= --sha= --test-cmd= --test-result= --untested=")})
   ${C.cyan("delegator decide")}     lead: accept or request changes on one delivery (${C.dim("--task= --agent= --verdict=")})
   ${C.cyan("delegator receipts")}   who works, who waits for the lead, who needs you (${C.dim("ack | release <id> | cancel <id>")})

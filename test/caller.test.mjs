@@ -94,6 +94,11 @@ const SIGNED = (messageId) => ({
   delegator_allow: { sender: "ada", agent: "linus", files: ["pages/**"] },
   delegator_plan: { sender: "ada", for: "main", title: "The work", phases: ["Start", "Finish"] },
   delegator_phase: { agent: "ada", phase: "p1" },
+  delegator_stage_lane: { agent: "ada" },
+  delegator_integrate: { sender: "ada", action: "status" },
+  delegator_request_assignment: { agent: "ada", proposedTaskId: "T2" },
+  delegator_resolve_request: { sender: "ada", requestIds: ["req_1"], action: "decline", reason: "nope" },
+  delegator_preview: { agent: "ada", taskId: "T1" },
 });
 /** These sign nothing. A name in them says who the question is about. */
 const ABOUT = ["delegator_whoami", "delegator_board", "delegator_assignments", "delegator_check_lane", "delegator_diff", "delegator_usage", "delegator_recover_inspect", "delegator_task_update", "delegator_plans"];
