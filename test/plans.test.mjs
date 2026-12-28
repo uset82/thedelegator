@@ -11,6 +11,7 @@ import { chatView } from "../lib/chat-view.mjs";
 import { introText } from "../lib/hooks/texts.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { closeoutFor, plansFor, situation } from "../lib/obligations.mjs";
+import { writeBlueprint } from "../lib/blueprint.mjs";
 import { markPhase, phaseUid, plansView, writePlan } from "../lib/plans.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
 import { TEAM, cli, makeProject, startHub } from "./team-helpers.mjs";
@@ -196,4 +197,63 @@ test("the lead is asked for the plans when the main plan or a handoff prompt is 
   markPhase(ctx, { agent: "linus", plan: "linus", phase: "p1" });
   markPhase(ctx, { agent: "grace", plan: "grace", phase: "p1" });
   assert.equal(plansFor(situation({ ...ctx, bus: startBus(ctx) }), "linus"), null, "a finished plan is not missing");
+});
+
+test("blueprint checkboxes follow writePlan and markPhase live, including phase reorder", (t) => {
+  const manifest = structuredClone(led);
+  manifest.agents.ada.model = "grok-4";
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const masterPath = join(project.root, ".delegator", "blueprint", "MASTER_TASK_PLAN.md");
+  const adaPath = join(project.root, ".delegator", "blueprint", "ide-plans", "ada.md");
+
+  writeBlueprint(ctx, {
+    projectName: "Plan Sync",
+    idea: "Keep blueprint checkboxes and plans in lockstep.",
+    lead: "linus",
+    reviewer: "grace",
+    agents: [{ name: "linus", owns: ["engine/**"] }, { name: "ada", owns: ["pages/**"] }],
+  });
+  assert.equal(existsSync(masterPath), true);
+  assert.equal(existsSync(adaPath), true);
+
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada pages", phases: ["Login", "Logout", "Review"] });
+  writePlan(ctx, { sender: "linus", for: "main", title: "Ship it", phases: ["Pages", "Docs"] });
+
+  const phases = plansView(ctx, ctx.manifest).members.find((m) => m.who === "ada").phases;
+  const login = phases.find((p) => p.text === "Login");
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: "p1" });
+
+  const ideLine = (text) => text.split("\n").find((line) => line.includes(`[${login.uid}]`));
+  assert.match(ideLine(readFileSync(adaPath, "utf8")), /^- \[x\] p1 /);
+  assert.match(ideLine(readFileSync(adaPath, "utf8")), /doneBy: ada/);
+  assert.match(ideLine(readFileSync(adaPath, "utf8")), /doneModel: grok-4/);
+  assert.match(ideLine(readFileSync(adaPath, "utf8")), /doneAt: \d{4}-\d{2}-\d{2}T/);
+  assert.match(ideLine(readFileSync(masterPath, "utf8")), /^- \[x\] p1 /, "the master plan also shows the builder's checked box");
+  assert.match(ideLine(readFileSync(masterPath, "utf8")), /doneBy: ada/);
+  assert.match(readFileSync(masterPath, "utf8"), /^- \[ \] p1 \[ph_[a-f0-9]{12}\] — Pages · /m);
+
+  // Reorder: Login moves to p2, keeps its uid, checked state, and attribution.
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada pages", phases: ["Review", "Login", "Logout"] });
+  const after = readFileSync(adaPath, "utf8").split("\n");
+  const reviewLine = after.find((line) => /— Review ·/.test(line));
+  const loginLine = after.find((line) => line.includes(`[${login.uid}]`));
+  assert.match(reviewLine, /^- \[ \] p1 \[ph_[a-f0-9]{12}\] — Review ·/);
+  assert.match(loginLine, /^- \[x\] p2 /);
+  assert.match(loginLine, /— Login ·/);
+  assert.match(loginLine, /doneBy: ada/);
+  assert.match(loginLine, /doneModel: grok-4/);
+  const masterAfter = readFileSync(masterPath, "utf8");
+  const masterLogin = masterAfter.split("\n").find((line) => line.includes(`[${login.uid}]`));
+  assert.match(masterLogin, /^- \[x\] p2 /);
+  assert.match(masterLogin, /doneBy: ada/);
+
+  // Reopen: both checkboxes return to [ ] and attribution is removed.
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: login.uid, done: false });
+  for (const path of [adaPath, masterPath]) {
+    const line = readFileSync(path, "utf8").split("\n").find((l) => l.includes(`[${login.uid}]`));
+    assert.match(line, /^- \[ \] p2 /);
+    assert.doesNotMatch(line, /doneBy/);
+  }
+  assert.equal(plansView(ctx, ctx.manifest).members.find((m) => m.who === "ada").phases.find((p) => p.text === "Login").uid, login.uid);
 });
