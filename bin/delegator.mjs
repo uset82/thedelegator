@@ -1314,7 +1314,7 @@ async function cmdSwarm(argv) {
 /* ── entry ────────────────────────────────────────────────────────────────── */
 
 /** An IDE that knows the tool delegator_send tries `delegator send` as well. */
-const SAME = { send: "say", message: "say", receipt: "receipts", assignments: "receipts" };
+const SAME = { send: "say", message: "say", receipt: "receipts", assignments: "receipts", "rea-engine": "rea" };
 
 const [, , typed, ...argv] = process.argv;
 const word = typed?.replace(/^delegator_/, "");

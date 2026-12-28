@@ -336,3 +336,36 @@ test("the logo routes to the presentation overview, and /api/chat reports the ve
   assert.match(screens, /homeHref = ui\.section === "details" \? "\/#home" : "#home"/);
   assert.match(screens, /class: "mark"[\s\S]*href: homeHref/);
 });
+
+test("/api/chat and /api/blueprint report live REA engine status and member reaMode", async (t) => {
+  const prev = process.env.DELEGATOR_REA_CMD;
+  const mockPath = join(UI, "..", "..", "test", "page-mock-rea.tmp.mjs");
+  const { writeFileSync, rmSync } = await import("node:fs");
+  writeFileSync(
+    mockPath,
+    `import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") send({ id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "rea-agents", version: "7.2.0-page" } } });
+  else if (msg.method === "tools/list") send({ id: msg.id, result: { tools: [{ name: "inspect_web_page", annotations: { destructiveHint: false, idempotentHint: true }, _meta: { rea: { family: "web" } } }] } });
+});\n`,
+    "utf8",
+  );
+  process.env.DELEGATOR_REA_CMD = mockPath;
+  t.after(() => {
+    if (prev === undefined) delete process.env.DELEGATOR_REA_CMD;
+    else process.env.DELEGATOR_REA_CMD = prev;
+    rmSync(mockPath, { force: true });
+  });
+  const { get } = await open(t);
+  const bp = (await get("/api/blueprint")).json;
+  assert.equal(bp.reaEngine.available, true);
+  assert.equal(bp.reaEngine.catalogCount, 1);
+  const view = (await get("/api/chat")).json;
+  assert.equal(view.team.reaEngine.available, true);
+  assert.equal(view.team.reaEngine.catalogCount, 1);
+  assert.ok(view.team.members.every((m) => m.reaMode === "Engine gateway" || m.reaMode === "Direct + engine"));
+});
