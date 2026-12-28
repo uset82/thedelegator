@@ -192,6 +192,30 @@ export function homePage(ui, v) {
       ),
     ),
 
+    h("h2", null, "One command to set up a project"),
+    h(
+      "p",
+      { class: "lead" },
+      "One command starts a project: the blueprint, assigned folders, confined swarms, and the built-in REA engine.",
+    ),
+    h(
+      "div",
+      { class: "home-pillars" },
+      [
+        { pic: "folder", title: "Project Blueprint", body: "mainidea.md, agents.md, skills.md, rules.md and MASTER_TASK_PLAN.md — the whole project, in one place." },
+        { pic: "layout-kanban", title: "Assigned Folders", body: "Every IDE works in its own folder, so two agents never touch the same file." },
+        { pic: "users", title: "Confined Swarms", body: "Worker roles stay inside the lanes each IDE owns." },
+        { pic: "tool", title: "Built-in REA Engine", body: "REA checks every commit with real tools, and asks before it changes anything." },
+      ].map((p) =>
+        h(
+          "section",
+          { class: "card home-pillar", key: p.title },
+          h("div", { class: "home-pillar-head" }, icon(p.pic), h("h3", null, p.title)),
+          h("p", null, p.body),
+        ),
+      ),
+    ),
+
     h("h2", null, "Built to stay out of your way"),
     h(
       "div",

@@ -83,6 +83,17 @@ function memberMeta(m) {
   return parts.length ? h("span", { class: "member-meta" }, parts) : null;
 }
 
+/** Assigned folders, swarm workers, and REA connection on one member row. */
+function memberTags(m) {
+  const parts = [];
+  for (const folder of m.assignedFolders) parts.push(h("span", { class: "chip" }, icon("folder"), h("span", null, folder)));
+  for (const worker of m.swarmWorkers) parts.push(h("span", { class: "chip" }, icon("users"), h("span", null, worker)));
+  parts.push(h("span", { class: `badge ${REA_MODE[m.reaMode] ?? ""}` }, m.reaMode));
+  return parts.length ? h("span", { class: "member-tags" }, parts) : null;
+}
+
+const REA_MODE = { "Direct + engine": "is-done", "Engine gateway": "is-waiting", "Not installed": "is-stopped" };
+
 function chatRow(ui, v, c) {
   const member = v.team.members.find((m) => m.name === c.id);
   const awake = AWAKE[member?.state] ? member.state : null;
@@ -139,6 +150,36 @@ function folderHead(ui, id, say) {
   return h("button", { type: "button", class: "folder", key: id, act: "toggle-folder", data: { folder: id }, "aria-expanded": String(open) }, icon(open ? "folder-open" : "folder"), h("span", null, say), icon("chevron-down", "turns"));
 }
 
+/** One SETTINGUP document: its title, an expandable preview, and a Copy button. */
+function blueprintDoc(ui, doc) {
+  const what = `blueprint:${doc.name}`;
+  const open = opened(ui, what);
+  return h(
+    "section",
+    { class: "blueprint-doc", key: doc.name },
+    h(
+      "button",
+      {
+        type: "button",
+        class: "blueprint-head",
+        act: "toggle",
+        data: { what },
+        "aria-expanded": String(open),
+      },
+      icon("file"),
+      h("span", null, doc.title),
+      h("small", null, doc.name),
+      icon("chevron-down", "turns"),
+    ),
+    open && h("pre", { class: "blueprint-preview" }, doc.content),
+    h("button", { type: "button", class: "button", act: "copy", data: { text: doc.content } }, icon("copy"), "Copy"),
+  );
+}
+
+function blueprintDocs(ui, v) {
+  return (v.blueprint.files ?? []).map((doc) => blueprintDoc(ui, doc));
+}
+
 export function taskList(ui, v) {
   const wanted = (ui.found?.words ?? "").toLowerCase().split(/\s+/).filter(Boolean);
   const plans = v.plans ?? { main: { id: "main", show: "Main Task", title: "", phases: [], done: 0, total: 0 }, members: [] };
@@ -148,7 +189,10 @@ export function taskList(ui, v) {
   if ((v.tasks.length || plans.main.total || members.some((p) => p.total)) && !main && !members.length && !tasks.length) return h("p", { class: "hint" }, `No task says “${ui.found.words}”.`);
   const mainOpen = folderOpen(ui, "folder:main-task");
   const ideOpen = folderOpen(ui, "folder:ide-tasks");
+  const blueprintOpen = folderOpen(ui, "folder:blueprint");
   return [
+    v.blueprint?.exists && folderHead(ui, "folder:blueprint", "Project Blueprint"),
+    v.blueprint?.exists && blueprintOpen && blueprintDocs(ui, v),
     folderHead(ui, "folder:main-task", "Main Task"),
     mainOpen && main && planRow(ui, v, main, "main"),
     folderHead(ui, "folder:ide-tasks", "IDE / Model Tasks"),
@@ -603,7 +647,7 @@ function memberRow(ui, v, extra, m) {
   return h(
     "li",
     { key: m.name },
-    h("button", { type: "button", class: "member", act: "edit-member", data: { name: m.name }, "aria-expanded": String(open), title: m.say || null }, face(m, "big"), h("span", { class: "member-name" }, h("b", null, m.show), h("small", null, m.job || "No job written down yet"), memberMeta(m)), m.role && badge(m.role), h("span", { class: "member-state" }, h("span", { class: `connection ${connection.tier}` }, say)), icon("chevron-down", "turns")),
+    h("button", { type: "button", class: "member", act: "edit-member", data: { name: m.name }, "aria-expanded": String(open), title: m.say || null }, face(m, "big"), h("span", { class: "member-name" }, h("b", null, m.show), h("small", null, m.job || "No job written down yet"), memberMeta(m), memberTags(m)), m.role && badge(m.role), h("span", { class: "member-state" }, h("span", { class: `connection ${connection.tier}` }, say)), icon("chevron-down", "turns")),
     open &&
       h(
         "form",
@@ -625,6 +669,24 @@ function memberRow(ui, v, extra, m) {
 
 export const command = (text) => h("p", { class: "command" }, h("code", null, text), h("button", { type: "button", class: "icon-button", act: "copy", data: { text }, "aria-label": "Copy the command", title: "Copy" }, icon("copy")));
 
+/** The REA engine summary on the Team screen: active with its version, or a setup command when it is not installed. */
+function reaBar(ui, v) {
+  const rea = v.team?.reaEngine;
+  if (!rea) return null;
+  return h(
+    "section",
+    { class: "card box-note" },
+    h(
+      "p",
+      null,
+      icon("tool"),
+      h("span", null, rea.available ? `REA ${rea.version} · Engine active` : "REA Engine — not installed yet"),
+      rea.available && h("small", null, `${rea.catalogCount} catalogs · ${rea.readOnlyCount} read-only · ${rea.gatedCount} gated`),
+    ),
+    !rea.available && command(`${v.command} rea-engine setup`),
+  );
+}
+
 export function teamPage(ui, v, extra) {
   const { team } = v;
   const names = team.members.map((m) => [m.name, m.show]);
@@ -635,6 +697,7 @@ export function teamPage(ui, v, extra) {
     { class: "sheet" },
     h("header", { class: "sheet-head" }, menuButton(), h("h1", null, "Team"), lookButton(ui)),
     h("p", { class: "lead" }, team.members.length ? "You choose who leads and who does what. A change counts at each IDE's next step." : "Add the IDEs you work with. Then you choose who leads and who does what."),
+    reaBar(ui, v),
     team.notice && h("section", { class: "card box-note" }, h("p", null, icon("alert-circle", "is-needs-you"), h("span", null, "agents.manifest.json was changed outside this page. It says ", team.notice.changes, ". Your choice counts until you accept that.")), h("div", { class: "acts" }, strong("team-file", "Keep my choice", { file: "keep" }), button("team-file", "Use what the file says", { file: "accept" }))),
     team.older && h("section", { class: "card box-note" }, h("p", null, icon("info-circle"), h("span", null, team.older)), h("div", { class: "acts" }, button("keep-lead", `Keep ${names.find(([n]) => n === team.lead)?.[1] ?? team.lead}`, { lead: team.lead }))),
     team.seat && h("section", { class: "card box-note" }, h("p", null, icon("info-circle"), h("span", null, team.seat))),

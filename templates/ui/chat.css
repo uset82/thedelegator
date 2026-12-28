@@ -497,6 +497,49 @@ small {
 .folder .turns {
   color: var(--muted);
 }
+
+/* The Project Blueprint folder on Tasks: one document per card, preview behind a toggle. */
+.blueprint-doc {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--card);
+  margin-top: 8px;
+}
+.blueprint-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-row);
+  background: transparent;
+  color: var(--text);
+  font: var(--row);
+  font-weight: var(--medium);
+  cursor: pointer;
+  text-align: left;
+}
+.blueprint-head:hover {
+  background: var(--soft);
+}
+.blueprint-head .turns {
+  margin-left: auto;
+  color: var(--muted);
+}
+.blueprint-preview {
+  white-space: pre-wrap;
+  font: var(--code);
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--card);
+  max-height: 420px;
+  overflow: auto;
+}
 .row {
   width: 100%;
   min-height: 36px;
@@ -1524,6 +1567,12 @@ option {
 }
 .member-state .is-hooks { color: var(--stopped); }
 .member-state .is-setup { color: var(--working); }
+.member-tags {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .member .turns {
   grid-column: 5;
   color: var(--muted);
