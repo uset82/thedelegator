@@ -12,9 +12,9 @@ import { introText } from "../lib/hooks/texts.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { closeoutFor, plansFor, situation } from "../lib/obligations.mjs";
 import { writeBlueprint } from "../lib/blueprint.mjs";
-import { markPhase, phaseUid, plansView, writePlan } from "../lib/plans.mjs";
+import { loadPlans, markPhase, phaseUid, planForecast, plansView, writePlan } from "../lib/plans.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
-import { TEAM, cli, makeProject, startHub } from "./team-helpers.mjs";
+import { TEAM, cli, fakeClock, makeProject, startHub } from "./team-helpers.mjs";
 import { MessageBus } from "../lib/bus.mjs";
 
 const startBus = (ctx) => new MessageBus({ storageDir: ctx.storageDir, persist: true, watch: false });
@@ -256,4 +256,475 @@ test("blueprint checkboxes follow writePlan and markPhase live, including phase 
     assert.doesNotMatch(line, /doneBy/);
   }
   assert.equal(plansView(ctx, ctx.manifest).members.find((m) => m.who === "ada").phases.find((p) => p.text === "Login").uid, login.uid);
+});
+
+// ── planForecast (TH-01): IDE ticks drive execution mercury, lead ticks verify ──
+
+const forecastManifest = () => ({
+  version: 1,
+  project: "forecast-demo",
+  defaultBranch: "main",
+  shared: { owner: "", paths: [] },
+  leadership: { lead: "linus", backup: "", reviewer: "claude" },
+  agents: {
+    linus: { role: "builder", branch: "main", owns: ["engine/**"] },
+    ada: { role: "builder", branch: "main", owns: ["pages/**"], model: "grok-4" },
+    claude: { role: "reviewer", branch: "main", owns: [] },
+    workbuddy: { role: "builder", branch: "main", owns: ["api/**"] },
+    opencode: { role: "builder", branch: "main", owns: ["cli/**"] },
+  },
+});
+
+test("planForecast: IDE phase ticks raise execution mercury; reopening lowers it; Main Plan waits for the lead", (t) => {
+  const manifest = forecastManifest();
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const clock = fakeClock(t);
+  writePlan(ctx, { sender: "linus", for: "main", title: "Live thermometer", detail: "Show the plan forecast.", phases: ["Forecast engine", "Thermometer UI", "Closeout verification"] });
+  writePlan(ctx, { sender: "linus", for: "linus", title: "Linus lead lane", phases: ["Verify forecast contract"] });
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada UI lane", phases: ["Forecast engine", "Thermometer UI"] });
+  writePlan(ctx, { sender: "linus", for: "claude", title: "Reviewer lane", detail: "Read-only independent review until asked.", phases: ["Independent review"] });
+  writePlan(ctx, { sender: "linus", for: "workbuddy", title: "Standby — no thermometer build work", detail: "No thermometer build work unless later assigned.", phases: ["Standby: no thermometer build work unless later assigned an independent review"] });
+  writePlan(ctx, { sender: "linus", for: "opencode", title: "Standby — no build work", detail: "On standby.", phases: ["Standby: no build work unless later assigned"] });
+  const startedAt = new Date().toISOString();
+  const usage = { totals: { totalTokens: 1200, coverage: "partial" } };
+  clock.minutes(5);
+  const snapshot = (extra = {}) => planForecast({ plans: plansView(ctx, ctx.manifest), manifest: ctx.manifest, usage, now: clock.now(), ...extra });
+  const byIde = (forecast) => Object.fromEntries(forecast.perIde.map((m) => [m.who, m]));
+
+  let f = snapshot();
+  assert.equal(f.mercuryDone, 0);
+  assert.equal(f.mercuryTotal, 3, "linus 1 + ada 2; standby Claude, WorkBuddy, and OpenCode stay out");
+  assert.equal(f.mercuryPercent, 0);
+  assert.equal(f.verifiedDone, 0);
+  assert.equal(f.verifiedTotal, 3);
+  assert.equal(f.verifiedPercent, 0);
+  assert.equal(f.reviewPending, false);
+  assert.equal(f.diverged, false);
+  assert.equal(f.startedAt, startedAt);
+  assert.equal(f.elapsedMs, 5 * 60_000);
+  assert.equal(f.remainingMs, null, "no ETA before two doneAt timestamps exist");
+  assert.equal(f.tokensSpent, 1200);
+  assert.equal(f.coverage, "partial");
+  assert.equal(f.tokensForecast, null, "no token forecast at 0% mercury");
+  assert.deepEqual(Object.keys(byIde(f).ada), ["id", "show", "who", "done", "total", "percent", "currentOpenPhase", "lastDoneAt", "standby"]);
+  assert.deepEqual(byIde(f).ada, {
+    id: "ada",
+    show: "Ada",
+    who: "ada",
+    done: 0,
+    total: 2,
+    percent: 0,
+    currentOpenPhase: { id: "p1", text: "Forecast engine" },
+    lastDoneAt: null,
+    standby: false,
+  });
+  assert.equal(byIde(f).claude.standby, true, "read-only owns:[] plan is standby");
+  assert.equal(byIde(f).workbuddy.standby, true, "standby title/details/phases stay out");
+  assert.equal(byIde(f).opencode.standby, true, "'no build work' standby plan stays out");
+  assert.equal(byIde(f).linus.standby, false);
+
+  clock.minutes(10); // 15 minutes after start
+  const t1 = new Date().toISOString();
+  const first = markPhase(ctx, { agent: "ada", plan: "ada", phase: "p1" });
+  assert.equal(first.phase.doneAt, t1);
+  f = snapshot();
+  assert.equal(f.mercuryDone, 1);
+  assert.equal(f.mercuryTotal, 3);
+  assert.equal(f.mercuryPercent, 33);
+  assert.equal(f.verifiedDone, 0);
+  assert.equal(f.verifiedPercent, 0, "an IDE tick never moves the lead-verified Main Plan");
+  assert.equal(f.reviewPending, true);
+  assert.equal(f.diverged, true);
+  assert.equal(f.remainingMs, null, "one doneAt is not enough for a median ETA");
+  assert.equal(f.elapsedMs, 15 * 60_000);
+  assert.equal(f.tokensForecast, Math.round(1200 / 0.33));
+  assert.equal(byIde(f).ada.done, 1);
+  assert.equal(byIde(f).ada.percent, 50);
+  assert.deepEqual(byIde(f).ada.currentOpenPhase, { id: "p2", text: "Thermometer UI" });
+  assert.equal(byIde(f).ada.lastDoneAt, t1);
+
+  clock.minutes(20); // 35 minutes after start
+  const t2 = new Date().toISOString();
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: "p2" });
+  f = snapshot();
+  assert.equal(f.mercuryDone, 2);
+  assert.equal(f.mercuryPercent, 67);
+  assert.equal(f.verifiedDone, 0);
+  assert.equal(f.verifiedPercent, 0);
+  assert.equal(f.reviewPending, true);
+  assert.equal(byIde(f).ada.done, 2);
+  assert.equal(byIde(f).ada.percent, 100);
+  assert.equal(byIde(f).ada.currentOpenPhase, null);
+  assert.equal(byIde(f).ada.lastDoneAt, t2);
+  // doneAt values 15m and 35m after start: durations 15m and 20m, median 17.5m for the one remaining phase.
+  assert.equal(f.remainingMs, 1_050_000);
+  assert.equal(f.elapsedMs, 35 * 60_000);
+  assert.equal(f.tokensForecast, Math.round(1200 / 0.67));
+
+  // Reopening lowers mercury and removes the ETA signal again; Main Plan is untouched.
+  clock.minutes(1);
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: "p1", done: false });
+  f = snapshot();
+  assert.equal(f.mercuryDone, 1);
+  assert.equal(f.mercuryPercent, 33);
+  assert.equal(f.mercuryDone < 2, true);
+  assert.equal(f.verifiedDone, 0);
+  assert.equal(f.verifiedPercent, 0);
+  assert.equal(f.reviewPending, true);
+  assert.equal(f.remainingMs, null);
+  assert.deepEqual(byIde(f).ada.currentOpenPhase, { id: "p1", text: "Forecast engine" });
+
+  // Only the lead ticking main changes the verified overlay; it then matches mercury.
+  clock.minutes(1);
+  markPhase(ctx, { agent: "linus", plan: "main", phase: "p1" });
+  f = snapshot();
+  assert.equal(f.verifiedDone, 1);
+  assert.equal(f.verifiedTotal, 3);
+  assert.equal(f.verifiedPercent, 33);
+  assert.equal(f.mercuryPercent, 33);
+  assert.equal(f.reviewPending, false);
+  assert.equal(f.diverged, false);
+});
+
+test("planForecast: standby plans stay excluded until activeAgents or a tick brings them in", () => {
+  const manifest = {
+    agents: {
+      ada: { owns: ["pages/**"] },
+      claude: { owns: [] },
+      workbuddy: { owns: ["api/**"] },
+      opencode: { owns: ["cli/**"] },
+      grace: { owns: ["docs/**"] },
+      mixed: { owns: ["mixed/**"] },
+      empty: { owns: ["empty/**"] },
+    },
+  };
+  const phase = (id, text, extra = {}) => ({ id, text, done: false, doneAt: null, ...extra });
+  const base = () => ({
+    main: { done: 0, total: 4, writtenAt: "2026-06-01T10:00:00.000Z", phases: [] },
+    members: [
+      { id: "ada", show: "Ada", who: "ada", title: "Pages lane", detail: "", done: 0, total: 2, writtenAt: "2026-06-01T10:00:00.000Z", phases: [phase("p1", "Build pages"), phase("p2", "Polish pages")] },
+      { id: "claude", show: "Claude Code", who: "claude", title: "Read-only review", detail: "Independent review until asked.", done: 0, total: 1, writtenAt: "2020-01-01T00:00:00.000Z", phases: [phase("p1", "Review the work")] },
+      { id: "workbuddy", show: "WorkBuddy", who: "workbuddy", title: "Standby — no thermometer build work", detail: "Nothing to build unless assigned.", done: 0, total: 1, writtenAt: "2020-01-01T00:00:00.000Z", phases: [phase("p1", "Standby: no thermometer build work unless assigned")] },
+      { id: "opencode", show: "OpenCode", who: "opencode", title: "Standby lane", detail: "No build work yet.", done: 0, total: 1, writtenAt: "2020-01-01T00:00:00.000Z", phases: [phase("p1", "Wait for assignment")] },
+      { id: "grace", show: "Grace", who: "grace", title: "Docs lane", detail: "", done: 0, total: 2, phases: [phase("p1", "Write the guide"), phase("p2", "Standby: review the guide")] },
+      { id: "mixed", show: "Mixed", who: "mixed", title: "Mixed lane", detail: "", done: 0, total: 2, phases: [phase("p1", "Build the feature"), phase("p2", "Standby: maybe later")] },
+      { id: "empty", show: "Empty", who: "empty", title: "Empty lane", detail: "", done: 0, total: 0, phases: [] },
+    ],
+  });
+  const at = (extra = {}) => planForecast({ plans: base(), manifest, now: 1_780_000_000_000, ...extra });
+  const flags = (forecast) => Object.fromEntries(forecast.perIde.map((m) => [m.who, m.standby]));
+  const flag = (forecast, who) => forecast.perIde.find((m) => m.who === who).standby;
+
+  const off = at();
+  assert.deepEqual(flags(off), { ada: false, claude: true, workbuddy: true, opencode: true, grace: false, mixed: false, empty: true });
+  assert.equal(off.mercuryTotal, 2 + 2 + 2, "only ada, grace, and mixed count");
+  assert.equal(off.startedAt, "2026-06-01T10:00:00.000Z", "standby writtenAt values do not start the clock");
+
+  // activeAgents takes an Array or a Set; activating a standby member adds its phases.
+  const wb = at({ activeAgents: ["workbuddy"] });
+  assert.equal(flag(wb, "workbuddy"), false);
+  assert.equal(wb.mercuryTotal, 7);
+  assert.equal(flag(at({ activeAgents: ["workbuddy"] }), "opencode"), true, "only named members are activated");
+  const activeSet = at({ activeAgents: new Set(["opencode", "claude"]) });
+  assert.equal(flag(activeSet, "opencode"), false);
+  assert.equal(flag(activeSet, "claude"), false);
+  assert.equal(flag(activeSet, "workbuddy"), true);
+  assert.equal(activeSet.mercuryTotal, 8);
+  assert.equal(flag(at({ activeAgents: ["empty"] }), "empty"), false);
+  assert.equal(at({ activeAgents: ["empty"] }).mercuryTotal, 6, "activating an empty plan adds no phases");
+
+  // A tick (done > 0) overrides standby even without activeAgents.
+  const ticked = base();
+  ticked.members[2] = {
+    ...ticked.members[2],
+    done: 1,
+    total: 1,
+    phases: [phase("p1", "Standby: no thermometer build work unless assigned", { done: true, doneAt: "2026-06-01T10:05:00.000Z" })],
+  };
+  const withTick = planForecast({ plans: ticked, manifest, now: 1_780_000_000_000 });
+  assert.equal(flag(withTick, "workbuddy"), false);
+  assert.equal(withTick.mercuryTotal, 7);
+  assert.equal(withTick.mercuryDone, 1);
+  assert.equal(withTick.mercuryPercent, 14);
+
+  // Every phase text must match the standby wording; one real phase keeps a member counted.
+  assert.equal(flag(off, "grace"), false, "one real phase keeps Grace in despite one standby phase");
+  assert.equal(flag(off, "mixed"), false, "mixed phase texts are not all standby");
+  const allText = base();
+  allText.members[5] = {
+    ...allText.members[5],
+    done: 0,
+    total: 2,
+    phases: [phase("p1", "Standby: waiting"), phase("p2", "No build work yet")],
+  };
+  assert.equal(flag(planForecast({ plans: allText, manifest, now: 1_780_000_000_000 }), "mixed"), true);
+});
+
+test("planForecast: elapsed and median remaining time use only valid non-standby timestamps", () => {
+  const usage = { totals: { totalTokens: 600, coverage: "partial" } };
+  const threeDone = {
+    main: { done: 0, total: 5, writtenAt: "2026-01-01T00:00:00.000Z" },
+    members: [
+      {
+        id: "ada",
+        show: "Ada",
+        who: "ada",
+        title: "Ada lane",
+        detail: "",
+        done: 3,
+        total: 5,
+        phases: [
+          { id: "p1", text: "A", done: true, doneAt: "2026-01-01T00:10:00.000Z" },
+          { id: "p2", text: "B", done: true, doneAt: "2026-01-01T00:30:00.000Z" },
+          { id: "p3", text: "C", done: true, doneAt: "2026-01-01T01:00:00.000Z" },
+          { id: "p4", text: "D", done: false, doneAt: null },
+          { id: "p5", text: "E", done: false, doneAt: null },
+        ],
+      },
+    ],
+  };
+  const f = planForecast({ plans: threeDone, manifest: { agents: { ada: { owns: ["pages/**"] } } }, usage, now: "2026-01-01T01:15:00.000Z" });
+  assert.equal(f.startedAt, "2026-01-01T00:00:00.000Z");
+  assert.equal(f.elapsedMs, 75 * 60_000);
+  assert.equal(f.remainingMs, 40 * 60_000, "durations 10m, 20m, 30m -> median 20m for 2 remaining phases");
+  assert.equal(f.mercuryDone, 3);
+  assert.equal(f.mercuryTotal, 5);
+  assert.equal(f.mercuryPercent, 60);
+  assert.equal(f.verifiedPercent, 0);
+  assert.equal(f.tokensSpent, 600);
+  assert.equal(f.tokensForecast, 1000);
+  assert.equal(f.perIde[0].lastDoneAt, "2026-01-01T01:00:00.000Z");
+  assert.deepEqual(f.perIde[0].currentOpenPhase, { id: "p4", text: "D" });
+
+  // Even median: 4 doneAt values give durations 10m, 10m, 30m, 4m -> sorted 4,10,10,30 -> median 10m for 1 left.
+  const even = {
+    main: { done: 0, total: 5, writtenAt: "2026-01-01T00:00:00.000Z" },
+    members: [
+      {
+        id: "ada",
+        show: "Ada",
+        who: "ada",
+        title: "Ada lane",
+        detail: "",
+        done: 4,
+        total: 5,
+        phases: [
+          { id: "p1", text: "A", done: true, doneAt: "2026-01-01T00:10:00.000Z" },
+          { id: "p2", text: "B", done: true, doneAt: "2026-01-01T00:20:00.000Z" },
+          { id: "p3", text: "C", done: true, doneAt: "2026-01-01T00:50:00.000Z" },
+          { id: "p4", text: "D", done: true, doneAt: "2026-01-01T00:54:00.000Z" },
+          { id: "p5", text: "E", done: false, doneAt: null },
+        ],
+      },
+    ],
+  };
+  assert.equal(planForecast({ plans: even, manifest: { agents: { ada: { owns: ["pages/**"] } } }, now: "2026-01-01T01:00:00.000Z" }).remainingMs, 10 * 60_000);
+
+  // All done: elapsed stops at the latest doneAt (not now), and ETA is zero.
+  const complete = {
+    main: { done: 2, total: 2, writtenAt: "2026-01-01T00:00:00.000Z" },
+    members: [
+      {
+        id: "ada",
+        show: "Ada",
+        who: "ada",
+        title: "Ada lane",
+        detail: "",
+        done: 2,
+        total: 2,
+        phases: [
+          { id: "p1", text: "A", done: true, doneAt: "2026-01-01T00:10:00.000Z" },
+          { id: "p2", text: "B", done: true, doneAt: "2026-01-01T00:20:00.000Z" },
+        ],
+      },
+    ],
+  };
+  const done = planForecast({ plans: complete, manifest: { agents: { ada: { owns: ["pages/**"] } } }, usage: { totals: { totalTokens: 500 } }, now: "2026-01-01T05:00:00.000Z" });
+  assert.equal(done.elapsedMs, 20 * 60_000);
+  assert.equal(done.remainingMs, 0);
+  assert.equal(done.mercuryPercent, 100);
+  assert.equal(done.verifiedPercent, 100);
+  assert.equal(done.reviewPending, false);
+  assert.equal(done.tokensForecast, 500);
+  assert.equal(done.coverage, "none");
+
+  // Every doneAt on one millisecond and no writtenAt: fall back to elapsed / tick count.
+  const collided = {
+    main: { done: 0, total: 3, writtenAt: null, phases: [] },
+    members: [
+      {
+        id: "ada",
+        show: "Ada",
+        who: "ada",
+        title: "Ada lane",
+        detail: "",
+        done: 2,
+        total: 3,
+        writtenAt: null,
+        phases: [
+          { id: "p1", text: "A", done: true, doneAt: "2026-01-01T00:10:00.000Z" },
+          { id: "p2", text: "B", done: true, doneAt: "2026-01-01T00:10:00.000Z" },
+          { id: "p3", text: "C", done: false, doneAt: null },
+        ],
+      },
+    ],
+  };
+  const same = planForecast({ plans: collided, now: "2026-01-01T00:30:00.000Z" });
+  assert.equal(same.startedAt, "2026-01-01T00:10:00.000Z");
+  assert.equal(same.elapsedMs, 20 * 60_000);
+  assert.equal(same.remainingMs, 10 * 60_000, "(elapsed 20m / 2 ticks) * 1 remaining phase");
+
+  // Invalid doneAt values are ignored: one valid tick is not enough for an ETA.
+  const invalid = {
+    main: { done: 0, total: 3, writtenAt: "2026-01-01T00:00:00.000Z" },
+    members: [
+      {
+        id: "ada",
+        show: "Ada",
+        who: "ada",
+        title: "Ada lane",
+        detail: "",
+        done: 2,
+        total: 3,
+        phases: [
+          { id: "p1", text: "A", done: true, doneAt: "not-a-date" },
+          { id: "p2", text: "B", done: true, doneAt: "2026-01-01T00:10:00.000Z" },
+          { id: "p3", text: "C", done: false, doneAt: null },
+        ],
+      },
+    ],
+  };
+  const partial = planForecast({ plans: invalid, now: "2026-01-01T00:20:00.000Z" });
+  assert.equal(partial.remainingMs, null);
+  assert.equal(partial.perIde[0].lastDoneAt, "2026-01-01T00:10:00.000Z");
+  assert.equal(partial.startedAt, "2026-01-01T00:00:00.000Z");
+  assert.equal(partial.elapsedMs, 20 * 60_000);
+});
+
+test("planForecast: tokens are tokens-only, honest at 0%, and carry coverage", () => {
+  const plans = {
+    main: { done: 0, total: 2, writtenAt: "2026-01-01T00:00:00.000Z" },
+    members: [
+      {
+        id: "ada",
+        show: "Ada",
+        who: "ada",
+        title: "Ada lane",
+        detail: "",
+        done: 1,
+        total: 2,
+        phases: [
+          { id: "p1", text: "A", done: true, doneAt: "2026-01-01T00:10:00.000Z" },
+          { id: "p2", text: "B", done: false, doneAt: null },
+        ],
+      },
+    ],
+  };
+  const manifest = { agents: { ada: { owns: ["pages/**"] } } };
+  const at = (extra) => planForecast({ plans, manifest, now: 1_780_000_000_000, ...extra });
+
+  assert.equal(at({}).mercuryPercent, 50);
+  // totals.totalTokens wins; top-level totalTokens is the fallback.
+  const fromTotals = at({ usage: { totals: { totalTokens: 1000, coverage: "partial" }, totalTokens: 999 } });
+  assert.equal(fromTotals.tokensSpent, 1000);
+  assert.equal(fromTotals.coverage, "partial");
+  assert.equal(fromTotals.tokensForecast, 2000);
+  const fromTop = at({ usage: { totalTokens: 800, coverage: "complete" } });
+  assert.equal(fromTop.tokensSpent, 800);
+  assert.equal(fromTop.coverage, "complete");
+  assert.equal(fromTop.tokensForecast, 1600);
+
+  // Zero tokens is real data, not missing.
+  const zero = at({ usage: { totals: { totalTokens: 0, coverage: "complete" } } });
+  assert.equal(zero.tokensSpent, 0);
+  assert.equal(zero.tokensForecast, 0);
+
+  // Missing usage: nulls and "none", never a made-up number.
+  const missing = at({ usage: null });
+  assert.equal(missing.tokensSpent, null);
+  assert.equal(missing.tokensForecast, null);
+  assert.equal(missing.coverage, "none");
+  const noTotals = at({ usage: {} });
+  assert.equal(noTotals.tokensSpent, null);
+  assert.equal(noTotals.coverage, "none");
+  assert.equal(noTotals.tokensForecast, null);
+
+  // USD-like fields are never treated as tokens.
+  const usdOnly = at({ usage: { totals: { costUsd: 12.5, totalCost: 9 }, totalUsd: 12.5, coverage: "complete" } });
+  assert.equal(usdOnly.tokensSpent, null);
+  assert.equal(usdOnly.tokensForecast, null);
+
+  // Coverage falls back to the top-level value; unknown coverage stays "none".
+  assert.equal(at({ usage: { totals: { totalTokens: 10 } } }).coverage, "none");
+  assert.equal(at({ usage: { coverage: "partial" } }).coverage, "partial");
+  assert.equal(at({ usage: { coverage: "partial" } }).tokensForecast, null);
+
+  // 0% mercury never forecasts tokens even with usage present.
+  const zeroMercury = planForecast({
+    plans: {
+      main: plans.main,
+      members: [
+        {
+          ...plans.members[0],
+          done: 0,
+          phases: [
+            { id: "p1", text: "A", done: false, doneAt: null },
+            { id: "p2", text: "B", done: false, doneAt: null },
+          ],
+        },
+      ],
+    },
+    manifest,
+    usage: { totals: { totalTokens: 5000, coverage: "complete" } },
+    now: 1_780_000_000_000,
+  });
+  assert.equal(zeroMercury.mercuryPercent, 0);
+  assert.equal(zeroMercury.tokensSpent, 5000);
+  assert.equal(zeroMercury.tokensForecast, null);
+});
+
+test("planForecast: accepts both plansView and loadPlans shapes, and defaults safely", (t) => {
+  const manifest = forecastManifest();
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  writePlan(ctx, { sender: "linus", for: "main", title: "Ship", phases: ["One", "Two"] });
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada", phases: ["A", "B", "C"] });
+  writePlan(ctx, { sender: "linus", for: "linus", title: "Linus", phases: ["L"] });
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: "p1" });
+  const now = Date.now() + 60_000;
+  const usage = { totals: { totalTokens: 300, coverage: "complete" } };
+  const fromView = planForecast({ plans: plansView(ctx, ctx.manifest), manifest: ctx.manifest, usage, now });
+  const fromRaw = planForecast({ plans: loadPlans(ctx), manifest: ctx.manifest, usage, now });
+  for (const key of ["mercuryDone", "mercuryTotal", "mercuryPercent", "verifiedDone", "verifiedTotal", "verifiedPercent", "reviewPending", "diverged", "startedAt", "elapsedMs", "remainingMs", "tokensSpent", "coverage", "tokensForecast"]) {
+    assert.deepEqual(fromRaw[key], fromView[key], `loadPlans and plansView agree on ${key}`);
+  }
+  for (const who of ["ada", "linus"]) {
+    assert.deepEqual(fromRaw.perIde.find((m) => m.who === who), fromView.perIde.find((m) => m.who === who), `${who} perIde row agrees`);
+  }
+  assert.equal(fromView.mercuryDone, 1);
+  assert.equal(fromView.mercuryTotal, 4);
+  assert.equal(fromView.mercuryPercent, 25);
+  assert.equal(fromView.perIde.find((m) => m.who === "ada").show, "Ada");
+  assert.equal(fromView.perIde.find((m) => m.who === "ada").percent, 33);
+  assert.equal(fromRaw.perIde.find((m) => m.who === "ada").percent, 33);
+
+  const empty = planForecast();
+  assert.deepEqual(empty, {
+    mercuryDone: 0,
+    mercuryTotal: 0,
+    mercuryPercent: 0,
+    verifiedDone: 0,
+    verifiedTotal: 0,
+    verifiedPercent: 0,
+    reviewPending: false,
+    diverged: false,
+    perIde: [],
+    startedAt: null,
+    elapsedMs: null,
+    remainingMs: null,
+    tokensSpent: null,
+    coverage: "none",
+    tokensForecast: null,
+  });
 });
