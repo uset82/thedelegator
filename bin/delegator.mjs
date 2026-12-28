@@ -1203,7 +1203,7 @@ if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a ==
   ${C.cyan("delegator withdraw")}   take a task back from an IDE (${C.dim("<name> --task= --text=")})
   ${C.cyan("delegator release")}    end a hold (${C.dim("<name> --text=")})
   ${C.cyan("delegator allow")}      open somebody else's files to an IDE for a while (${C.dim("<name> <files> --minutes=")})
-  ${C.cyan("delegator plan")}       the delegator writes the main plan or one IDE's plan (${C.dim("--for= --title= --phases=")})
+  ${C.cyan("delegator plan")}       the delegator writes the main plan or one IDE's plan (${C.dim("--for= --title= --phases= [--prompt=]")})
   ${C.cyan("delegator phase")}      mark one phase done (${C.dim("<p1> [--plan=main]")})
   ${C.cyan("delegator plans")}      the main plan and each personal plan (${C.dim("[--for=]")})
   ${C.cyan("delegator pause")}      the off switch, for one IDE or for everybody; ${C.cyan("resume")} ends it (${C.dim("only you")})

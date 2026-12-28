@@ -24,7 +24,7 @@ import { nextStep } from "../lib/supervision-tools.mjs";
 import { superviseOnce, turnEnd } from "../lib/supervisor.mjs";
 import { activeLead, changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
 import { childEnv } from "./helpers.mjs";
-import { TEAM, atEnd, cli, fakeClock, git, makeProject, removeDir } from "./team-helpers.mjs";
+import { TEAM, atEnd, cli, fakeClock, git, makeProject, readyPlans, removeDir } from "./team-helpers.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const NAMES = Object.keys(TEAM.agents);
@@ -39,6 +39,7 @@ function team(t, { lead = "linus", backup = "", mode = "block", repo = false, fi
   const project = makeProject(t, { manifest, repo, files });
   const ctx = { repoRoot: project.root, storageDir: project.storageDir };
   rememberTeam(ctx);
+  readyPlans(project, manifest);
   clock.minutes(1);
   const here = (name, turn = "working", session = `${name}-1`) => noteWindow(ctx, { agent: name, session, turn });
   const now = () => ({ ...ctx, manifest: loadTeam(ctx), bus: project.bus() });

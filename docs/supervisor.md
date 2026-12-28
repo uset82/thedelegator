@@ -47,11 +47,16 @@ Open **Team** in the page, or write it where you are:
 
 - The **delegator** splits the work, answers questions and reviews.
 - On **Tasks**, two folders sit at the top: **Main Task** and **IDE / Model Tasks**.
-  Tracked deliveries stay underneath, as Needs you, Open and Done. The delegator
-  writes the main plan and a personal plan for each IDE, with phases and a
-  detailed handoff prompt. Each IDE marks its own phases. The delegator marks
-  the main plan after checking the whole project. On the page you can tick a
-  phase too; the line then says who marked it, which model, and when.
+  Tracked deliveries stay underneath, as Needs you, Open and Done. When you
+  start work, ask for a plan, or the session is in plan mode, the delegator
+  writes the plans first, without waiting to be told: one detailed main plan
+  with markable phases, one personal plan with markable phases for each IDE
+  that will collaborate, and a detailed handoff prompt for each of those IDEs.
+  If the previous main plan is already finished and you start new work, it
+  writes a new main plan and new personal plans. Each IDE marks its own phases.
+  The delegator marks the main plan after checking the whole project. On the
+  page you can tick a phase too; the line then says who marked it, which model,
+  and when.
 - Closeout stays with the delegator. When every tracked delivery is accepted,
   or you ask for closeout, it re-reads the tasks, plans, receipts and the exact
   candidate SHA, confirms each task was executed and independently reviewed,
@@ -326,7 +331,7 @@ And for you, your delegator, and the backup while it leads:
 | `delegator_withdraw` | `delegator withdraw <name> --task=<id>` | take a task back, to give it to somebody else |
 | `delegator_release` | `delegator release <name> --text="…"` | end a hold |
 | `delegator_allow` | `delegator allow <name> <files> --minutes=60` | open somebody else's files for a while |
-| `delegator_plan` | `delegator plan --for=main --title="…" --phases="a\|b"` | write the main plan, or one IDE's plan with `--for=<name>` |
+| `delegator_plan` | `delegator plan --for=main --title="…" --phases="a\|b"` | write the main plan, or one IDE's plan with `--for=<name>` and `--prompt="…"` |
 
 ## Checks, lanes, and a blocked push
 

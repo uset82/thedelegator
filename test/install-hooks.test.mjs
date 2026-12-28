@@ -76,6 +76,7 @@ test("each IDE gets its hooks and tools, and git sees none of it", (t) => {
   assert.match(p.read(".claude/rules/delegator-closeout.md"), /origin\/develop/);
   assert.match(p.read(".codebuddy/rules/delegator-plans.md"), /alwaysApply: true/);
   assert.match(p.read("AGENTS.md"), /detailed handoff prompt/);
+  assert.match(p.read("AGENTS.md"), /Do not wait to be told/);
   assert.equal(p.status(), "", "rule files stay out of git too");
 });
 
@@ -88,6 +89,7 @@ test("a tracked AGENTS.md is left unchanged, and the rule text is printed", (t) 
   assert.equal(p.read("AGENTS.md"), tracked);
   assert.match(run.out, /AGENTS\.md: git tracks this file/);
   assert.match(run.out, /detailed handoff prompt/);
+  assert.match(run.out, /Do not wait to be told/);
   assert.equal(p.status(), "");
 });
 

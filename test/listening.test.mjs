@@ -16,13 +16,14 @@ import { cliCommand } from "../lib/prompts.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { rememberTeam } from "../lib/team.mjs";
 import { eventually } from "./helpers.mjs";
-import { TEAM, cli, fakeClock, git, makeProject, startHub } from "./team-helpers.mjs";
+import { TEAM, cli, fakeClock, git, makeProject, readyPlans, startHub } from "./team-helpers.mjs";
 
 function setup(t, { mode = "guide", lead = "linus", supervision = {} } = {}) {
   const manifest = { ...structuredClone(TEAM), leadership: { lead }, supervision: { mode, ...supervision } };
   const project = makeProject(t, { manifest, files: { "docs/plan.md": "# plan\n" } });
   const ctx = { repoRoot: project.root, storageDir: project.storageDir };
   rememberTeam(ctx);
+  readyPlans(project, manifest);
   const server = () => createMcpStdioHandler({ ...ctx, manifest: project.manifest() });
   const one = server();
   return { ...project, ctx, server, call: one.callTool, handler: one, say: (from, text, more = {}) => postMessage({ ...ctx, manifest: project.manifest(), bus: project.bus() }, { from, text, ...more }) };

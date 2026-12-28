@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { Window, realHub } from "./ide-helpers.mjs";
-import { atEnd, cli, git, makeProject, removeDir } from "./team-helpers.mjs";
+import { atEnd, cli, git, makeProject, readyPlans, removeDir } from "./team-helpers.mjs";
 
 const IDE = { claude: "claude_code", codex: "codex", antigravity: "antigravity", cursor: "cursor", zcode: "zcode", workbuddy: "workbuddy", deepseek: "dsh", morgan: null };
 const FILES = { "pages/login.html": "<form>\n</form>\n", "test/login.test.js": "// none yet\n", "docs/plan.md": "# Plan\n" };
@@ -36,6 +36,7 @@ function team(lead, supervision) {
 async function morning(t, lead, supervision) {
   const { names, manifest } = team(lead, supervision);
   const p = makeProject(t, { manifest, files: FILES, repo: true, prefix: "delegator-day-" });
+  readyPlans(p, manifest);
   const window = (name, more) => new Window(t, { ide: IDE[name], name, root: p.root, ...more });
   return { ...p, names, window, lead: window(names.lead), builder: window(names.builder), tester: window(names.tester), hub: await realHub(t, p.root) };
 }

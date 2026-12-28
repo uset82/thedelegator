@@ -12,7 +12,7 @@ import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { noteWindow } from "../lib/presence.mjs";
 import { memberHere } from "../lib/shell.mjs";
 import { rememberTeam } from "../lib/team.mjs";
-import { TEAM, cli, makeProject } from "./team-helpers.mjs";
+import { TEAM, cli, makeProject, readyPlans } from "./team-helpers.mjs";
 
 /** ada is Claude Code, linus leads in Codex, grace is a second Codex with a folder of its own. */
 function team(t) {
@@ -26,6 +26,7 @@ function team(t) {
   mkdirSync(join(p.root, "grace-tree"), { recursive: true });
   const ctx = { repoRoot: p.root, storageDir: p.storageDir };
   rememberTeam(ctx);
+  readyPlans(p, manifest);
   const here = (env, cwd = p.root) => memberHere({ ctx, manifest, env, cwd });
   return { ...p, ctx, here, tree: join(p.root, "grace-tree"), last: () => p.messages().at(-1) };
 }

@@ -17,7 +17,7 @@ import { answerProposal, proposalWords } from "../lib/takeover.mjs";
 import { changeTeam, listProposals } from "../lib/team.mjs";
 import { childEnv } from "./helpers.mjs";
 import { CLIENTS, Window } from "./ide-helpers.mjs";
-import { CLI, TEAM, fakeClock, git, makeProject, records } from "./team-helpers.mjs";
+import { CLI, TEAM, fakeClock, git, makeProject, readyPlans, records } from "./team-helpers.mjs";
 
 const IDE = { ada: "claude_code", linus: "codex", grace: "cursor" };
 /** What each of them leaves in the shells that it opens. */
@@ -47,6 +47,7 @@ function connect(where, { client = null, meta = null, ...options } = {}) {
 /** Ada has the shared files and is at work on T1. Everything of hers is committed. `real`: each of them starts the real program. */
 async function start(t, manifest = team(), { real = false } = {}) {
   const project = makeProject(t, { manifest, repo: true, files: { "pages/login.js": "old\n", "package.json": "{}\n" } });
+  readyPlans(project, manifest);
   const where = { repoRoot: project.root, storageDir: project.storageDir, manifest };
   const windows = {};
   const as = (name) => (real ? (...call) => (windows[name] ??= new Window(t, { ide: IDE[name], name, root: project.root })).tool(...call) : connect(where, { client: CLIENTS[IDE[name]] }));

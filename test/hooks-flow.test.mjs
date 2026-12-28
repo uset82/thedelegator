@@ -19,7 +19,7 @@ import { situation } from "../lib/obligations.mjs";
 import { writePlan } from "../lib/plans.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
 import { changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
-import { cli, makeProject } from "./team-helpers.mjs";
+import { cli, makeProject, readyPlans } from "./team-helpers.mjs";
 
 const ATTENDED = { CLAUDE_CODE_SESSION_ATTENDED: "1" };
 const later = (ms, fn) => new Promise((done) => setTimeout(() => done(fn()), ms));
@@ -47,8 +47,10 @@ function team(t, { mode = "block", ides = { ada: "claude_code", linus: "codex", 
   for (const [name, ide] of Object.entries(ides)) manifest.agents[name].ide = ide;
   for (const [name, cfg] of Object.entries(agents)) manifest.agents[name] = { ...manifest.agents[name], ...cfg };
   const p = makeProject(t, { manifest, files: { "engine/a.js": "1\n" } });
-  const ctx = { repoRoot: p.root, storageDir: p.storageDir };
+  const ctx = { repoRoot: p.root, storageDir: p.storageDir, manifest };
   rememberTeam(ctx);
+  // These turns are about listening and closeout, not about writing the plans.
+  readyPlans(p, manifest);
   const inputs = {
     claude_code: (s) => ({ session_id: s, cwd: p.root }),
     codex: (s) => ({ session_id: s, cwd: p.root }),

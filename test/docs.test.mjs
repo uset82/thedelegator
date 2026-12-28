@@ -84,8 +84,12 @@ test("the supervisor guide keeps the delegator on closeout", () => {
     assert.match(text, /^---\ntrigger: always_on\n/, name);
   }
   assert.match(read(".agents/rules/delegator-plans.md"), /detailed handoff prompt/);
+  assert.match(read(".agents/rules/delegator-plans.md"), /Do not wait to be told/);
+  assert.match(read(".agents/rules/delegator-plans.md"), /each IDE that will collaborate/);
   assert.match(read(".agents/rules/builder-phases.md"), /delegator_phase/);
   assert.match(guide, /detailed handoff prompt/);
+  assert.match(guide, /without waiting to be told/);
+  assert.match(guide, /each IDE\s+that will collaborate/);
   assert.match(guide, /local rule files each IDE reads/);
 });
 

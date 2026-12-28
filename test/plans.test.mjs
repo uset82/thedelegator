@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { chatView } from "../lib/chat-view.mjs";
 import { introText } from "../lib/hooks/texts.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
-import { closeoutFor, situation } from "../lib/obligations.mjs";
+import { closeoutFor, plansFor, situation } from "../lib/obligations.mjs";
 import { markPhase, phaseUid, plansView, writePlan } from "../lib/plans.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
 import { TEAM, cli, makeProject, startHub } from "./team-helpers.mjs";
@@ -166,4 +166,34 @@ test("leftover main-plan and personal phases stay the lead's open work", (t) => 
   markPhase(ctx, { agent: "grace", plan: "grace", phase: "p1" });
   assert.equal(closeoutFor(situation({ ...ctx, bus: startBus(ctx) }), "linus"), null);
   assert.equal(project.manifest().leadership.lead, "linus");
+});
+
+test("the lead is asked for the plans when the main plan or a handoff prompt is missing", (t) => {
+  const { ctx } = start(t);
+  const empty = situation({ ...ctx, bus: startBus(ctx) });
+  const missing = plansFor(empty, "linus");
+  assert.ok(missing);
+  assert.match(missing.text, /there is no main plan yet/);
+  assert.match(missing.text, /handoff prompt/);
+  assert.match(missing.text, /Do not wait to be told/);
+  assert.equal(plansFor(empty, "ada"), null, "builders are not asked to write the plans");
+  const next = nextStep(empty, "linus");
+  assert.equal(next.step.kind, "plans");
+  assert.doesNotMatch(next.text ?? "", /Nothing waits for you/);
+
+  writePlan(ctx, { sender: "linus", for: "main", title: "Ship", phases: ["Pages"] });
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada", phases: ["Login"], prompt: "Build pages/**." });
+  writePlan(ctx, { sender: "linus", for: "linus", title: "Linus", phases: ["Engine"], prompt: "Build engine/**." });
+  writePlan(ctx, { sender: "linus", for: "grace", title: "Grace", phases: ["Docs"] });
+  const noPrompt = plansFor(situation({ ...ctx, bus: startBus(ctx) }), "linus");
+  assert.ok(noPrompt);
+  assert.match(noPrompt.text, /Grace/);
+  assert.match(noPrompt.text, /handoff prompt/);
+
+  writePlan(ctx, { sender: "linus", for: "grace", title: "Grace", phases: ["Docs"], prompt: "Write docs/**." });
+  markPhase(ctx, { agent: "linus", plan: "main", phase: "p1" });
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: "p1" });
+  markPhase(ctx, { agent: "linus", plan: "linus", phase: "p1" });
+  markPhase(ctx, { agent: "grace", plan: "grace", phase: "p1" });
+  assert.equal(plansFor(situation({ ...ctx, bus: startBus(ctx) }), "linus"), null, "a finished plan is not missing");
 });

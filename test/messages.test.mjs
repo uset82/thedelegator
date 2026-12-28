@@ -491,8 +491,10 @@ test("the lead prompt and next step keep closeout open after acceptance", async 
   assert.match(out, /designated develop branch only/);
   assert.match(out, /Never push\s+main unless the user names main/);
   assert.match(out, /Nothing waits for you as done/);
+  assert.match(out, /Do not wait to be told/);
   assert.match(out, /detailed handoff prompt/);
-  assert.match(out, /personal plan for each IDE/);
+  assert.match(out, /each IDE that will collaborate/);
+  assert.match(out, /--prompt/);
 
   const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
   git(project.root, "checkout", "-qb", "feat/ada");
