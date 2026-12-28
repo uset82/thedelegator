@@ -307,7 +307,7 @@ test("planForecast: IDE phase ticks raise execution mercury; reopening lowers it
   assert.equal(f.tokensSpent, 1200);
   assert.equal(f.coverage, "partial");
   assert.equal(f.tokensForecast, null, "no token forecast at 0% mercury");
-  assert.deepEqual(Object.keys(byIde(f).ada), ["id", "show", "who", "done", "total", "percent", "currentOpenPhase", "lastDoneAt", "standby"]);
+  assert.deepEqual(Object.keys(byIde(f).ada), ["id", "show", "who", "done", "total", "percent", "currentOpenPhase", "lastDoneAt", "standby", "complete"]);
   assert.deepEqual(byIde(f).ada, {
     id: "ada",
     show: "Ada",
@@ -318,6 +318,7 @@ test("planForecast: IDE phase ticks raise execution mercury; reopening lowers it
     currentOpenPhase: { id: "p1", text: "Forecast engine" },
     lastDoneAt: null,
     standby: false,
+    complete: false,
   });
   assert.equal(byIde(f).claude.standby, true, "read-only owns:[] plan is standby");
   assert.equal(byIde(f).workbuddy.standby, true, "standby title/details/phases stay out");
@@ -727,4 +728,66 @@ test("planForecast: accepts both plansView and loadPlans shapes, and defaults sa
     coverage: "none",
     tokensForecast: null,
   });
+});
+
+test("planForecast: perIde complete flips on the last personal tick and clears on reopen/--undo", (t) => {
+  const manifest = forecastManifest();
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  writePlan(ctx, { sender: "linus", for: "main", title: "Complete flag", phases: ["One", "Two"] });
+  writePlan(ctx, { sender: "linus", for: "linus", title: "Linus lane", phases: ["Lead check"] });
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada lane", phases: ["First", "Second"] });
+  writePlan(ctx, { sender: "linus", for: "workbuddy", title: "Standby — no thermometer build work", detail: "No build work unless assigned.", phases: ["Standby: no build work unless assigned"] });
+  const forecast = () => planForecast({ plans: plansView(ctx, ctx.manifest), manifest: ctx.manifest, now: Date.now() });
+  const rows = () => Object.fromEntries(forecast().perIde.map((m) => [m.who, m]));
+
+  let ide = rows();
+  for (const who of ["linus", "ada", "claude", "workbuddy", "opencode"]) assert.equal(ide[who].complete, false, `${who} starts incomplete`);
+  assert.equal(ide.ada.total, 2);
+  assert.equal(ide.claude.total, 0, "Claude has an empty plan");
+  assert.equal(ide.claude.standby, true);
+  assert.equal(ide.workbuddy.total, 1, "WorkBuddy has an unfinished standby phase");
+  assert.equal(ide.workbuddy.standby, true);
+  assert.equal(ide.workbuddy.complete, false, "unfinished standby stays complete:false");
+  assert.equal(ide.claude.complete, false, "an empty plan stays complete:false");
+
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: "p1" });
+  ide = rows();
+  assert.equal(ide.ada.done, 1);
+  assert.equal(ide.ada.total, 2);
+  assert.equal(ide.ada.percent, 50);
+  assert.equal(ide.ada.complete, false, "a partial plan is not complete");
+
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: "p2" });
+  ide = rows();
+  assert.equal(ide.ada.done, 2);
+  assert.equal(ide.ada.total, 2);
+  assert.equal(ide.ada.percent, 100);
+  assert.equal(ide.ada.complete, true, "the last personal-phase tick sets complete");
+  assert.equal(ide.workbuddy.complete, false, "unfinished standby is never complete");
+  assert.equal(ide.claude.complete, false, "empty plans are never complete");
+  assert.equal(ide.linus.complete, false, "untouched plans are not complete");
+  assert.equal(forecast().mercuryDone, 2);
+  assert.equal(forecast().mercuryPercent, 67);
+
+  // CLI --undo is the reopen path used by agents and the plan UI.
+  const undone = cli(project.root, ["phase", "p2", "--agent=ada", "--undo"]);
+  assert.equal(undone.code, 0, undone.err);
+  ide = rows();
+  assert.equal(ide.ada.done, 1);
+  assert.equal(ide.ada.percent, 50);
+  assert.equal(ide.ada.complete, false, "reopen/--undo clears complete");
+  assert.deepEqual(ide.ada.currentOpenPhase, { id: "p2", text: "Second" });
+  assert.equal(ide.ada.lastDoneAt !== null, true);
+  const afterUndo = forecast();
+  assert.equal(afterUndo.mercuryDone, 1);
+  assert.equal(afterUndo.mercuryPercent, 33);
+  assert.equal(afterUndo.reviewPending, true, "the verified Main Plan is untouched by the reopen");
+  assert.equal(afterUndo.verifiedDone, 0);
+
+  // done:false through markPhase clears complete too.
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: "p2" });
+  assert.equal(rows().ada.complete, true);
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: "p2", done: false });
+  assert.equal(rows().ada.complete, false);
 });
