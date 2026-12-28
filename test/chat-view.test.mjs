@@ -5,6 +5,8 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { acknowledgeAssignment, assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { chatView, findMessages, forYou, taskStateFor } from "../lib/chat-view.mjs";
 import { cancelRequest, markChatRead, postMessage } from "../lib/chat.mjs";
@@ -12,6 +14,7 @@ import { reportTask } from "../lib/guidance.mjs";
 import { situation } from "../lib/obligations.mjs";
 import { ANSWERS, openPermission } from "../lib/permissions.mjs";
 import { markSeen } from "../lib/presence.mjs";
+import { writeJson, writeText } from "../lib/store.mjs";
 import { TEAM, fakeClock, git, makeProject } from "./team-helpers.mjs";
 
 const led = { ...structuredClone(TEAM), leadership: { lead: "linus", backup: "grace" } };
@@ -383,4 +386,50 @@ test("lines for IDEs speak to you on the page", () => {
     ["The user's answer counts.", "Your answer counts."],
     ["Users of the shop", "Users of the shop"],
   ]) assert.equal(forYou(before), after);
+});
+
+test("live REA engine and blueprint show on the page", (t) => {
+  const project = makeProject(t, { manifest: TEAM, repo: true });
+  const root = project.root;
+  const prev = process.env.DELEGATOR_REA_CMD;
+  const mockPath = join(root, ".delegator", "mock-rea.mjs");
+  writeFileSync(mockPath, "# mock rea runtime\n");
+  process.env.DELEGATOR_REA_CMD = mockPath;
+  t.after(() => {
+    if (prev === undefined) delete process.env.DELEGATOR_REA_CMD;
+    else process.env.DELEGATOR_REA_CMD = prev;
+  });
+
+  const dir = join(root, ".delegator", "blueprint");
+  writeJson(join(dir, "blueprint.json"), { projectName: "Demo", trackBlueprint: true, updatedAt: "2026-01-01T00:00:00Z" });
+  writeText(join(dir, "mainidea.md"), "# The demo\n\nA tiny project.");
+  writeText(join(dir, "agents.md"), "# Agents\n\n ada and linus.");
+  writeText(join(dir, "skills.md"), "# Skills\n\n none yet.");
+  writeText(join(dir, "rules.md"), "# Rules\n\n be kind.");
+  writeText(join(dir, "MASTER_TASK_PLAN.md"), "# Plan\n\n do it.");
+
+  const where = { repoRoot: root, storageDir: join(root, ".delegator", "messages"), manifest: project.manifest(), bus: project.bus() };
+  const view = chatView(where);
+
+  assert.equal(view.team.reaEngine.available, true, "a live engine reports available");
+  assert.ok(typeof view.team.reaEngine.version === "string", `version is ${String(view.team.reaEngine.version)}`);
+  for (const m of view.team.members) {
+    assert.ok(
+      ["Engine gateway", "Direct + engine"].includes(m.reaMode),
+      `${m.name} reaMode is ${m.reaMode} while the engine is live`,
+    );
+  }
+  assert.equal(view.blueprint.exists, true, "blueprint folder is read from disk");
+  assert.equal(view.blueprint.projectName, "Demo");
+  assert.equal(view.blueprint.trackBlueprint, true);
+  assert.equal(view.blueprint.files.length, 5);
+  assert.deepEqual(view.blueprint.files.map((f) => f.name), [
+    "mainidea.md",
+    "agents.md",
+    "skills.md",
+    "rules.md",
+    "MASTER_TASK_PLAN.md",
+  ]);
+  assert.equal(view.blueprint.files[0].title, "The demo");
+  assert.ok(typeof view.blueprint.files[0].content === "string", "document content is live markdown");
 });

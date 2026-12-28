@@ -681,9 +681,9 @@ function reaBar(ui, v) {
       null,
       icon("tool"),
       h("span", null, rea.available ? `REA ${rea.version} · Engine active` : "REA Engine — not installed yet"),
-      rea.available && h("small", null, `${rea.catalogCount} catalogs · ${rea.readOnlyCount} read-only · ${rea.gatedCount} gated`),
+      rea.available && h("small", null, `${rea.catalogCount} tools · ${rea.readOnlyCount} read-only · ${rea.gatedCount} gated`),
     ),
-    !rea.available && command(`${v.command} rea-engine setup`),
+    !rea.available && command(`${v.command} rea setup`),
   );
 }
 
