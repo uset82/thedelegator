@@ -53,7 +53,9 @@ test("the guide names the real settings, modes and tools", () => {
   const block = /```jsonc\n([\s\S]*?)```/.exec(guide)[1];
   const { supervision, leadership } = JSON.parse(block.replace(/\s*\/\/.*$/gm, ""));
   assert.deepEqual(supervision, { ...SUPERVISION_DEFAULTS });
-  assert.deepEqual(leadership, { lead: "", backup: "" });
+  assert.equal(leadership.lead, "");
+  assert.equal(leadership.backup, "");
+  if ("secondLead" in leadership) assert.equal(leadership.secondLead, "");
   for (const mode of CONTROL_MODES) assert.match(guide, new RegExp(`\\| \`${mode}\` \\|`));
   for (const { name } of SUPERVISION_TOOLS) assert.match(guide, new RegExp(`\`${name}\``), name);
   for (const name of ["delegator_rea", "delegator_bootstrap", "delegator_swarm"]) {
@@ -108,6 +110,18 @@ test("operating docs describe Done, confetti, reopen, reload, and reduced motion
     assert.match(text, /[Rr]eopen/, doc);
     assert.match(text, /reduced[- ]motion|prefers-reduced-motion/i, doc);
     assert.match(text, /Git\s+integration/, doc);
+  }
+});
+
+test("operating docs describe Second Leader appointment, parallel tracks, and idle-lane leases", () => {
+  for (const doc of ["docs/supervisor.md", "docs/v2-contract.md", "taskplan.md", "HANDOFF.md"]) {
+    const text = read(doc);
+    assert.match(text, /Second Leader/, doc);
+    assert.match(text, /#team/, doc);
+    assert.match(text, /delegator team second-lead/, doc);
+    assert.match(text, /ahora t[uú] ser[aá]s el segundo leader/i, doc);
+    assert.match(text, /parallel\s+(?:project\s+)?tracks?/i, doc);
+    assert.match(text, /idle[- ]lane leases?/i, doc);
   }
 });
 

@@ -41,6 +41,7 @@ Open **Team** in the page, or write it where you are:
 | On the Team screen | In a terminal | In the chat of a connected IDE |
 | --- | --- | --- |
 | Delegator | `delegator team lead codex` | `team: lead codex` |
+| Second Leader | delegator team second-lead | `team: second-lead` |
 | Backup | `delegator team backup claude` | `team: backup claude` |
 | What an IDE does | `delegator team job cursor Builds the pages` | `team: job cursor Builds the pages` |
 | Its files | `delegator team files cursor "src/pages/**"` | `team: files cursor src/pages/**` |
@@ -94,6 +95,16 @@ Open **Team** in the page, or write it where you are:
   phase is still open.
 - The **backup** leads while the delegator says nothing for 30 minutes and work
   is waiting. It hands back at the delegator's first sign.
+- Only you appoint or remove a **Second Leader**. Use the **#team** dropdown,
+  delegator team second-lead, or a natural chat line such as
+  "ahora tú serás el segundo leader". The Second Leader runs parallel project
+  tracks while the main delegator is busy. Unaddressed builder questions on a
+  task the Second Leader assigned, or on that track, go to the Second Leader.
+  `@second-lead`, `@second-leader` and `@segundo-lider` reach that IDE.
+  An idle builder can take a parallel-track task. Files of an available, clean
+  teammate are opened with automatic idle-lane leases for that task. The Second
+  Leader cannot pull an IDE off an open main-track assignment. Each leader
+  writes plans and closes out only their own track.
 - One IDE can be in the team twice, for example a strong model that leads and a
   fast one that builds. Give each its own model or its own folder.
 - On the Team screen the **Name** comes first, and it is kept as you typed it.
@@ -142,6 +153,8 @@ The page reads the same files at `/api/blueprint`.
 - **`@supervisor`**, **`@delegator`** and **`@lead`** reach whoever you chose as
   delegator. If a member is actually named one of those words, that member gets
   it. **`@human`** stays with you.
+- **`@second-lead`**, **`@second-leader`** and **`@segundo-lider`** reach the
+  Second Leader you appointed.
 - **`--type=guidance`** (or `delegator say --type=guidance`) is news: it opens
   no reply duty and closes no open question. A linked answer can close only the
   questions it names with `--resolves=<id>,<id>`.
@@ -338,6 +351,7 @@ counts when you leave them out.
 {
   "leadership": {
     "lead": "",               // your choice. Empty: questions and reviews come to you
+    "secondLead": "",         // optional Second Leader for a parallel track
     "backup": ""
   },
   "supervision": {

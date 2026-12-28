@@ -45,6 +45,15 @@ optional `--worktrees`, Main and Personal plans, and confined swarm files.
 When an IDE says **Continue**, `delegator next` names its next open personal
 phase and the folders it may edit.
 
+## Parallel tracks
+
+The user may appoint a Second Leader on **#team**, with delegator team second-lead,
+or by writing "ahora tú serás el segundo leader" in chat. That IDE writes a
+parallel project track. The Main Plan stays with the main delegator. An idle
+builder can take work on the second track. Automatic idle-lane leases open an
+available teammate's files for that task. Unaddressed questions on the second
+track go to the Second Leader, so the busy main delegator is not interrupted.
+
 ## Team
 
 On **Team**, the name you type is kept as you wrote it. Hook compatibility is

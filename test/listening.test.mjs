@@ -9,7 +9,7 @@ import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignment
 import { postMessage } from "../lib/chat.mjs";
 import { allow } from "../lib/guidance.mjs";
 import { mailMarks, readUnreadForAgent, waitForNewMessages } from "../lib/mail-state.mjs";
-import { closeoutFor, continuePhaseFor, situation, waitsFor } from "../lib/obligations.mjs";
+import { closeoutFor, continuePhaseFor, plansFor, situation, waitsFor } from "../lib/obligations.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { markPhase, writePlan } from "../lib/plans.mjs";
 import { markSeen, noteWindow, presenceOf, seenAt } from "../lib/presence.mjs";
@@ -336,4 +336,36 @@ test("Continue names the next open personal phase and the assigned folder bounda
   markPhase({ ...p.ctx, manifest: p.manifest() }, { agent: "grace", plan: "grace", phase: "p1" });
   markPhase({ ...p.ctx, manifest: p.manifest() }, { agent: "grace", plan: "grace", phase: "p2" });
   assert.equal(continuePhaseFor(look(), "grace"), null);
+});
+
+test("plansFor and closeoutFor stay on each leader's own track", (t) => {
+  const manifest = { ...structuredClone(TEAM), leadership: { lead: "linus", secondLead: "grace" } };
+  const project = makeProject(t, { manifest, repo: true });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  rememberTeam(ctx);
+  writePlan(ctx, { sender: "linus", for: "main", title: "Main", phases: ["Ship"] });
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada", phases: ["Page"], prompt: "Build pages/**." });
+  writePlan(ctx, { sender: "linus", for: "linus", title: "Linus", phases: ["Lead"], prompt: "Lead the main track." });
+  writePlan(ctx, { sender: "grace", for: "main", title: "Second", phases: ["Extra"], track: "second" });
+  writePlan(ctx, { sender: "grace", for: "grace", title: "Grace", phases: ["Lead extra"], prompt: "Lead the second track.", track: "second" });
+  const look = () => situation({ ...ctx, manifest: project.manifest(), bus: project.bus() });
+  assert.equal(plansFor(look(), "ada"), null, "builders are not asked to write the plans");
+  const secondPlans = plansFor(look(), "grace");
+  assert.equal(secondPlans, null, "second-track plans already written");
+  markPhase(ctx, { agent: "linus", plan: "main", phase: "p1" });
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: "p1" });
+  markPhase(ctx, { agent: "linus", plan: "linus", phase: "p1" });
+  git(project.root, "checkout", "-qb", "feat/ada");
+  project.write("pages/done.txt", "done\n");
+  git(project.root, "add", "pages/done.txt");
+  git(project.root, "commit", "-qm", "ada work");
+  const sha = git(project.root, "rev-parse", "HEAD");
+  assignTask({ ...ctx, sender: "linus", receiver: "ada", taskId: "TM", content: "Finish the page", track: "main" });
+  deliverAssignment({ ...ctx, agent: "ada", taskId: "TM", sha, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, sender: "linus", taskId: "TM", agent: "ada", verdict: "accepted", content: "Looks right." });
+  const mainClose = closeoutFor(look(), "linus");
+  assert.ok(mainClose);
+  assert.match(mainClose.text, /await integration/);
+  assert.equal(closeoutFor(look(), "grace")?.text.includes("TM") ?? false, false, "Track A closeout stays with the main delegator");
+  assert.equal(closeoutFor(look(), "ada"), null, "builders are not kept on closeout");
 });

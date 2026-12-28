@@ -3,6 +3,11 @@
 How tracked work is proven, from the assignment to the review. For the chat, the
 team you choose and the control, read [supervisor.md](supervisor.md). Since then
 "the lead" in this file means the delegator you chose, or you while nobody leads.
+A Second Leader you appoint on **#team**, with delegator team second-lead, or
+with a natural chat line such as "ahora tú serás el segundo leader", runs
+parallel project tracks. Unaddressed questions on that track go to the Second
+Leader. Idle-lane leases open an available teammate's files for that track.
+Each leader reviews and closes out only their own track.
 
 One document for the two improvement plans written after the StrudelAI run:
 

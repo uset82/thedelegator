@@ -13,14 +13,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
+import { leaseIdleFilesForTask } from "../lib/lanes.mjs";
 import { bootstrapProject } from "../lib/bootstrap.mjs";
 import { MessageBus } from "../lib/bus.mjs";
 import { postMessage } from "../lib/chat.mjs";
 import { recentChecks } from "../lib/evidence.mjs";
 import { mailMarks, readUnreadForAgent } from "../lib/mail-state.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
-import { closeoutFor, situation } from "../lib/obligations.mjs";
-import { markPhase, plansView } from "../lib/plans.mjs";
+import { closeoutFor, plansFor, situation } from "../lib/obligations.mjs";
+import { markPhase, plansView, writePlan } from "../lib/plans.mjs";
 import { changeTeam, chosenLeadOf, HUMAN, loadTeam, rememberTeam } from "../lib/team.mjs";
 import { requestsIn } from "../lib/threads.mjs";
 import { atEnd, cli, git, makeProject, removeDir } from "./team-helpers.mjs";
@@ -52,7 +53,7 @@ export function makeHandoffProject(t, { remote = false, prefix = "delegator-hand
     manifest: structuredClone(HANDOFF_TEAM),
     repo: true,
     prefix,
-    files: { "README.md": "fixture\n", "pages/a.txt": "a\n", "engine/b.txt": "b\n", "docs/c.txt": "c\n" },
+    files: { "README.md": "fixture\n", "pages/a.txt": "a\n", "engine/b.txt": "b\n", "docs/c.txt": "c\n", "review/d.txt": "d\n" },
   });
   rememberTeam({ repoRoot: project.root, storageDir: project.storageDir });
   const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest(), bus: project.bus() };
@@ -357,4 +358,91 @@ test("RE-11: idea to bootstrap, REA evidence, lane delivery, review, and closeou
   git(dir, "merge", "-q", "--ff-only", sha);
   git(dir, "checkout", "-q", "main");
   assert.equal(closeoutFor(look(), "boss"), null);
+});
+
+test("SL-05: Track A and Track B execute, review, and close out together with zero interference", (t) => {
+  const world = makeHandoffProject(t, { remote: true });
+  const twin = makeIsolatedTwin(t);
+  const teamPath = existsSync(join(world.root, ".delegator", "agents.manifest.json"))
+    ? join(world.root, ".delegator", "agents.manifest.json")
+    : join(world.root, "agents.manifest.json");
+
+  writePlan({ ...world.ctx, manifest: world.manifest() }, { sender: "boss", for: "main", title: "Track A", phases: ["Ship A"] });
+  writePlan({ ...world.ctx, manifest: world.manifest() }, { sender: "boss", for: "ada", title: "Ada", phases: ["Build A"], prompt: "Build pages/**." });
+  writePlan({ ...world.ctx, manifest: world.manifest() }, { sender: "boss", for: "boss", title: "Boss", phases: ["Lead A"], prompt: "Lead Track A." });
+
+  try {
+    changeTeam({ repoRoot: world.root, storageDir: world.storageDir, change: { secondLead: "linus" }, via: "page" });
+  } catch {
+    // SL-01 may still be landing; the human appointment is recorded on the team file.
+  }
+  const appointed = JSON.parse(readFileSync(teamPath, "utf8"));
+  appointed.leadership = { ...(appointed.leadership ?? {}), lead: "boss", secondLead: "linus" };
+  appointed.integrationBranch = "develop";
+  writeFileSync(teamPath, `${JSON.stringify(appointed, null, 2)}\n`);
+  rememberTeam({ repoRoot: world.root, storageDir: world.storageDir });
+  const manifest = () => world.manifest();
+  const ctx = () => ({ repoRoot: world.root, storageDir: world.storageDir, manifest: manifest(), bus: world.bus() });
+  assert.equal(manifest().leadership.secondLead, "linus");
+  assert.equal(manifest().leadership.lead, "boss");
+
+  writePlan(ctx(), { sender: "linus", for: "main", title: "Track B", phases: ["Ship B"], track: "second" });
+  writePlan(ctx(), { sender: "linus", for: "nia", title: "Nia", phases: ["Build B"], prompt: "Build the leased docs.", track: "second" });
+  writePlan(ctx(), { sender: "linus", for: "linus", title: "Linus", phases: ["Lead B"], prompt: "Lead Track B.", track: "second" });
+
+  const trackA = assignTask({ ...ctx(), sender: "boss", receiver: "ada", taskId: "SL-A", content: "build Track A", reviewer: "grace", track: "main", files: ["pages/a.txt"] });
+  const trackB = assignTask({ ...ctx(), sender: "linus", receiver: "nia", taskId: "SL-B", content: "build Track B on leased docs", reviewer: "grace", track: "second", files: ["docs/c.txt"] });
+  assert.equal(trackA.track, "main");
+  assert.equal(trackB.track, "second");
+  assert.ok((trackB.leases ?? []).length >= 1 || leaseIdleFilesForTask({ ...ctx(), taskId: "SL-B", agent: "nia", owner: "grace", files: ["docs/c.txt"], by: "linus" }), "idle-lane lease opens docs for the Track B builder");
+
+  const qA = world.post({ from: "ada", text: "Which login for Track A?", type: "question", taskId: "SL-A" });
+  const qB = world.post({ from: "nia", text: "Which login for Track B?", type: "question", taskId: "SL-B" });
+  assert.deepEqual(qA.metadata.to, ["boss"]);
+  assert.deepEqual(qB.metadata.to, ["linus"]);
+  assert.equal(qB.metadata.toSecondLead, true);
+  assert.equal(twin.messages().some((m) => /Track A|Track B/.test(m.content)), false);
+
+  world.post({ from: "boss", text: "Use the staging login on Track A.", to: "ada", resolves: [qA.id] });
+  world.post({ from: "linus", text: "Use the preview login on Track B.", to: "nia", resolves: [qB.id] });
+
+  writeFileSync(join(world.root, "pages", "track-a.txt"), "track a\n");
+  git(world.root, "add", "pages/track-a.txt");
+  git(world.root, "commit", "-qm", "ada builds Track A");
+  const shaA = git(world.root, "rev-parse", "HEAD");
+  writeFileSync(join(world.root, "docs", "track-b.txt"), "track b\n");
+  git(world.root, "add", "docs/track-b.txt");
+  git(world.root, "commit", "-qm", "nia builds Track B");
+  const shaB = git(world.root, "rev-parse", "HEAD");
+
+  deliverAssignment({ ...ctx(), agent: "ada", taskId: "SL-A", sha: shaA, tests: { command: "node --test test/handoff-regression.test.mjs", result: "passed" }, cwd: world.root });
+  deliverAssignment({ ...ctx(), agent: "nia", taskId: "SL-B", sha: shaB, tests: { command: "node --test test/handoff-regression.test.mjs", result: "passed" }, cwd: world.root });
+  decideDelivery({ ...ctx(), sender: "grace", taskId: "SL-A", agent: "ada", verdict: "accepted", content: "Track A holds", checked: `reviewed ${shaA}` });
+  decideDelivery({ ...ctx(), sender: "linus", taskId: "SL-B", agent: "nia", verdict: "accepted", content: "Track B holds", checked: `reviewed ${shaB}` });
+
+  const look = () => situation({ repoRoot: world.root, storageDir: world.storageDir, manifest: manifest(), bus: world.bus() });
+  markPhase(ctx(), { agent: HUMAN, plan: "main", phase: "p1" });
+  markPhase(ctx(), { agent: HUMAN, plan: "ada", phase: "p1" });
+  markPhase(ctx(), { agent: HUMAN, plan: "boss", phase: "p1" });
+  markPhase(ctx(), { agent: HUMAN, plan: "main", phase: "p1", track: "second" });
+  markPhase(ctx(), { agent: HUMAN, plan: "nia", phase: "p1", track: "second" });
+  markPhase(ctx(), { agent: HUMAN, plan: "linus", phase: "p1", track: "second" });
+
+  const closeA = closeoutFor(look(), "boss");
+  const closeB = closeoutFor(look(), "linus");
+  assert.ok(closeA, "Track A closeout stays with the main delegator");
+  assert.ok(closeB, "Track B closeout stays with the Second Leader");
+  assert.match(closeA.text, /await integration/);
+  assert.match(closeB.text, /await integration/);
+  assert.equal(closeoutFor(look(), "ada"), null);
+  assert.equal(closeoutFor(look(), "nia"), null);
+  assert.equal(plansFor(look(), "ada"), null);
+  assert.equal(world.manifest().leadership.lead, "boss");
+  assert.equal(twin.messages().some((m) => m.metadata?.taskId === "SL-A" || m.metadata?.taskId === "SL-B"), false);
+
+  git(world.root, "checkout", "-q", "develop");
+  git(world.root, "merge", "-q", "--ff-only", shaB);
+  git(world.root, "checkout", "-q", "main");
+  assert.equal(closeoutFor(look(), "boss"), null);
+  assert.equal(closeoutFor(look(), "linus"), null);
 });

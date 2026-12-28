@@ -27,6 +27,9 @@ being built. Its own files stay in `.delegator/`.
 - **Team**: type any name. Hook compatibility defaults to None / MCP only.
   A member row can edit the display name, hook compatibility and logo URL, and
   can ask to find the logo online. The page only shows logos served from this PC.
+  The **#team** dropdown appoints a Second Leader. The same choice is
+  delegator team second-lead, or a chat line such as
+  "ahora tú serás el segundo leader".
 
 ## Work
 
@@ -38,7 +41,12 @@ being built. Its own files stay in `.delegator/`.
 - Deliver a real commit. An older ancestor of the latest delivery is refused
   unless you pass replace and a reason.
 - Guidance (`--type=guidance`) opens no reply duty. `@supervisor` reaches the
-  delegator you chose.
+  delegator you chose. `@second-lead`, `@second-leader` and `@segundo-lider`
+  reach the Second Leader. Unaddressed builder questions on that leader's
+  track go there too.
+- Parallel project tracks keep Track A with the main delegator and Track B with
+  the Second Leader. Automatic idle-lane leases open an idle teammate's files
+  for a Track B task. Each leader closes out only their own track.
 - After acceptance the builder sees **Accepted · you can stop**. Integration is
   a separate fast-forward of the approved development branch. `main` stays put.
 - Check with the built-in REA engine: `delegator rea` or `delegator_rea`.

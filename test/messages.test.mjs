@@ -441,6 +441,34 @@ test("@supervisor, @delegator and @lead reach the chosen delegator, unless a mem
   assert.deepEqual(vacant.post({ from: "ada", text: "@supervisor which login?", type: "question" }).metadata.to, ["human"]);
 });
 
+test("@second-lead, @second-leader and @segundo-lider reach the Second Leader", (t) => {
+  const project = makeProject(t, { manifest: led({ leadership: { lead: "linus", secondLead: "grace" } }) });
+  const { post } = door(project);
+  const to = (text, extra = {}) => post({ from: "ada", text, type: "question", ...extra }).metadata.to;
+  assert.deepEqual(to("@second-lead which login?"), ["grace"]);
+  assert.deepEqual(to("@second-leader which login?"), ["grace"]);
+  assert.deepEqual(to("@segundo-lider which login?"), ["grace"]);
+  assert.deepEqual(to("need a decision", { to: "second-lead" }), ["grace"]);
+  assert.deepEqual(to("@supervisor which login?"), ["linus"], "the main delegator still gets @supervisor");
+});
+
+test("an unaddressed builder question on the Second Leader's task goes to the Second Leader", (t) => {
+  const manifest = led({
+    leadership: { lead: "linus", secondLead: "grace" },
+    agents: { ...led().agents, nia: { role: "builder", branch: "main", owns: ["review/**"], title: "Idle builder" } },
+  });
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  assignTask({ ...ctx, sender: "linus", receiver: "ada", taskId: "TA", content: "main track page", track: "main" });
+  assignTask({ ...ctx, sender: "grace", receiver: "nia", taskId: "TB", content: "second track page", track: "second" });
+  const { post } = door(project, project.manifest());
+  const mainQ = post({ from: "ada", text: "Which login for the main page?", type: "question", taskId: "TA" });
+  const secondQ = post({ from: "nia", text: "Which login for the extra page?", type: "question", taskId: "TB" });
+  assert.deepEqual([mainQ.receiver, mainQ.metadata.to, mainQ.metadata.toLead], ["linus", ["linus"], true]);
+  assert.deepEqual([secondQ.receiver, secondQ.metadata.to, secondQ.metadata.toSecondLead], ["grace", ["grace"], true]);
+  assert.equal(secondQ.metadata.toLead, undefined);
+});
+
 test("guidance opens no reply duty and closes no open question", (t) => {
   const project = makeProject(t, { manifest: led(LED) });
   const { post, bus } = door(project);
