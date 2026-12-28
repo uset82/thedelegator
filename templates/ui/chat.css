@@ -1794,6 +1794,79 @@ option {
   color: var(--muted);
   margin: 0;
 }
+
+/* Personal-plan Done celebration: green badge and one short CSS confetti burst. */
+.badge.done-badge {
+  color: var(--done);
+  background: var(--added);
+}
+.plan-card,
+.per-ide-row,
+.home-ide {
+  position: relative;
+}
+.done-burst {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+.done-burst-piece {
+  position: absolute;
+  left: -2px;
+  top: -2px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--r-chip);
+  background: var(--done);
+  opacity: 0;
+  animation: done-burst-1 700ms ease-out forwards;
+}
+.done-burst-piece--2 { background: var(--working); animation-name: done-burst-2; }
+.done-burst-piece--3 { background: var(--focus); animation-name: done-burst-3; }
+.done-burst-piece--4 { background: var(--needs-you); animation-name: done-burst-4; }
+.done-burst-piece--5 { background: var(--done); animation-name: done-burst-5; }
+.done-burst-piece--6 { background: var(--working); animation-name: done-burst-6; }
+.done-burst-piece--7 { background: var(--focus); animation-name: done-burst-7; }
+.done-burst-piece--8 { background: var(--done); animation-name: done-burst-8; }
+@keyframes done-burst-1 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(0, -30px) rotate(120deg); opacity: 0; }
+}
+@keyframes done-burst-2 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(20px, -22px) rotate(180deg); opacity: 0; }
+}
+@keyframes done-burst-3 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(30px, 0) rotate(240deg); opacity: 0; }
+}
+@keyframes done-burst-4 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(20px, 22px) rotate(300deg); opacity: 0; }
+}
+@keyframes done-burst-5 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(0, 30px) rotate(360deg); opacity: 0; }
+}
+@keyframes done-burst-6 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(-20px, 22px) rotate(200deg); opacity: 0; }
+}
+@keyframes done-burst-7 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(-30px, 0) rotate(260deg); opacity: 0; }
+}
+@keyframes done-burst-8 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(-20px, -22px) rotate(320deg); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .done-burst { display: none; }
+}
 .plan-title {
   font: var(--message);
   font-weight: var(--medium);
@@ -2227,6 +2300,17 @@ a.home-ide:hover {
   }
 }
 @media (max-width: 560px) {
+  .per-ide-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .per-ide-status .thermometer-bar {
+    width: 80px;
+  }
+  .per-ide-phase,
+  .per-ide-last {
+    white-space: normal;
+  }
   body {
     grid-template-columns: minmax(0, 1fr);
     padding: 0;

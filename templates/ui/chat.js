@@ -5,7 +5,7 @@
  * duties, reviews or the team. It asks again after every change it hears of.
  */
 
-import { $, face, fill, fillPart, h, icon } from "./chat-dom.js";
+import { $, doneBurst, face, fill, fillPart, h, icon } from "./chat-dom.js";
 import { askCard, chatList, chips, head, planTalk, settingsPage, sidePanel, strip, talk, taskList, teamPage, toLine } from "./chat-screens.js";
 import { homePage } from "./home.js";
 import { copy, hub, kept, listen, look, menu, toast } from "./common.js";
@@ -198,8 +198,34 @@ const sizeNow = () => `${scroll.scrollHeight} ${scroll.clientHeight}`;
 let size = "";
 let shownLast = null;
 
+/** The finished personal plans this open page already knows about, so reload never replays. */
+let seenDone = null;
+function checkDoneBursts(view) {
+  const perIde = Array.isArray(view?.plans?.forecast?.perIde) ? view.plans.forecast.perIde : [];
+  const done = new Set();
+  for (const ide of perIde) {
+    const complete = typeof ide?.complete === "boolean"
+      ? ide.complete
+      : Number(ide?.total ?? 0) > 0 && Number(ide?.done ?? 0) === Number(ide?.total ?? 0);
+    if (!complete) continue;
+    const who = String(ide?.who ?? ide?.id ?? "").trim().toLowerCase();
+    if (who) done.add(who);
+  }
+  if (seenDone === null) {
+    seenDone = done;
+    return;
+  }
+  for (const who of done) {
+    if (seenDone.has(who)) continue;
+    const anchor = document.querySelector(`[data-done-for="${who}"]`);
+    if (anchor) doneBurst(anchor);
+  }
+  seenDone = done;
+}
+
 function render() {
   if (!v) return;
+  queueMicrotask(() => checkDoneBursts(v));
   const { section } = ui;
   const screen = section === "home" || section === "team" || section === "settings";
   document.body.dataset.section = section;

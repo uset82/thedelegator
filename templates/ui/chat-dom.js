@@ -122,3 +122,12 @@ export function fillPart(live, nodes) {
 }
 
 export const $ = (id) => document.getElementById(id);
+
+/** A short CSS confetti burst from a Done card or chip, once per transition. */
+export function doneBurst(el) {
+  if (!el || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  const burst = h("span", { class: "done-burst", "aria-hidden": "true" },
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => h("i", { class: `done-burst-piece done-burst-piece--${n}` })));
+  el.append(burst);
+  setTimeout(() => burst.remove(), 900);
+}

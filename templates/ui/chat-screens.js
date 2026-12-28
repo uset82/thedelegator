@@ -254,15 +254,33 @@ function promptCard(ui, plan) {
   );
 }
 
+/** Per-IDE plan completion from the forecast, with plan counts as a fallback. */
+export function planDone(v, row = {}) {
+  const perIde = Array.isArray(v?.plans?.forecast?.perIde) ? v.plans.forecast.perIde : [];
+  const who = String(row.who ?? row.id ?? "").trim().toLowerCase();
+  const found = who ? perIde.find((p) => String(p?.who ?? p?.id ?? "").trim().toLowerCase() === who) : null;
+  if (found && typeof found.complete === "boolean") return found.complete;
+  const done = Number(found?.done ?? row.done ?? 0);
+  const total = Number(found?.total ?? row.total ?? 0);
+  return total > 0 && done === total;
+}
+
+/** The green Done badge for a finished personal plan; empty and standby plans stay hidden. */
+export function doneBadge(v, row) {
+  return planDone(v, row) ? h("span", { class: "badge done-badge" }, "Done") : null;
+}
+
 function onePlan(ui, v, plan, heading) {
   const member = plan.who ? v.team.members.find((m) => m.name === plan.who) : null;
   const model = member?.running || member?.model;
   const prompt = String(plan.prompt || "").trim();
   const detail = String(plan.detail || "").trim();
+  const done = plan.id !== "main" ? doneBadge(v, { who: plan.who, id: plan.id, done: plan.done, total: plan.total }) : null;
+  const who = plan.id !== "main" ? String(plan.who ?? plan.id ?? "").trim().toLowerCase() : "";
   return h(
     "section",
-    { class: "plan-card", key: plan.id },
-    h("h2", null, heading, model && h("span", { class: "badge" }, model)),
+    { class: "plan-card", key: plan.id, ...(done && who ? { data: { doneFor: who } } : {}) },
+    h("h2", null, heading, model && h("span", { class: "badge" }, model), done),
     plan.title && h("p", { class: "plan-title" }, plan.title),
     detail && prompt && detail !== prompt && h("p", { class: "plan-detail" }, plan.detail),
     plan.id === "main" && v.plans?.forecast && thermometerCard(ui, v),
@@ -349,9 +367,12 @@ function thermometerCard(ui, v) {
   if (perIde.length > 0) {
     const ideRows = perIde.map((ide) => {
       const member = v.team.members.find((m) => m.name === ide.who);
-      return h("li", { class: "per-ide-row" },
+      const who = String(ide.who ?? ide.id ?? "").trim().toLowerCase();
+      const done = doneBadge(v, ide);
+      return h("li", { class: "per-ide-row", ...(done && who ? { data: { doneFor: who } } : {}) },
         member ? face(member, "small") : face({ ide: null, show: ide.show }, "small"),
         h("span", { class: "per-ide-name" }, ide.show),
+        done,
         h("span", { class: "per-ide-status" },
           thermometerBar(ide.percent, true, ide.percent === 100),
           ` ${ide.done} of ${ide.total}`),

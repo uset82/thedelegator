@@ -7,7 +7,7 @@
  */
 
 import { face, h, icon } from "./chat-dom.js";
-import { command, lookButton, many, menuButton } from "./chat-screens.js";
+import { command, doneBadge, lookButton, many, menuButton } from "./chat-screens.js";
 
 const BUILTIN_IDES = [
   { ide: "claude_code", show: "Claude Code" },
@@ -91,16 +91,18 @@ function ideTargets(v) {
   return h(
     "div",
     { class: "home-ides" },
-    members.map((m) =>
-      h(
+    members.map((m) => {
+      const done = doneBadge(v, { who: m.name });
+      return h(
         "a",
-        { class: "home-ide", key: m.name, href: `#chat/${m.name}`, title: m.files.length ? m.files.join(", ") : "No files assigned yet" },
+        { class: "home-ide", key: m.name, href: `#chat/${m.name}`, title: m.files.length ? m.files.join(", ") : "No files assigned yet", ...(done ? { data: { doneFor: m.name } } : {}) },
         face(m, "small"),
         h("span", { class: "home-ide-name" }, m.show),
+        done,
         m.role && h("span", { class: "badge" }, m.role),
         !m.role && (m.running || m.model) && h("small", null, m.running || m.model),
-      ),
-    ),
+      );
+    }),
     h("a", { class: "home-ide home-ide-add", href: "#team" }, icon("plus"), h("span", null, "Add IDE")),
   );
 }
