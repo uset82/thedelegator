@@ -9,12 +9,15 @@ import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignment
 import { postMessage } from "../lib/chat.mjs";
 import { allow } from "../lib/guidance.mjs";
 import { mailMarks, readUnreadForAgent, waitForNewMessages } from "../lib/mail-state.mjs";
-import { closeoutFor, situation, waitsFor } from "../lib/obligations.mjs";
+import { closeoutFor, continuePhaseFor, situation, waitsFor } from "../lib/obligations.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
+import { markPhase, writePlan } from "../lib/plans.mjs";
 import { markSeen, noteWindow, presenceOf, seenAt } from "../lib/presence.mjs";
 import { cliCommand } from "../lib/prompts.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { rememberTeam } from "../lib/team.mjs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { eventually } from "./helpers.mjs";
 import { TEAM, cli, fakeClock, git, makeProject, readyPlans, startHub } from "./team-helpers.mjs";
 
@@ -294,4 +297,43 @@ test("the lead stays on closeout while accepted work is not integrated", async (
   assert.doesNotMatch(lead.text ?? "", /Nothing waits for you/);
   assert.equal(closeoutFor(situation({ ...ctx, bus: project.bus() }), "ada"), null, "builders are not kept on closeout");
   assert.match((await call("delegator_next", { agent: "grace" })).text, /Nothing waits for you/);
+});
+
+test("Continue names the next open personal phase and the assigned folder boundary", async (t) => {
+  const p = setup(t);
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "grace", title: "Grace", phases: ["Draft the guide", "Edit the guide"], prompt: "Write docs/**." });
+  const look = () => situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+
+  const idle = await p.call("delegator_next", { agent: "ada" });
+  assert.equal(idle.step, null, "finished plans keep the idle next step");
+  assert.match(idle.text, /Nothing waits for you/);
+
+  const hint = continuePhaseFor(look(), "grace");
+  assert.equal(hint.kind, "continue");
+  assert.equal(hint.phase, "p1");
+  assert.deepEqual(hint.folders, ["docs/**"]);
+  assert.match(hint.text, /Continue with your next open phase p1: Draft the guide/);
+  assert.match(hint.text, /docs\/\*\*/);
+
+  const next = await p.call("delegator_next", { agent: "grace" });
+  assert.equal(next.step.kind, "continue");
+  assert.match(next.step.text, /Draft the guide/);
+  assert.match(next.step.text, /docs\/\*\*/);
+  assert.match(next.step.do, /delegator_phase/);
+
+  mkdirSync(join(p.root, ".delegator", "swarms"), { recursive: true });
+  writeFileSync(join(p.root, ".delegator", "swarms", "grace.json"), `${JSON.stringify({ version: 1, agentName: "grace", assignedFolders: ["docs/guide"], workers: [] }, null, 2)}\n`);
+  assert.deepEqual(continuePhaseFor(look(), "grace").folders, ["docs/guide"]);
+
+  p.say("ada", "@grace which page comes first?");
+  assert.equal((await p.call("delegator_next", { agent: "grace" })).step.kind, "answer", "a question still comes first");
+  const asked = p.messages().find((m) => /which page comes first/.test(m.content));
+  await p.call("delegator_reply", { agent: "grace", messageId: asked.id, text: "The start page." });
+
+  assignTask({ ...p.ctx, manifest: p.manifest(), bus: p.bus(), sender: "linus", receiver: "grace", taskId: "T3", content: "Write the guide" });
+  assert.equal((await p.call("delegator_next", { agent: "grace" })).step.kind, "start", "a tracked task still comes first");
+
+  markPhase({ ...p.ctx, manifest: p.manifest() }, { agent: "grace", plan: "grace", phase: "p1" });
+  markPhase({ ...p.ctx, manifest: p.manifest() }, { agent: "grace", plan: "grace", phase: "p2" });
+  assert.equal(continuePhaseFor(look(), "grace"), null);
 });
