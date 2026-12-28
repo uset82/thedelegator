@@ -16,23 +16,28 @@ import { buildTaskLedger } from "../lib/tasks.mjs";
 import {
   acceptTeamFile,
   activeLead,
+  activeLeaders,
   applyApproved,
   changeTeam,
   displayName,
   findMember,
+  isLeader,
   isYourTerminal,
   leadershipOf,
   loadTeam,
   modelMatches,
   openProposals,
+  parseHumanLeadershipDirective,
   proposeTeamChange,
   rememberTeam,
+  secondLeadOf,
   setStandIn,
   settleProposal,
   supervisionOf,
   teamFileNotice,
   undoTeamChange,
 } from "../lib/team.mjs";
+import { parseTeamWords } from "../lib/team-cli.mjs";
 import { noteWindow } from "../lib/presence.mjs";
 import { childEnv, eventually } from "./helpers.mjs";
 import { CLI, TEAM, atEnd, cli, makeProject, startHub, stop } from "./team-helpers.mjs";
@@ -212,7 +217,7 @@ test("you choose the team, everybody hears about it, and you can undo it", (t) =
   assert.deepEqual(project.manifest().agents.ada.owns, ["pages/**"]);
   assert.equal(leadershipOf(project.manifest()).lead, "grace");
   undoTeamChange(ctx);
-  assert.deepEqual(leadershipOf(project.manifest()), { lead: "linus", backup: "grace", reviewer: null, chosen: true });
+  assert.deepEqual(leadershipOf(project.manifest()), { lead: "linus", secondLead: null, backup: "grace", reviewer: null, chosen: true });
   assert.equal(project.manifest().agents.linus.role, "architect");
   undoTeamChange(ctx);
   assert.equal(leadershipOf(project.manifest()).lead, null);
@@ -373,4 +378,83 @@ test("an agent can't switch its own control off by editing the team file", (t) =
   acceptTeamFile(ctx);
   assert.equal(supervisionOf(loadTeam(ctx)).mode, "off");
   assert.equal(teamFileNotice(loadTeam(ctx)), null);
+});
+
+test("secondLead contract, team-cli aliases, and human Spanish/English leadership directives", (t) => {
+  const project = makeProject(t);
+  const ctx = ctxOf(project);
+
+  changeTeam({ ...ctx, change: { lead: "linus", secondLead: "grace", backup: "ada" } });
+  assert.equal(secondLeadOf(loadTeam(ctx)), "grace");
+  assert.deepEqual(activeLeaders(loadTeam(ctx), ctx), { primary: "linus", second: "grace", all: ["linus", "grace"] });
+  assert.equal(isLeader("linus", loadTeam(ctx), ctx), true);
+  assert.equal(isLeader("grace", loadTeam(ctx), ctx), true);
+  assert.equal(isLeader("ada", loadTeam(ctx), ctx), false);
+
+  // Unapproved disk edits to secondLead are ignored until approved.
+  editFile(project, (m) => (m.leadership.secondLead = "ada"));
+  assert.equal(secondLeadOf(loadTeam(ctx)), "grace");
+  assert.equal(teamFileNotice(loadTeam(ctx)).says.secondLead, "ada");
+  changeTeam({ ...ctx, change: { secondLead: "grace" } }); // keep
+
+  // Cannot equal lead; promoting secondLead to lead clears secondLead.
+  assert.throws(() => changeTeam({ ...ctx, change: { secondLead: "linus" } }), /already the delegator/);
+  changeTeam({ ...ctx, change: { lead: "grace" } });
+  assert.equal(leadershipOf(loadTeam(ctx)).lead, "grace");
+  assert.equal(secondLeadOf(loadTeam(ctx)), null);
+
+  // team-cli aliases
+  const m = loadTeam(ctx);
+  assert.deepEqual(parseTeamWords(["second-lead", "ada"], m), { secondLead: "ada" });
+  assert.deepEqual(parseTeamWords(["second-leader", "linus"], m), { secondLead: "linus" });
+  assert.deepEqual(parseTeamWords(["segundo-lider", "none"], m), { secondLead: "" });
+
+  // Natural-language Spanish & English human directives
+  assert.deepEqual(parseHumanLeadershipDirective("ahora tú serás el segundo leader", { targetAgent: "linus", manifest: m }), {
+    kind: "secondLead",
+    action: "appoint",
+    agent: "linus",
+    change: { secondLead: "linus" },
+  });
+  assert.deepEqual(parseHumanLeadershipDirective("@ada ahora tu eres el segundo lider!", { manifest: m }), {
+    kind: "secondLead",
+    action: "appoint",
+    agent: "ada",
+    change: { secondLead: "ada" },
+  });
+  assert.deepEqual(parseHumanLeadershipDirective("You are the second leader", { targetAgent: "ada", manifest: m }), {
+    kind: "secondLead",
+    action: "appoint",
+    agent: "ada",
+    change: { secondLead: "ada" },
+  });
+  assert.deepEqual(parseHumanLeadershipDirective("make linus second leader", { manifest: m }), {
+    kind: "secondLead",
+    action: "appoint",
+    agent: "linus",
+    change: { secondLead: "linus" },
+  });
+  assert.deepEqual(parseHumanLeadershipDirective("ya no eres el segundo leader", { targetAgent: "linus", manifest: m }), {
+    kind: "secondLead",
+    action: "revoke",
+    agent: null,
+    change: { secondLead: "" },
+  });
+  assert.deepEqual(parseHumanLeadershipDirective("you are no longer second leader", { targetAgent: "linus", manifest: m }), {
+    kind: "secondLead",
+    action: "revoke",
+    agent: null,
+    change: { secondLead: "" },
+  });
+  assert.deepEqual(parseHumanLeadershipDirective("you are the main delegator now", { targetAgent: "ada", manifest: m }), {
+    kind: "lead",
+    action: "appoint",
+    agent: "ada",
+    change: { lead: "ada" },
+  });
+
+  // Rejects questions, code fences, and unknown names
+  assert.equal(parseHumanLeadershipDirective("ahora tu seras el segundo leader?", { targetAgent: "linus", manifest: m }), null);
+  assert.equal(parseHumanLeadershipDirective("```\nYou are the second leader\n```", { targetAgent: "linus", manifest: m }), null);
+  assert.equal(parseHumanLeadershipDirective("make nobody second leader", { manifest: m }), null);
 });

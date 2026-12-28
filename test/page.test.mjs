@@ -434,3 +434,22 @@ test("/api/chat attaches active-plan-scoped token usage summary without USD and 
   }
 });
 
+test("POST /api/chat applies human natural-language second-leader directives immediately without proposals", async (t) => {
+  const { you, project } = await open(t);
+  assert.equal(project.manifest().leadership.lead, "linus");
+  assert.equal(project.manifest().leadership.secondLead ?? null, null);
+
+  const inDirectChat = await you("/api/chat", { chat: "grace", text: "ahora tú serás el segundo leader" });
+  assert.equal(inDirectChat.status, 200, inDirectChat.text);
+  assert.equal(project.manifest().leadership.secondLead, "grace");
+
+  const inEveryone = await you("/api/chat", { chat: "everyone", text: "@ada ahora tu eres el segundo lider" });
+  assert.equal(inEveryone.status, 200, inEveryone.text);
+  assert.equal(project.manifest().leadership.secondLead, "ada");
+
+  const revoke = await you("/api/chat", { chat: "ada", text: "ya no eres el segundo leader" });
+  assert.equal(revoke.status, 200, revoke.text);
+  assert.equal(project.manifest().leadership.secondLead ?? null, null);
+});
+
+
