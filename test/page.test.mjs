@@ -16,6 +16,8 @@ import { CODEX_CONNECTOR } from "../lib/connectors/codex-app-server.mjs";
 import { grantConsent } from "../lib/consent.mjs";
 import { correct } from "../lib/guidance.mjs";
 import { ANSWERS, openPermission, readPermission } from "../lib/permissions.mjs";
+import { writePlan } from "../lib/plans.mjs";
+import { recordProjectUsage } from "../lib/project-usage.mjs";
 import { canWake, wake } from "../lib/wake.mjs";
 import { TEAM, git, makeProject, startHub } from "./team-helpers.mjs";
 
@@ -369,3 +371,66 @@ rl.on("line", (line) => {
   assert.equal(view.team.reaEngine.catalogCount, 1);
   assert.ok(view.team.members.every((m) => m.reaMode === "Engine gateway" || m.reaMode === "Direct + engine"));
 });
+
+test("/api/chat attaches active-plan-scoped token usage summary without USD and stays none when empty", async (t) => {
+  const { get, project, where } = await open(t);
+  const emptyView = (await get("/api/chat")).json;
+  assert.equal(emptyView.usageSummary.totalTokens, null);
+  assert.equal(emptyView.usageSummary.coverage, "none");
+  assert.equal(emptyView.usageSummary.samples, 0);
+  assert.equal("usd" in emptyView.usageSummary, false);
+  assert.equal("cost" in emptyView.usageSummary, false);
+
+  const manifest = project.manifest();
+  recordProjectUsage({
+    ...where,
+    manifest,
+    sample: {
+      sampleId: "pre-plan-1",
+      agent: "ada",
+      source: "api",
+      scope: "turn",
+      kind: "delta",
+      ts: "2026-01-01T10:00:00.000Z",
+      inputTokens: 900,
+      outputTokens: 100,
+    },
+  });
+
+  const mainPlan = writePlan(
+    { ...where, manifest },
+    { sender: "linus", for: "main", title: "Thermometer wave", phases: ["p1 Verify forecast", "p2 Closeout"] },
+  );
+  writePlan(
+    { ...where, manifest },
+    { sender: "linus", for: "ada", title: "Ada personal wave", phases: ["p1 Build widget", "p2 Run tests"] },
+  );
+
+  const afterStartIso = new Date(Date.parse(mainPlan.writtenAt) + 1000).toISOString();
+  recordProjectUsage({
+    ...where,
+    manifest,
+    sample: {
+      sampleId: "active-plan-1",
+      agent: "ada",
+      source: "api",
+      scope: "turn",
+      kind: "delta",
+      ts: afterStartIso,
+      inputTokens: 300,
+      outputTokens: 200,
+    },
+  });
+
+  const activeView = (await get("/api/chat")).json;
+  assert.equal(activeView.usageSummary.totalTokens, 500, "counts only usage since the active plan wave started");
+  assert.equal(activeView.usageSummary.inputTokens, 300);
+  assert.equal(activeView.usageSummary.outputTokens, 200);
+  assert.equal(activeView.usageSummary.samples, 1);
+  assert.equal(activeView.usageSummary.from, mainPlan.writtenAt);
+  assert.ok(["partial", "complete"].includes(activeView.usageSummary.coverage));
+  if (activeView.plans?.forecast) {
+    assert.equal(activeView.plans.forecast.tokensSpent, 500);
+  }
+});
+
