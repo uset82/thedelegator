@@ -12,6 +12,20 @@ being built. Its own files stay in `.delegator/`.
   A member row can edit the display name, hook compatibility and logo URL, and
   can ask to find the logo online. The page only shows logos served from this PC.
 
+## Work
+
+- Ask for planned work with `delegator request-assignment`. The delegator groups
+  requests with `delegator resolve-request`.
+- Check only your lane: `delegator check --staged|--working-tree|--sha=<commit>`
+  and `delegator stage --lane`.
+- `delegator preview` asks for WIP notes. It cannot be accepted.
+- Deliver a real commit. An older ancestor of the latest delivery is refused
+  unless you pass replace and a reason.
+- Guidance (`--type=guidance`) opens no reply duty. `@supervisor` reaches the
+  delegator you chose.
+- After acceptance the builder sees **Accepted · you can stop**. Integration is
+  a separate fast-forward of the approved development branch. `main` stays put.
+
 ## Storage
 
 Plans, fetched logos and other hub files stay in `.delegator/`. Put that folder

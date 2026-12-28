@@ -78,6 +78,11 @@ assigned ─► received ─► starting ─► working ─► delivered ─► 
    than the one delivered, is kept in the history but changes nothing. The latest
    decision on the latest delivery is the one that counts. Requesting changes on
    one of two open deliveries never reopens the other.
+   A delivery resolves `HEAD` or the given SHA once in that checkout and refuses
+   a missing object. The same SHA with the same tests, while the review is open,
+   returns the first delivery. An older ancestor of the latest SHA is refused
+   unless the sender passes replace and a reason. A `preview` is not a delivery
+   and cannot be accepted.
    Only the lead, a co-lead, the owner, or whoever assigned the task can close a
    review; an agent's decision on its own delivery never counts.
 2. **Three different greens.** *Tests passed* is part of the delivery,
@@ -191,6 +196,13 @@ delegator connect codex            # leave running: starts Codex's assigned turn
 # the delegator adds --from=<its name>; without it, you sign in your own terminal
 delegator assign --to=codex --task=G1 --text="verify in Chromium that restoring a favourite keeps the bass draft"
 delegator decide --task=G1 --agent=codex --verdict=accepted
+
+# a builder who finished planned groundwork asks to be assigned
+delegator request-assignment --agent=codex --task=G1 --phase=<phase uid>
+delegator resolve-request --requests=<id>,<id> --action=assign --task=G1 --to=codex
+
+# early feedback, not a delivery
+delegator preview --agent=codex --task=G1 --text="draft of the restore path"
 
 # agent (or the MCP tools delegator_receipt / delegator_deliver)
 delegator deliver --agent=codex --task=G1 --sha=HEAD --test-cmd="npx playwright test garden" --test-result=passed --untested="Firefox"

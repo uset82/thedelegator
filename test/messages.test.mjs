@@ -16,7 +16,7 @@ import { deriveAgentLifecycle, extractTaskId } from "../lib/board.mjs";
 import { cancelRequest, postMessage, routeMessage } from "../lib/chat.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { extractTaskIdFromMessage, loadPersistedTasks, upsertTask } from "../lib/tasks.mjs";
-import { stillOwed } from "../lib/obligations.mjs";
+import { situation, stillOwed } from "../lib/obligations.mjs";
 import { requestsIn } from "../lib/threads.mjs";
 import { verifyAgentWork } from "../lib/verifier.mjs";
 import { childEnv } from "./helpers.mjs";
@@ -70,11 +70,12 @@ test("the installers register Claude Code where it reads, and prompts start with
 });
 
 test("a delivery is reviewed by somebody else than its author", (t) => {
-  const project = makeProject(t, { manifest: led({ leadership: { lead: "linus", backup: "grace" } }) });
+  const project = makeProject(t, { manifest: led({ leadership: { lead: "linus", backup: "grace" } }), repo: true });
   const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const sha = git(project.root, "rev-parse", "HEAD");
   const deliver = (sender, receiver, taskId, extra = {}) => {
     assignTask({ ...ctx, sender, receiver, taskId, content: "work", ...extra });
-    return deliverAssignment({ ...ctx, agent: receiver, taskId, sha: "abcdef1", tests: { command: "npm test", result: "passed" } }).receiver;
+    return deliverAssignment({ ...ctx, agent: receiver, taskId, sha, tests: { command: "npm test", result: "passed" } }).receiver;
   };
   assert.equal(deliver("linus", "linus", "T1"), "grace", "the delegator's own work goes to the backup");
   assert.equal(deliver("human", "ada", "T2"), "linus", "a task you gave is reviewed by your delegator");
@@ -84,15 +85,15 @@ test("a delivery is reviewed by somebody else than its author", (t) => {
 
   const chosen = { ...ctx, manifest: led({ leadership: { lead: "linus", reviewer: "grace" } }) };
   assignTask({ ...chosen, sender: "linus", receiver: "ada", taskId: "T6", content: "work" });
-  assert.equal(deliverAssignment({ ...chosen, agent: "ada", taskId: "T6", sha: "abcdef1" }).receiver, "grace", "the reviewer you chose");
+  assert.equal(deliverAssignment({ ...chosen, agent: "ada", taskId: "T6", sha }).receiver, "grace", "the reviewer you chose");
 
   const alone = { ...ctx, manifest: led({ leadership: { lead: "linus" } }) };
   assignTask({ ...alone, sender: "linus", receiver: "linus", taskId: "T7", content: "work" });
-  assert.equal(deliverAssignment({ ...alone, agent: "linus", taskId: "T7", sha: "abcdef1" }).receiver, "human", "with nobody else, you");
+  assert.equal(deliverAssignment({ ...alone, agent: "linus", taskId: "T7", sha }).receiver, "human", "with nobody else, you");
 
   const nobody = { ...ctx, manifest: led({ leadership: { lead: "", backup: "grace" } }) };
   assignTask({ ...nobody, sender: "human", receiver: "ada", taskId: "T8", content: "work" });
-  assert.equal(deliverAssignment({ ...nobody, agent: "ada", taskId: "T8", sha: "abcdef1" }).receiver, "human", "without a delegator there is nobody to back up, so you review");
+  assert.equal(deliverAssignment({ ...nobody, agent: "ada", taskId: "T8", sha }).receiver, "human", "without a delegator there is nobody to back up, so you review");
 });
 
 const life = (messages) => deriveAgentLifecycle({ messages, agentNames: ["ada", "linus", "grace"], architectName: "linus" });
@@ -135,9 +136,10 @@ test("only the one who was asked answers a question", () => {
 });
 
 test("approving and assigning from the page is tracked, and signed by you", async (t) => {
-  const project = makeProject(t, { manifest: led() });
+  const project = makeProject(t, { manifest: led(), repo: true });
   const hub = await startHub(t, project);
   const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const sha = git(project.root, "rev-parse", "HEAD");
   const page = (body) => hub.call("POST", "/api/message", body, { as: "page" });
 
   const given = await page({ sender: "linus", receiver: "ada", type: "task_assign", taskId: "P7", content: "Build the page" });
@@ -145,7 +147,7 @@ test("approving and assigning from the page is tracked, and signed by you", asyn
   assert.equal(given.json.message.sender, "human", "the page can't sign as somebody else");
   const mine = () => buildAttention(ctx).assignments.find((a) => a.taskId === "P7");
   assert.equal(mine()?.agent, "ada");
-  deliverAssignment({ ...ctx, agent: "ada", taskId: "P7", sha: "abcdef1", tests: { command: "npm test", result: "passed" } });
+  deliverAssignment({ ...ctx, agent: "ada", taskId: "P7", sha, tests: { command: "npm test", result: "passed" } });
   hub.bus.syncFromDisk?.();
 
   const said = await page({ sender: "linus", receiver: "ada", type: "review_decision", taskId: "P7", verdict: "accepted", content: "Good" });
@@ -365,11 +367,12 @@ test("nobody signs as you, and what a sender adds to a message can't change what
 });
 
 test("a decision stays valid when you change the team", (t) => {
-  const project = makeProject(t, { manifest: led({ leadership: { lead: "linus", backup: "grace" } }) });
+  const project = makeProject(t, { manifest: led({ leadership: { lead: "linus", backup: "grace" } }), repo: true });
   const ctx = { repoRoot: project.root, storageDir: project.storageDir };
   const team = project.manifest();
+  const sha = git(project.root, "rev-parse", "HEAD");
   assignTask({ ...ctx, manifest: team, sender: "human", receiver: "ada", taskId: "T1", content: "work" });
-  deliverAssignment({ ...ctx, manifest: team, agent: "ada", taskId: "T1", sha: "abcdef1" });
+  deliverAssignment({ ...ctx, manifest: team, agent: "ada", taskId: "T1", sha });
   assert.throws(() => decideDelivery({ ...ctx, manifest: team, sender: "grace", taskId: "T1", agent: "ada", verdict: "accepted" }), /Only the lead/, "the backup waits its turn");
   decideDelivery({ ...ctx, manifest: team, sender: "linus", taskId: "T1", agent: "ada", verdict: "accepted" });
   const later = led({ leadership: { lead: "grace" } });
@@ -413,4 +416,67 @@ test("outside a project the tools say what to do, and find the project through t
   send({ id: 3, method: "tools/call", params: say });
   assert.equal((await next()).result.structuredContent.receiver, "linus");
   assert.equal(project.messages().length, 1);
+});
+
+test("@supervisor, @delegator and @lead reach the chosen delegator, unless a member owns that name", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { post } = door(project);
+  const to = (text, extra = {}) => post({ from: "ada", text, type: "question", ...extra }).metadata.to;
+  assert.deepEqual(to("@supervisor which login?"), ["linus"]);
+  assert.deepEqual(to("need a decision", { to: "delegator" }), ["linus"]);
+  assert.deepEqual(to("need a decision", { to: "lead" }), ["linus"]);
+  assert.deepEqual(post({ from: "ada", text: "@human please look", type: "question" }).metadata.to, ["human"]);
+  assert.deepEqual(post({ from: "ada", text: "for you", to: "human", type: "question" }).metadata.to, ["human"]);
+
+  const named = {
+    ...led(LED),
+    agents: { ...led().agents, supervisor: { role: "builder", branch: "main", owns: ["notes/**"], title: "Keeps notes" } },
+  };
+  const other = door(project, named);
+  assert.deepEqual(other.post({ from: "ada", text: "@supervisor the notes?", type: "question" }).metadata.to, ["supervisor"]);
+
+  const vacant = door(project, led({ leadership: { lead: "" }, shared: { owner: "", paths: [] } }));
+  assert.deepEqual(vacant.post({ from: "ada", text: "@supervisor which login?", type: "question" }).metadata.to, ["human"]);
+});
+
+test("guidance opens no reply duty and closes no open question", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { post, bus } = door(project);
+  const first = post({ from: "ada", text: "@linus which login?", type: "question" });
+  const second = post({ from: "grace", text: "@linus which page?", type: "question" });
+  const waiting = () => requestsIn(bus.messages, { lead: "linus", members: ["ada", "linus", "grace"] }).filter((r) => r.waiting.length).map((r) => r.msg.id);
+  assert.deepEqual(waiting(), [first.id, second.id]);
+
+  const none = post({ from: "linus", text: "Use the new login.", type: "guidance", to: "ada" });
+  assert.equal(none.metadata.kind, "guidance");
+  assert.deepEqual(none.metadata.to, []);
+  assert.equal(none.metadata.replyTo, undefined);
+  assert.deepEqual(waiting(), [first.id, second.id]);
+
+  post({ from: "linus", text: "Keep both pages for now.", type: "guidance", to: ["ada", "grace"] });
+  assert.deepEqual(waiting(), [first.id, second.id]);
+  const s = situation({ repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest(), bus });
+  assert.equal(s.duties.filter((d) => d.kind === "answer" && d.messageId === none.id).length, 0);
+});
+
+test("resolves closes only the named questions, and a repeat writes nothing new", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { post, route, bus } = door(project);
+  const q1 = post({ from: "ada", text: "@linus which login for DS-CH2?", type: "question", taskId: "DS-CH2" });
+  const q2 = post({ from: "ada", text: "@linus which tests for DS-CH2?", type: "question", taskId: "DS-CH2" });
+  const other = post({ from: "grace", text: "@linus is the guide ready?", type: "question" });
+  const waiting = () => requestsIn(bus.messages, { lead: "linus", members: ["ada", "linus", "grace"] }).filter((r) => r.waiting.length).map((r) => r.msg.id);
+
+  const answer = post({ from: "linus", text: "Use the new login and npm test.", to: "ada", resolves: [q1.id, q2.id] });
+  assert.deepEqual(answer.metadata.resolves, [q1.id, q2.id]);
+  assert.deepEqual(waiting(), [other.id]);
+
+  const before = bus.messages.length;
+  const again = post({ from: "linus", text: "Use the new login and npm test.", to: "ada", resolves: [q1.id, q2.id] });
+  assert.equal(again.id, answer.id);
+  assert.equal(bus.messages.length, before);
+
+  const assigned = route({ sender: "linus", receiver: "ada", type: "task_assign", taskId: "DS-CH2", content: "Build the chapter", resolves: [other.id] });
+  assert.deepEqual(assigned.message.metadata.resolves, [other.id]);
+  assert.deepEqual(waiting(), []);
 });

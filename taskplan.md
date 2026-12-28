@@ -14,6 +14,10 @@ model, and the time.
 Each IDE has a personal plan in the **IDE / Model Tasks** folder, with its model
 badge, markable phases, and a **Personal Prompt** card with **Copy prompt**.
 
+A builder who finished planned groundwork asks with `delegator request-assignment`.
+The request stays `requested` until the delegator assigns, links or declines it.
+A phase keeps a stable `uid` when the plan is reordered.
+
 ## Team
 
 On **Team**, the name you type is kept as you wrote it. Hook compatibility is

@@ -7,8 +7,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { postMessage } from "../lib/chat.mjs";
 import { allow } from "../lib/guidance.mjs";
+import { mailMarks, readUnreadForAgent, waitForNewMessages } from "../lib/mail-state.mjs";
+import { situation, waitsFor } from "../lib/obligations.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
-import { noteWindow, presenceOf, seenAt } from "../lib/presence.mjs";
+import { markSeen, noteWindow, presenceOf, seenAt } from "../lib/presence.mjs";
 import { cliCommand } from "../lib/prompts.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { rememberTeam } from "../lib/team.mjs";
@@ -192,4 +194,76 @@ test("a delegator that isn't there yet doesn't make a closed one look disobedien
   await p.server().callTool("delegator_send", { sender: "ada", receiver: "all", content: "still here" });
   const kinds = p.messages().filter((m) => m.sender === "delegator").map((m) => m.metadata.kind);
   assert.deepEqual(kinds, ["moved"], "it moved to Linus, and nobody was held");
+});
+
+test("next lists an unanswered outgoing question instead of only saying nothing waits", async (t) => {
+  const p = setup(t);
+  const q = p.say("ada", "@linus which login do we keep?", { type: "question" });
+  const s = situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+  const asked = s.outgoingQuestions("ada");
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].messageId, q.id);
+  assert.equal(asked[0].waitingOn, "linus");
+  assert.match(waitsFor(s, "ada").join(" "), /Waiting on Linus for your question \(\d+m\):/);
+  const next = await p.call("delegator_next", { agent: "ada" });
+  assert.match(next.text ?? "", /Waiting on Linus for your question/);
+});
+
+test("mail-state peek, pagination and wait agree with seen, and reading a question leaves the duty", async (t) => {
+  const p = setup(t);
+  const a = p.say("linus", "one", { to: "grace" });
+  const b = p.say("linus", "two", { to: "grace" });
+  const c = p.say("ada", "@grace which page comes first?", { type: "question" });
+  const before = mailMarks(p.storageDir, p.root, "grace");
+
+  const peeked = readUnreadForAgent(p.storageDir, p.root, "grace", { peek: true, limit: 1 });
+  assert.equal(peeked.length, 1);
+  assert.equal(peeked[0].id, a.id);
+  assert.deepEqual(mailMarks(p.storageDir, p.root, "grace"), before, "peek writes nothing");
+
+  const first = readUnreadForAgent(p.storageDir, p.root, "grace", { limit: 1 });
+  assert.deepEqual(first.map((m) => m.id), [a.id]);
+  const rest = readUnreadForAgent(p.storageDir, p.root, "grace", { peek: true, limit: 10 });
+  assert.deepEqual(rest.map((m) => m.id), [b.id, c.id], "pagination never drops skipped items");
+
+  const page = readUnreadForAgent(p.storageDir, p.root, "grace", { limit: 10 });
+  assert.deepEqual(page.map((m) => m.id), [b.id, c.id]);
+  assert.ok(seenAt(p.ctx, c.id, "grace"), "reading marks the mail delivered");
+  const s = situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+  assert.ok(s.duties.some((d) => d.kind === "answer" && d.messageId === c.id && d.who === "grace"), "the answer duty stays until it is answered");
+
+  markSeen(p.ctx, { agent: "grace", ids: [c.id] });
+  const replay = await waitForNewMessages(p.storageDir, p.root, "grace", { timeoutSec: 1, peek: true });
+  assert.equal(replay.timedOut, true);
+  assert.deepEqual(replay.messages, []);
+
+  const waiting = waitForNewMessages(p.storageDir, p.root, "grace", { timeoutSec: 5 });
+  p.say("linus", "arrived while waiting", { to: "grace" });
+  const woke = await waiting;
+  assert.equal(woke.timedOut, false);
+  assert.equal(woke.messages.length, 1);
+  assert.match(woke.messages[0].content, /arrived while waiting/);
+});
+
+test("mail-state wait can be cancelled, survives a restart, and keeps two consumers apart", async (t) => {
+  const p = setup(t);
+
+  const stop = new AbortController();
+  const cancelled = waitForNewMessages(p.storageDir, p.root, "ada", { timeoutSec: 5, peek: true, signal: stop.signal });
+  stop.abort();
+  const stopped = await cancelled;
+  assert.equal(stopped.timedOut, true);
+  assert.deepEqual(stopped.messages, []);
+
+  p.say("linus", "for everybody", { to: "all" });
+  const graceFirst = readUnreadForAgent(p.storageDir, p.root, "grace");
+  assert.equal(graceFirst.length, 1);
+  const adaStill = readUnreadForAgent(p.storageDir, p.root, "ada", { peek: true });
+  assert.equal(adaStill.length, 1, "one consumer does not hide mail from the other");
+
+  const afterRestart = readUnreadForAgent(p.storageDir, p.root, "grace", { peek: true });
+  assert.deepEqual(afterRestart, [], "consumed mail stays consumed after a restart");
+  const replay = await waitForNewMessages(p.storageDir, p.root, "grace", { timeoutSec: 1, peek: true });
+  assert.equal(replay.timedOut, true);
+  assert.deepEqual(replay.messages, []);
 });

@@ -75,6 +75,12 @@ moves to the new one.
 - **Write without a name** and your delegator answers.
 - **`@name`** and that IDE has to answer. **`@all`** asks each one for a short
   answer. The box always shows who gets your message.
+- **`@supervisor`**, **`@delegator`** and **`@lead`** reach whoever you chose as
+  delegator. If a member is actually named one of those words, that member gets
+  it. **`@human`** stays with you.
+- **`--type=guidance`** (or `delegator say --type=guidance`) is news: it opens
+  no reply duty and closes no open question. A linked answer can close only the
+  questions it names with `--resolves=<id>,<id>`.
 - **Under each request** you see one line per IDE: not seen yet, working, done,
   needs you, or stopped.
 - **What an IDE asks you** waits above the box. What you write there answers it.
@@ -281,7 +287,10 @@ Each IDE gets these as tools (MCP), and has the same in the terminal.
 | `delegator_send` | `delegator say --from=<name> --to=<name> --text="…"` | ask or tell somebody, or ask for files with `--needs="docs/x.md"` |
 | `delegator_receipt` | `delegator receipts ack …` | say that a task is started, or what blocks it: whoever can help is asked |
 | `delegator_deliver` | `delegator deliver …` | hand in a commit with its tests |
+| | `delegator request-assignment --agent=<name> --task=<id>` | ask to be assigned planned work |
+| | `delegator preview --agent=<name> --task=<id>` | ask for WIP feedback; a preview is never accepted |
 | `delegator_assign` | `delegator assign …` | give out a task |
+| | `delegator resolve-request --requests=<ids> --action=assign` | group, link or decline pending requests |
 | `delegator_decide` | `delegator decide …` | accept a delivery, or ask for changes |
 | `delegator_phase` | `delegator phase <p1>` | mark one of its own phases done |
 | `delegator_plans` | `delegator plans` | the main plan and each personal plan |
@@ -307,5 +316,35 @@ And for you, your delegator, and the backup while it leads:
 | `delegator_release` | `delegator release <name> --text="…"` | end a hold |
 | `delegator_allow` | `delegator allow <name> <files> --minutes=60` | open somebody else's files for a while |
 | `delegator_plan` | `delegator plan --for=main --title="…" --phases="a\|b"` | write the main plan, or one IDE's plan with `--for=<name>` |
+
+## Checks, lanes, and a blocked push
+
+`delegator check` without flags still reads the whole branch. For one IDE's
+own work:
+
+```bash
+delegator check --staged --agent=<name>
+delegator check --working-tree --agent=<name>
+delegator check --sha=<commit> --agent=<name>
+delegator stage --lane --agent=<name>
+```
+
+`--mine` keeps a branch check to that IDE's files. `stage --lane` stages only
+those files. A WIP preview is not a delivery: `delegator decide --verdict=accepted`
+cannot close it.
+
+A delivery names a commit that exists in that checkout. The same SHA and the
+same tests, while the review is still open, return the first delivery. An older
+ancestor of the latest delivery is refused unless `--replace` and a reason are
+given.
+
+Only you choose the development branch. `delegator integrate` previews the
+candidate, checks it in a spare worktree, and fast-forwards that branch. It
+never updates `main`, never force-pushes, and never writes a tag. If the push
+drops, read the remote before trying again. If the remote moved, stop.
+
+Each IDE's connection has three tiers: files on disk, a live session, and
+whether that IDE can wake. `delegator doctor` and the Team screen say which
+tier is missing and the fallback: poll with `delegator inbox` or `delegator wait`.
 
 Tracked tasks, step by step: [v2-contract.md](v2-contract.md).
