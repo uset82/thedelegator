@@ -26,6 +26,14 @@ denominator. The Main Plan overlay stays lead-verified after the delegator
 checks the exact SHA and tests. If the two percents diverge, review is pending.
 Phase percent is plan progress, never remote Git integration.
 
+When an IDE finishes every personal-plan phase, **Tasks** and **Home** show
+green **Done** on that IDE's personal-plan card, its per-IDE thermometer row,
+and its Home chip. A one-shot CSS confetti burst plays only when an open page
+sees unfinished become finished. Reload keeps **Done** and does not replay
+the burst. Reopening a phase hides **Done**. Reduced motion keeps **Done**
+and skips the burst. Empty plans stay without **Done**. This is plan
+completion, never Git integration.
+
 The same view shows labeled estimates: elapsed time, time left from the median
 phase duration once at least two phases have `doneAt`, and a token forecast
 `tokensSpent / (mercuryPercent / 100)`. Tokens only, never USD. Missing usage

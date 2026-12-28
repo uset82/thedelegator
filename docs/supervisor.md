@@ -67,6 +67,14 @@ Open **Team** in the page, or write it where you are:
   checking the exact SHA and tests. If the mercury and the overlay diverge,
   review is still pending. Phase percent is plan progress, never remote Git
   integration.
+- When an IDE finishes every personal-plan phase, **Tasks** and **Home** show
+  green **Done** on that IDE's personal-plan card, its per-IDE thermometer
+  row, and its Home chip. The page plays a one-shot CSS confetti burst only
+  when an open page sees that plan go from unfinished to finished. Reload
+  keeps **Done** and does not replay the burst. Reopening a phase hides
+  **Done**. `prefers-reduced-motion` keeps **Done** and skips the burst.
+  Empty plans stay without **Done**. This marks plan completion, never Git
+  integration.
 - The same card shows honest estimates, labeled as estimates: **Elapsed**;
   **Time left**, the median duration of completed personal phases once at
   least two of them have `doneAt`; and a **Token forecast**,

@@ -244,6 +244,16 @@ The Main Plan overlay is a second number. The delegator marks a main-plan
 phase only after checking the exact SHA and tests. If the mercury and that
 overlay diverge, review is pending. Neither percent is remote Git integration.
 
+When an IDE finishes every personal-plan phase (`complete` on that
+`planForecast().perIde` row: `total > 0` and `done === total`), **Tasks** and
+**Home** show green **Done** on the personal-plan card, the per-IDE
+thermometer row, and the Home chip. A one-shot CSS confetti burst plays only
+when an open page sees unfinished become finished. Reload keeps **Done** and
+does not replay the burst. Reopening a phase with `--undo` or `done=false`
+hides **Done**. `prefers-reduced-motion` keeps **Done** and skips the burst.
+Empty plans stay without **Done**. This is plan completion, never Git
+integration.
+
 Estimates stay labeled as estimates:
 
 - **Elapsed** is wall time since the plan started, or until the last `doneAt`

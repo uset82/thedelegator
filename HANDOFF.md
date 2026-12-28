@@ -18,6 +18,12 @@ being built. Its own files stay in `.delegator/`.
   after two `doneAt` values, and the token forecast
   `tokensSpent / (mercuryPercent / 100)` are labeled estimates, tokens only,
   with `no data` or `partial` when usage is missing or incomplete.
+  When an IDE finishes every personal-plan phase, **Tasks** and **Home** show
+  green **Done** on the personal-plan card, the per-IDE thermometer row, and
+  the Home chip. A one-shot CSS confetti burst plays only on unfinished to
+  finished. Reload keeps **Done** and does not replay the burst. Reopening a
+  phase hides **Done**. Reduced motion keeps **Done** and skips the burst.
+  This is plan completion, not Git integration.
 - **Team**: type any name. Hook compatibility defaults to None / MCP only.
   A member row can edit the display name, hook compatibility and logo URL, and
   can ask to find the logo online. The page only shows logos served from this PC.

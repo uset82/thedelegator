@@ -99,6 +99,18 @@ test("the supervisor guide keeps the delegator on closeout", () => {
   assert.match(guide, /local rule files each IDE reads/);
 });
 
+test("operating docs describe Done, confetti, reopen, reload, and reduced motion", () => {
+  for (const doc of ["docs/supervisor.md", "docs/v2-contract.md", "taskplan.md", "HANDOFF.md"]) {
+    const text = read(doc);
+    assert.match(text, /Done/, doc);
+    assert.match(text, /confetti/, doc);
+    assert.match(text, /[Rr]eload\s+keeps/, doc);
+    assert.match(text, /[Rr]eopen/, doc);
+    assert.match(text, /reduced[- ]motion|prefers-reduced-motion/i, doc);
+    assert.match(text, /Git\s+integration/, doc);
+  }
+});
+
 test("no document names a boss for you", () => {
   for (const doc of DOCS) {
     const text = read(doc);
