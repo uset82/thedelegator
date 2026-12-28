@@ -12,20 +12,23 @@ import { reportTask } from "../lib/guidance.mjs";
 import { situation } from "../lib/obligations.mjs";
 import { ANSWERS, openPermission } from "../lib/permissions.mjs";
 import { markSeen } from "../lib/presence.mjs";
-import { TEAM, fakeClock, makeProject } from "./team-helpers.mjs";
+import { TEAM, fakeClock, git, makeProject } from "./team-helpers.mjs";
 
 const led = { ...structuredClone(TEAM), leadership: { lead: "linus", backup: "grace" } };
 
 /** A project where every message comes one minute after the last one. */
 function start(t, { manifest = led } = {}) {
-  const project = makeProject(t, { manifest });
+  const project = makeProject(t, { manifest, repo: true });
   const where = { repoRoot: project.root, storageDir: project.storageDir };
   const clock = fakeClock(t);
+  const headSha = git(project.root, "rev-parse", "HEAD");
   const now = () => ({ ...where, manifest: project.manifest(), bus: project.bus() });
   const work = () => ({ ...where, manifest: project.manifest() });
   return {
     where,
     clock,
+    root: project.root,
+    headSha,
     now,
     say(from, text, extra = {}) {
       clock.minutes(1);
@@ -39,7 +42,7 @@ function start(t, { manifest = led } = {}) {
       return assignTask({ ...work(), sender, receiver, taskId, content });
     },
     begin: (agent, taskId) => (clock.minutes(1), acknowledgeAssignment({ ...work(), agent, taskId, state: "started" })),
-    deliver(agent, taskId, sha, content) {
+    deliver(agent, taskId, sha = headSha, content) {
       clock.minutes(1);
       return deliverAssignment({ ...work(), agent, taskId, sha, branch: `feat/${taskId}`, tests: { command: "npm test", result: "passed", passed: 24 }, ...(content && { content }) });
     },
@@ -181,14 +184,14 @@ test("a long conversation comes in parts, and you can go to an old message", (t)
 });
 
 test("a delivery is a card: the work, its tests, its commit and what the reviewer said", (t) => {
-  const { give, begin, deliver, decide, view } = start(t);
+  const { give, begin, deliver, decide, view, headSha } = start(t);
   give("ada", "PAGE-1", "Build the new page");
   begin("ada", "PAGE-1");
-  const one = deliver("ada", "PAGE-1", "abcdef1234567", "The page is ready.");
+  const one = deliver("ada", "PAGE-1", headSha, "The page is ready.");
   let card = view().items.find((i) => i.delivery);
   assert.equal(card.text, "The page is ready.", "commit and tests have places of their own");
   assert.equal(card.delivery.title, "Build the new page");
-  assert.equal(card.delivery.commit, "abcdef1");
+  assert.equal(card.delivery.commit, headSha.slice(0, 7));
   assert.deepEqual([card.delivery.tests.ok, card.delivery.tests.command], [true, "npm test"]);
   assert.deepEqual([card.delivery.state, card.delivery.text, card.delivery.yours], ["waiting", "Waits for Linus's review", false]);
   assert.deepEqual(view().tasks.map(({ id, who, group }) => [id, who, group]), [["PAGE-1", "ada", "open"]], "delivered isn't done yet");
@@ -199,7 +202,7 @@ test("a delivery is a card: the work, its tests, its commit and what the reviewe
   const said = view().items.at(-1);
   assert.deepEqual([said.text, said.verdict.say], ["The title is missing.", "Asked for changes in PAGE-1"]);
 
-  const two = deliver("ada", "PAGE-1", "1234567abcdef", "Now with the title.");
+  const two = deliver("ada", "PAGE-1", headSha, "Now with the title.");
   decide("linus", "ada", "PAGE-1", two.deliveryId, "accepted", "Approved.");
   assert.equal(item(view(), two.deliveryId).delivery.text, "Linus accepted it");
   assert.equal(view().items.at(-1).text, "", "a bare yes needs no words, the line under it says it");
@@ -292,43 +295,43 @@ test("how an answer was checked is one line, with the tool as it was named", (t)
 });
 
 test("an accepted task tells its builder they can stop, and the team it awaits integration", (t) => {
-  const { give, begin, deliver, decide, now, snap, view } = start(t);
+  const { give, begin, deliver, decide, now, snap, view, headSha } = start(t);
   give("ada", "PAGE-1", "Build the new page");
   begin("ada", "PAGE-1");
-  const one = deliver("ada", "PAGE-1", "abcdef1234567", "The page is ready.");
+  const one = deliver("ada", "PAGE-1", headSha, "The page is ready.");
   decide("linus", "ada", "PAGE-1", one.deliveryId, "accepted", "Approved.");
   const a = snap().work.find((x) => x.taskId === "PAGE-1");
   assert.equal(taskStateFor(snap(), a, { viewer: "ada" }).text, "Accepted · you can stop");
-  assert.equal(taskStateFor(snap(), a, { viewer: "human" }).text, "Awaiting confirmation on feat/PAGE-1");
-  assert.equal(view().tasks.find((x) => x.id === "PAGE-1").text, "Awaiting confirmation on feat/PAGE-1");
+  assert.equal(taskStateFor(snap(), a, { viewer: "human" }).text, `Verified on main @ ${headSha.slice(0, 7)}`);
+  assert.equal(view().tasks.find((x) => x.id === "PAGE-1").text, `Verified on main @ ${headSha.slice(0, 7)}`);
 
   // Without a branch named on the delivery it stays the plain words.
   give("ada", "PAGE-2", "Write the notes");
-  const plain = deliverAssignment({ ...now(), agent: "ada", taskId: "PAGE-2", sha: "3333333333333333333333333333333333333333", tests: { command: "npm test", result: "passed" } });
+  const plain = deliverAssignment({ ...now(), agent: "ada", taskId: "PAGE-2", sha: headSha, tests: { command: "npm test", result: "passed" } });
   decide("linus", "ada", "PAGE-2", plain.deliveryId, "accepted", "Approved.");
   const b = snap().work.find((x) => x.taskId === "PAGE-2");
-  assert.equal(taskStateFor(snap(), b).text, "Accepted · awaiting integration", "the page is the user's view");
+  assert.equal(taskStateFor(snap(), b).text, `Verified on main @ ${headSha.slice(0, 7)}`, "the page is the user's view");
 });
 
 test("tasks show their reviewer, who acts next, the tests, and the commit", (t) => {
-  const { give, begin, deliver, view } = start(t);
+  const { give, begin, deliver, view, headSha } = start(t);
   give("ada", "PAGE-1", "Build the new page");
   begin("ada", "PAGE-1");
-  deliver("ada", "PAGE-1", "abcdef1234567", "The page is ready.");
+  deliver("ada", "PAGE-1", headSha, "The page is ready.");
   const page = view().tasks.find((x) => x.id === "PAGE-1");
   assert.equal(page.reviewer, "linus");
   assert.equal(page.nextActor, "linus");
   assert.equal(page.waitingSince != null, true);
   assert.deepEqual(page.tests, { command: "npm test", result: "passed", untested: null });
-  assert.equal(page.commit, "abcdef1");
+  assert.equal(page.commit, headSha.slice(0, 7));
   assert.equal(page.isPreview, true, "delivered but not decided is a preview");
   assert.equal(page.group, "open", "delivered isn't done yet");
 });
 
 test("a delivery without tests marks the task Not tested", (t) => {
-  const { give, now, view } = start(t);
+  const { give, now, view, headSha } = start(t);
   give("ada", "PAGE-1", "Build the page");
-  deliverAssignment({ ...now(), agent: "ada", taskId: "PAGE-1", sha: "1111111111111111111111111111111111111111", tests: { command: "npm test", result: "not_run" } });
+  deliverAssignment({ ...now(), agent: "ada", taskId: "PAGE-1", sha: headSha, tests: { command: "npm test", result: "not_run" } });
   const page = view().tasks.find((x) => x.id === "PAGE-1");
   assert.deepEqual(page.caveats, ["Not tested"]);
   assert.equal(page.untested, null);
@@ -336,9 +339,9 @@ test("a delivery without tests marks the task Not tested", (t) => {
 });
 
 test("an untested note becomes a caveat", (t) => {
-  const { give, now, view } = start(t);
+  const { give, now, view, headSha } = start(t);
   give("ada", "PAGE-1", "Build the page");
-  deliverAssignment({ ...now(), agent: "ada", taskId: "PAGE-1", sha: "2222222222222222222222222222222222222222", tests: { command: "npm test", result: "passed", untested: "the flip animation" } });
+  deliverAssignment({ ...now(), agent: "ada", taskId: "PAGE-1", sha: headSha, tests: { command: "npm test", result: "passed", untested: "the flip animation" } });
   const page = view().tasks.find((x) => x.id === "PAGE-1");
   assert.deepEqual(page.caveats, ["Not tested: the flip animation"]);
   assert.equal(page.untested, "the flip animation");
