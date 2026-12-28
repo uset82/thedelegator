@@ -14,6 +14,7 @@ import { MessageBus } from "../lib/bus.mjs";
 import { postMessage } from "../lib/chat.mjs";
 import { applyPlan, connectionDiagnostics, isConnected, planHooks, wakeFor } from "../lib/hooks/install.mjs";
 import { run } from "../lib/hooks/run.mjs";
+import { installSwarmFiles, planSwarmFiles } from "../lib/hooks/swarms-dialect.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { noteWindow } from "../lib/presence.mjs";
 import { loadTeam, rememberTeam } from "../lib/team.mjs";
@@ -370,4 +371,157 @@ test("missed events survive a restart for both hook and poll-only members", asyn
   const woke = await waiting;
   assert.match(JSON.stringify(woke), /arrived while waiting/);
   fresh.cancelAll();
+});
+
+// ── native per-IDE swarm dialects (RE-06) ────────────────────────────────────
+
+const SWARM_TEAM = team({
+  claude: { ide: "claude_code", owns: ["src/claude/**"] },
+  ag: { ide: "antigravity", owns: ["src/ag/**"] },
+  cursor: { ide: "cursor", owns: ["src/cursor/**"] },
+  wb: { ide: "workbuddy", owns: ["src/wb/**"] },
+  op: { ide: "opencode", owns: ["src/op/**"] },
+  codex: { ide: "codex", owns: ["src/codex/**"] },
+  zc: { ide: "zcode", owns: ["src/zc/**"] },
+  ds: { ide: "dsh", owns: ["src/ds/**"] },
+});
+
+/** Canonical topologies as buildSwarmTopology saves them. */
+function topologiesOf(manifest) {
+  return Object.fromEntries(
+    Object.entries(manifest.agents).map(([name, cfg]) => [
+      name,
+      {
+        version: 1,
+        agentName: name,
+        assignedFolders: [...(cfg.owns ?? [])],
+        lanes: [...(cfg.owns ?? [])],
+        stack: null,
+        reaEnabled: true,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        workers: ["implementer", "rea-inspector", "verifier"].map((worker) => ({ name: worker, owns: [...(cfg.owns ?? [])], ...(worker === "rea-inspector" ? { reaEnabled: true } : {}) })),
+      },
+    ]),
+  );
+}
+
+test("planSwarmFiles emits each IDE's native confined swarm files and worker prompts", () => {
+  const swarm = {
+    agentName: "ada",
+    assignedFolders: ["pages/**", "menu/**"],
+    workers: [{ name: "implementer", owns: ["pages/**"] }, { name: "verifier", owns: ["pages/**", "menu/**"] }],
+    peerFolders: { linus: ["engine/**"] },
+  };
+  const plan = (ide) => planSwarmFiles({ ide, folder: "/tmp/project", agentName: "ada", swarm });
+
+  const claude = plan("claude_code");
+  assert.deepEqual(claude.map((f) => f.path), [".claude/agents/delegator-ada-implementer.md", ".claude/agents/delegator-ada-verifier.md"]);
+  for (const file of claude) {
+    assert.match(file.text, /^---\nname: delegator-ada-/);
+    assert.match(file.text, /assignedFolders/);
+    assert.match(file.text, /pages\/\*\*[\s\S]*menu\/\*\*/);
+    assert.match(file.text, /Forbidden peer folders[\s\S]*engine\/\*\*/);
+    assert.match(file.text, /delegator_rea/);
+    assert.match(file.text, /`search`[\s\S]*`call`/);
+    assert.match(file.text, /delegator check --staged --agent=ada/);
+  }
+
+  const antigravity = plan("antigravity");
+  assert.deepEqual(antigravity.map((f) => f.path), [".agents/rules/delegator-swarm-ada.md", ".agents/skills/delegator-swarm-ada/SKILL.md"]);
+  assert.match(antigravity[0].text, /^---\ntrigger: always_on\n/);
+  assert.match(antigravity[1].text, /^---\nname: "delegator-swarm-ada"/);
+  for (const file of antigravity) assert.match(file.text, /delegator_rea[\s\S]*delegator check --staged --agent=ada/);
+
+  const cursor = plan("cursor");
+  assert.equal(cursor[0].path, ".cursor/rules/delegator-swarm-ada.mdc");
+  assert.match(cursor[0].text, /alwaysApply: true/);
+  assert.match(cursor[0].text, /assignedFolders[\s\S]*engine\/\*\*/);
+
+  const workbuddy = plan("workbuddy");
+  assert.equal(workbuddy[0].path, ".codebuddy/rules/delegator-swarm-ada.md");
+  assert.match(workbuddy[0].text, /alwaysApply: true/);
+
+  const opencode = plan("opencode");
+  assert.equal(opencode[0].path, "opencode.json");
+  assert.equal(opencode[0].kind, "opencode");
+  assert.deepEqual(Object.keys(opencode[0].entries), ["delegator-ada-implementer", "delegator-ada-verifier"]);
+  assert.equal(opencode[0].entries["delegator-ada-implementer"].mode, "subagent");
+  assert.match(opencode[0].entries["delegator-ada-implementer"].prompt, /delegator_rea[\s\S]*delegator check --staged --agent=ada/);
+
+  for (const ide of ["codex", "zcode", "dsh"]) {
+    const files = plan(ide);
+    assert.deepEqual(files.filter((f) => f.kind === "text").map((f) => f.path), [".delegator/swarms/ada/implementer.md", ".delegator/swarms/ada/verifier.md"]);
+    const ref = files.at(-1);
+    assert.equal(ref.kind, "markers");
+    assert.equal(ref.path, ide === "dsh" ? "AGENTS.local.md" : "AGENTS.md");
+    assert.match(ref.text, /^<!-- >>> thedelegator swarm: ada -->/);
+    assert.match(ref.text, /\.delegator\/swarms\/ada\/implementer\.md/);
+    assert.match(ref.text, /delegator_rea[\s\S]*delegator check --staged --agent=ada/);
+  }
+});
+
+test("installSwarmFiles writes and removes every IDE's swarm files, leaving git clean", (t) => {
+  const p = scratch(t, { manifest: SWARM_TEAM, repo: true });
+  const original = `${JSON.stringify({ $schema: "https://opencode.ai/config.json", theme: "dark", mcp: { pencil: { type: "local", command: ["pencil"], enabled: true } } }, null, 2)}\n`;
+  p.write("opencode.json", original);
+  const before = p.status();
+  assert.match(before, /opencode\.json/);
+  const manifest = p.manifest();
+  const swarmsByAgent = topologiesOf(manifest);
+
+  const installed = installSwarmFiles({ ...p.ctx, manifest, swarmsByAgent });
+  assert.ok(installed.files.length > 0);
+  assert.equal(p.status(), "", "every swarm artifact stays out of git through .git/info/exclude");
+  assert.match(p.read(".git/info/exclude"), /\.claude\/agents\/delegator-claude-implementer\.md/);
+  assert.match(p.read(".git/info/exclude"), /AGENTS\.md/);
+
+  for (const path of [
+    ".claude/agents/delegator-claude-implementer.md",
+    ".claude/agents/delegator-claude-rea-inspector.md",
+    ".claude/agents/delegator-claude-verifier.md",
+    ".agents/rules/delegator-swarm-ag.md",
+    ".agents/skills/delegator-swarm-ag/SKILL.md",
+    ".cursor/rules/delegator-swarm-cursor.mdc",
+    ".codebuddy/rules/delegator-swarm-wb.md",
+    "AGENTS.md",
+    "AGENTS.local.md",
+    ".delegator/swarms/codex/implementer.md",
+    ".delegator/swarms/zc/verifier.md",
+    ".delegator/swarms/ds/rea-inspector.md",
+  ]) assert.ok(existsSync(join(p.root, path)), path);
+
+  const merged = p.json("opencode.json");
+  assert.equal(merged.$schema, "https://opencode.ai/config.json");
+  assert.equal(merged.theme, "dark");
+  assert.deepEqual(merged.mcp.pencil, { type: "local", command: ["pencil"], enabled: true });
+  assert.equal(merged.agent["delegator-op-implementer"].mode, "subagent");
+  assert.match(merged.agent["delegator-op-implementer"].prompt, /assignedFolders[\s\S]*src\/op\/\*\*[\s\S]*Forbidden peer folders[\s\S]*src\/claude\/\*\*[\s\S]*delegator_rea[\s\S]*delegator check --staged --agent=op/);
+
+  const claudePrompt = p.read(".claude/agents/delegator-claude-implementer.md");
+  assert.match(claudePrompt, /assignedFolders[\s\S]*src\/claude\/\*\*/);
+  assert.match(claudePrompt, /Forbidden peer folders[\s\S]*src\/op\/\*\*/);
+  assert.match(claudePrompt, /delegator check --staged --agent=claude/);
+  assert.match(p.read("AGENTS.md"), /<!-- >>> thedelegator swarm: codex -->[\s\S]*delegator-codex-implementer[\s\S]*<!-- <<< thedelegator swarm: codex -->[\s\S]*<!-- >>> thedelegator swarm: zc -->/);
+  assert.match(p.read("AGENTS.local.md"), /delegator-ds-implementer/);
+  assert.ok(existsSync(join(p.root, ".delegator", "swarm-files.json")));
+
+  const again = installSwarmFiles({ ...p.ctx, manifest, swarmsByAgent });
+  for (const f of again.files) assert.equal(f.state, "same", `${f.path}: ${f.state}`);
+  assert.equal(p.status(), "");
+
+  const removed = installSwarmFiles({ ...p.ctx, manifest, swarmsByAgent, remove: true });
+  assert.ok(removed.removed.length > 0);
+  for (const path of [
+    ".claude/agents/delegator-claude-implementer.md",
+    ".agents/rules/delegator-swarm-ag.md",
+    ".agents/skills/delegator-swarm-ag/SKILL.md",
+    ".cursor/rules/delegator-swarm-cursor.mdc",
+    ".codebuddy/rules/delegator-swarm-wb.md",
+    "AGENTS.md",
+    "AGENTS.local.md",
+    ".delegator/swarms/codex/implementer.md",
+    ".delegator/swarms/ds/rea-inspector.md",
+  ]) assert.ok(!existsSync(join(p.root, path)), `${path} is gone`);
+  assert.equal(p.read("opencode.json"), original, "unrelated keys and agents come back byte for byte");
+  assert.equal(p.status(), before, "git sees the repo as it was before install");
 });

@@ -13,7 +13,8 @@ import { earlierUse, noteUse, recentChecks, targetOf, useKey } from "../lib/evid
 import { serversOf } from "../lib/ide-settings.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { answerMeans, readPermission } from "../lib/permissions.mjs";
-import { actsBy, checkGuide, connections, findRea, judgeTool, learnLabels, readLabels, setupCommand } from "../lib/real-tools.mjs";
+import { actsBy, checkGuide, connectionDiagnostics, connections, findRea, judgeTool, learnLabels, readLabels, setupCommand } from "../lib/real-tools.mjs";
+import { applyPlan, planHooks } from "../lib/hooks/install.mjs";
 import { changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
 import { snippet } from "../lib/words.mjs";
 import { TEAM, cli, fakeClock, git, makeProject } from "./team-helpers.mjs";
@@ -108,9 +109,9 @@ test("knows who has REA, and gives the one that hasn't REA's own command", (t) =
   const p = setup(t, { agents: { ada: { ide: "claude_code" }, grace: { ide: "cursor" } } });
   const manifest = loadTeam(p.ctx);
   assert.deepEqual(connections(manifest, p.where), {
-    ada: { ide: "claude_code", rea: true, delegator: false },
-    linus: { ide: null, rea: null, delegator: null },
-    grace: { ide: "cursor", rea: false, delegator: true },
+    ada: { ide: "claude_code", rea: true, delegator: false, reaMode: "offline" },
+    linus: { ide: null, rea: null, delegator: null, reaMode: "offline" },
+    grace: { ide: "cursor", rea: false, delegator: true, reaMode: "gateway" },
   });
   const rea = findRea(p.where);
   assert.deepEqual([rea.version, rea.args.length], ["7.2.0", 1]);
@@ -119,12 +120,36 @@ test("knows who has REA, and gives the one that hasn't REA's own command", (t) =
 
   const guide = (name) => checkGuide(name, manifest, { ...p.ctx, ...p.where });
   assert.match(guide("ada"), /a screenshot: REA, your rea tools[\s\S]*Reading with REA is free\. The user decides before it starts/);
-  assert.match(guide("grace"), /a screenshot: REA\. You don't have it, so ask Claude Code \(ada\) to look/);
+  assert.doesNotMatch(guide("ada"), /delegator_rea/, "no delegator tools, so no gateway");
+  assert.match(guide("grace"), /a screenshot: `delegator_rea` \(`search` to find a tool, `call` to run it\)[\s\S]*delegator_rea.*search.*call/);
   assert.match(guide("linus"), /what another IDE is doing: delegator_watch/, "only the delegator watches");
   assert.match(guide("grace"), /what another IDE is doing: ask it/);
 
   const without = setup(t, { rea: false });
   assert.doesNotMatch(checkGuide("ada", loadTeam(without.ctx), { ...without.ctx, ...without.where }), /REA/, "without REA nobody hears about it");
+});
+
+test("reaMode says direct+gateway after auto-wiring, gateway through delegator_rea, and offline without REA", (t) => {
+  const p = setup(t, { agents: { ada: { ide: "claude_code" }, grace: { ide: "cursor" } } });
+  const manifest = loadTeam(p.ctx);
+  assert.equal(connections(manifest, p.where).grace.reaMode, "gateway");
+  applyPlan({ ...p.ctx, plan: planHooks({ ...p.ctx, manifest, where: p.where }) });
+
+  assert.deepEqual(connections(manifest, p.where), {
+    ada: { ide: "claude_code", rea: true, delegator: true, reaMode: "direct+gateway" },
+    linus: { ide: null, rea: null, delegator: null, reaMode: "offline" },
+    grace: { ide: "cursor", rea: true, delegator: true, reaMode: "direct+gateway" },
+  });
+  const diag = connectionDiagnostics(manifest, { repoRoot: p.root, storageDir: p.storageDir, where: p.where });
+  assert.deepEqual([diag.ada.reaMode, diag.grace.reaMode, diag.linus.reaMode], ["direct+gateway", "direct+gateway", "offline"]);
+  assert.equal(diag.ada.installed.reaOnDisk, true);
+  assert.match(checkGuide("ada", manifest, { ...p.ctx, ...p.where }), /delegator_rea` \(`search` to find a tool, `call` to run it\)/);
+  assert.match(checkGuide("grace", manifest, { ...p.ctx, ...p.where }), /delegator_rea[\s\S]*search[\s\S]*call/);
+
+  const none = setup(t, { rea: false, agents: { grace: { ide: "cursor" } } });
+  const nm = loadTeam(none.ctx);
+  assert.equal(connections(nm, none.where).grace.reaMode, "offline");
+  assert.doesNotMatch(checkGuide("grace", nm, { ...none.ctx, ...none.where }), /REA|delegator_rea/);
 });
 
 // ── labels ───────────────────────────────────────────────────────────────────
@@ -298,9 +323,10 @@ test("`delegator tools` says who has REA and how to add it", async (t) => {
   const run = cli(p.root, ["tools"], { env });
   assert.equal(run.code, 0, run.err);
   assert.match(run.out, /REA 7\.2\.0 is on this PC\./);
-  assert.match(run.out, /Claude Code \(ada\)\s+has REA, no TheDelegator tools yet/);
-  assert.match(run.out, /Cursor \(grace\)\s+no REA, has TheDelegator's tools/);
+  assert.match(run.out, /Claude Code \(ada\)\s+has REA, no TheDelegator tools yet, REA mode: offline/);
+  assert.match(run.out, /Cursor \(grace\)\s+no REA, has TheDelegator's tools, REA mode: gateway/);
   assert.match(run.out, /Cursor:\n.*setup --client cursor/);
+  assert.match(run.out, /delegator_rea`?: `search` finds REA's tools and `call` runs one/);
   assert.match(run.out, /4 of REA's 7 tools can start or change something/);
 });
 

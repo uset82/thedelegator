@@ -12,6 +12,7 @@ import { setPaused } from "../lib/cases.mjs";
 import { postMessage } from "../lib/chat.mjs";
 import { correct } from "../lib/guidance.mjs";
 import { modelInLog, run } from "../lib/hooks/run.mjs";
+import { RULES, ruleFiles } from "../lib/hooks/rules.mjs";
 import { commandIn, teamLine, youAreThere } from "../lib/hooks/team-line.mjs";
 import { listPermissions, openPermission } from "../lib/permissions.mjs";
 import { presenceOf, readWindow, seenAt } from "../lib/presence.mjs";
@@ -471,4 +472,31 @@ test("the lead stop hook keeps closeout open while a plan phase is still open", 
   assert.match(first, /Closeout is still open/);
   assert.doesNotMatch(first, /Nothing waits for you/);
   assert.equal(nextStep(situation(p.at()), "linus").step.kind, "closeout");
+});
+
+test("the autonomous-continue rule tells an IDE to resume from its plans inside its assigned folder", () => {
+  const rule = RULES.find((r) => r.id === "autonomous-continue");
+  assert.ok(rule, "standing rule autonomous-continue exists");
+  assert.match(rule.body, /"Continue"/);
+  assert.match(rule.body, /delegator_next/);
+  assert.match(rule.body, /Master Plan/);
+  assert.match(rule.body, /personal plan/);
+  assert.match(rule.body, /dependencies are met/);
+  assert.match(rule.body, /assigned folder/);
+  assert.match(rule.body, /delegator check --staged --agent=<your name>/);
+  assert.match(rule.body, /Do not hallucinate/);
+
+  for (const [ide, path, front] of [
+    ["antigravity", ".agents/rules/autonomous-continue.md", /^---\ntrigger: always_on\n/],
+    ["cursor", ".cursor/rules/autonomous-continue.mdc", /alwaysApply: true/],
+    ["workbuddy", ".codebuddy/rules/autonomous-continue.md", /alwaysApply: true/],
+    ["claude_code", ".claude/rules/autonomous-continue.md", null],
+  ]) {
+    const file = ruleFiles(ide).find((f) => f.path === path);
+    assert.ok(file, `${ide} emits ${path}`);
+    if (front) assert.match(file.text, front);
+    assert.match(file.text, /delegator_phase/);
+  }
+  assert.match(ruleFiles("codex").find((f) => f.path === "AGENTS.md").text, /autonomous-continue|Continue where you stopped/);
+  assert.match(ruleFiles("dsh").find((f) => f.path === "AGENTS.local.md").text, /delegator_next/);
 });
