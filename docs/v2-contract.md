@@ -226,6 +226,37 @@ operations over MCP. A read-only `delegator_rea` call records `checked`
 evidence. In `block`, a tool that acts waits for your permission card.
 `install-hooks` can register REA next to TheDelegator.
 
+## Plan thermometer
+
+**Tasks** and **Home** show plan progress as an execution mercury. The live
+percent comes from collaborating IDEs marking their own personal phases:
+
+```powershell
+delegator phase p1 --agent=codex
+delegator phase p1 --agent=codex --undo
+```
+
+`delegator_phase` is the same mark over MCP. A done phase raises the mercury.
+Reopening it with `--undo` or `done=false` lowers the mercury. Standby plans
+with no build work stay out of the denominator.
+
+The Main Plan overlay is a second number. The delegator marks a main-plan
+phase only after checking the exact SHA and tests. If the mercury and that
+overlay diverge, review is pending. Neither percent is remote Git integration.
+
+Estimates stay labeled as estimates:
+
+- **Elapsed** is wall time since the plan started, or until the last `doneAt`
+  when execution is complete.
+- **Time left** is the median duration of completed personal phases times the
+  remaining phases, and only after at least two phases have `doneAt`.
+- **Token forecast** is `tokensSpent / (mercuryPercent / 100)` when the mercury
+  is above 0. It counts tokens only, never USD. Missing usage is `no data`.
+  Incomplete usage is `partial`.
+
+The assigned forecast helper is `planForecast`, with `mercuryPercent`,
+`verifiedPercent`, `tokensSpent`, `tokensForecast` and `coverage`.
+
 ## Review of v2 (`526ddb7`, `928c901`)
 
 Fixed on `feat/claude`, each with a regression test that fails on the old code

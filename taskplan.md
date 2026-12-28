@@ -18,6 +18,19 @@ A builder who finished planned groundwork asks with `delegator request-assignmen
 The request stays `requested` until the delegator assigns, links or declines it.
 A phase keeps a stable `uid` when the plan is reordered.
 
+**Tasks** and **Home** show a live execution mercury. Each collaborating IDE
+moves it by marking its own personal phase with `delegator_phase` or
+`delegator phase <p1> --agent=<name>`. Reopening a phase with `--undo` or
+`done=false` lowers it. Standby plans with no build work stay out of the
+denominator. The Main Plan overlay stays lead-verified after the delegator
+checks the exact SHA and tests. If the two percents diverge, review is pending.
+Phase percent is plan progress, never remote Git integration.
+
+The same view shows labeled estimates: elapsed time, time left from the median
+phase duration once at least two phases have `doneAt`, and a token forecast
+`tokensSpent / (mercuryPercent / 100)`. Tokens only, never USD. Missing usage
+stays `no data`. Incomplete usage stays `partial`.
+
 `delegator bootstrap` writes the SETTINGUP blueprint (`.delegator/blueprint/` by
 default, or the project root with `--track-blueprint`), disjoint folders,
 optional `--worktrees`, Main and Personal plans, and confined swarm files.

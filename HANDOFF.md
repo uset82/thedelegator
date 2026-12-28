@@ -8,6 +8,16 @@ being built. Its own files stay in `.delegator/`.
 - **Tasks**: two folders at the top, **Main Task** and **IDE / Model Tasks**.
   Tracked deliveries stay underneath. Each plan shows markable phases, who
   finished them, the model, and a collapsible personal prompt with Copy prompt.
+  **Tasks** and **Home** also show a live execution mercury. Each collaborating
+  IDE moves it with `delegator_phase` or `delegator phase <p1> --agent=<name>`.
+  `--undo` or `done=false` reopens a phase and lowers the mercury. Standby
+  plans with no build work stay out of the denominator. The Main Plan overlay
+  stays lead-verified
+  after the exact SHA and tests are checked. Divergence means review is
+  pending. Phase percent is not remote Git integration. Elapsed, time left
+  after two `doneAt` values, and the token forecast
+  `tokensSpent / (mercuryPercent / 100)` are labeled estimates, tokens only,
+  with `no data` or `partial` when usage is missing or incomplete.
 - **Team**: type any name. Hook compatibility defaults to None / MCP only.
   A member row can edit the display name, hook compatibility and logo URL, and
   can ask to find the logo online. The page only shows logos served from this PC.
@@ -34,7 +44,7 @@ being built. Its own files stay in `.delegator/`.
   mirrors the five SETTINGUP files at the root. `--worktrees` adds per-IDE
   worktrees. `delegator swarm` and `delegator_swarm` inspect confined workers.
 - **Continue** resumes from the next open personal phase and the assigned
-  folder boundary.
+  folder boundary. Marking that phase done is what moves the execution mercury.
 
 ## Storage
 

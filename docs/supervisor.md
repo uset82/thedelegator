@@ -58,6 +58,20 @@ Open **Team** in the page, or write it where you are:
   The delegator marks the main plan after checking the whole project. On the
   page you can tick a phase too; the line then says who marked it, which model,
   and when.
+- **Tasks** and **Home** show a live execution mercury. Each collaborating IDE
+  moves it by marking its own personal phase with `delegator_phase` or
+  `delegator phase <p1> --agent=<name>`. Reopening a phase with
+  `delegator phase <p1> --undo` or `done=false` lowers it. Standby plans with
+  no build work stay out of the mercury denominator. The Main Plan overlay
+  stays lead-verified: the delegator ticks a main-plan phase only after
+  checking the exact SHA and tests. If the mercury and the overlay diverge,
+  review is still pending. Phase percent is plan progress, never remote Git
+  integration.
+- The same card shows honest estimates, labeled as estimates: **Elapsed**;
+  **Time left**, the median duration of completed personal phases once at
+  least two of them have `doneAt`; and a **Token forecast**,
+  `tokensSpent / (mercuryPercent / 100)`, in tokens only, never USD. Missing
+  usage stays `no data`. Incomplete usage stays `partial`.
 - When nothing else waits, `delegator next` names that IDE's next open personal
   phase and the folders it may edit, so the instruction **Continue** is enough
   to resume. A question, a correction or a tracked task still comes first.
@@ -348,7 +362,7 @@ Each IDE gets these as tools (MCP), and has the same in the terminal.
 | `delegator_assign` | `delegator assign …` | give out a task |
 | | `delegator resolve-request --requests=<ids> --action=assign` | group, link or decline pending requests |
 | `delegator_decide` | `delegator decide …` | accept a delivery, or ask for changes |
-| `delegator_phase` | `delegator phase <p1>` | mark one of its own phases done |
+| `delegator_phase` | `delegator phase <p1>` | mark one of its own phases done; `--undo` reopens it and lowers the execution mercury |
 | `delegator_plans` | `delegator plans` | the main plan and each personal plan |
 | `delegator_rea` | `delegator rea status\|search\|call` | search or call the built-in REA engine; a read-only call records evidence |
 | `delegator_swarm` | `delegator swarm list\|sync\|remove` | inspect or retune this IDE's confined swarm |
