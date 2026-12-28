@@ -73,6 +73,8 @@ test("each IDE gets its hooks and tools, and git sees none of it", (t) => {
   assert.deepEqual(p.json(".zcode/config.json").mcp.servers.thedelegator.args.slice(1), ["mcp", `--root=${root}`]);
   assert.match(p.read(".codex/config.toml"), /\[mcp_servers\.thedelegator\]\ncommand = "node"\nargs = \[".*delegator\.mjs", "mcp", "--root=.*"\]/);
   assert.match(p.read(".agents/rules/delegator-plans.md"), /^---\ntrigger: always_on\n/);
+  assert.match(p.read(".agents/rules/second-leader.md"), /^---\ntrigger: always_on\n/);
+  assert.match(p.read(".agents/rules/second-leader.md"), /Second Leader[\s\S]*parallel `track` in `delegator_plan`/);
   assert.match(p.read(".cursor/rules/builder-phases.mdc"), /alwaysApply: true/);
   assert.match(p.read(".claude/rules/delegator-closeout.md"), /origin\/develop/);
   assert.match(p.read(".codebuddy/rules/delegator-plans.md"), /alwaysApply: true/);
