@@ -12,7 +12,7 @@ import { introText } from "../lib/hooks/texts.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { closeoutFor, plansFor, situation } from "../lib/obligations.mjs";
 import { writeBlueprint } from "../lib/blueprint.mjs";
-import { loadPlans, markPhase, phaseUid, planForecast, plansView, writePlan } from "../lib/plans.mjs";
+import { loadPlans, markPhase, openPhases, phaseUid, planForPrompt, planForecast, plansView, writePlan } from "../lib/plans.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
 import { TEAM, cli, fakeClock, makeProject, startHub } from "./team-helpers.mjs";
 import { MessageBus } from "../lib/bus.mjs";
@@ -790,4 +790,148 @@ test("planForecast: perIde complete flips on the last personal tick and clears o
   assert.equal(rows().ada.complete, true);
   markPhase(ctx, { agent: "ada", plan: "ada", phase: "p2", done: false });
   assert.equal(rows().ada.complete, false);
+});
+
+// ── SL-03: Second Leader and parallel tracks ────────────────────────────────
+
+const tracksManifest = () => ({
+  version: 1,
+  project: "tracks-demo",
+  defaultBranch: "main",
+  shared: { owner: "", paths: [] },
+  leadership: { lead: "linus", secondLead: "grok", backup: "", reviewer: "ada" },
+  agents: {
+    linus: { role: "builder", branch: "feat/linus", owns: ["engine/**"] },
+    grok: { role: "builder", branch: "feat/grok", owns: ["parallel/**"] },
+    ada: { role: "builder", branch: "feat/ada", owns: ["pages/**"] },
+    grace: { role: "builder", branch: "feat/grace", owns: ["docs/**"] },
+  },
+});
+
+test("secondLead writes a parallel track without overwriting the active Main Plan; tracks expose their own forecast and complete flags", (t) => {
+  const manifest = tracksManifest();
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+
+  writePlan(ctx, { sender: "linus", for: "main", title: "Primary project", phases: ["Main one", "Main two"] });
+  let view = plansView(ctx, ctx.manifest);
+  assert.deepEqual(view.tracks.map((t) => t.id), ["main"], "only the primary track exists before the Second Leader writes");
+  assert.equal(view.tracks[0].forecast.verifiedTotal, 2);
+
+  // Untracked for:"main" by the Second Leader auto-routes to track "second" while the Main Plan is open.
+  writePlan(ctx, { sender: "grok", for: "main", title: "Parallel project", phases: ["Second one", "Second two"] });
+  view = plansView(ctx, ctx.manifest);
+  assert.equal(view.main.title, "Primary project", "the Main Delegator's active plan is untouched");
+  assert.deepEqual(view.main.phases.map((p) => p.text), ["Main one", "Main two"]);
+  assert.deepEqual(view.tracks.map((t) => t.id), ["main", "second"]);
+  assert.equal(view.tracks[0].track, "main");
+  assert.equal(view.tracks[1].track, "second");
+  assert.equal(view.tracks[1].title, "Parallel project");
+  assert.deepEqual(view.tracks[1].phases.map((p) => p.text), ["Second one", "Second two"]);
+  assert.equal(view.tracks[0].complete, false);
+  assert.equal(view.tracks[1].complete, false);
+  assert.equal(view.tracks[1].planForecast, view.tracks[1].forecast);
+  assert.equal(view.tracks[0].forecast.verifiedDone, 0);
+  assert.equal(view.tracks[0].forecast.verifiedTotal, 2);
+  assert.equal(view.tracks[1].forecast.verifiedDone, 0);
+  assert.equal(view.tracks[1].forecast.verifiedTotal, 2);
+  const stored = loadPlans(ctx);
+  assert.equal(stored.main.title, "Primary project");
+  assert.equal(stored.tracks.main.main.title, "Primary project");
+  assert.equal(stored.tracks.second.main.title, "Parallel project");
+
+  // Personal plans are namespaced per track: the second track does not overwrite the primary one.
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada primary", phases: ["Ada main A", "Ada main B"] });
+  writePlan(ctx, { sender: "grok", for: "ada", track: "second", title: "Ada parallel", phases: ["Ada parallel A"] });
+  view = plansView(ctx, ctx.manifest);
+  assert.equal(view.members.find((m) => m.who === "ada").title, "Ada primary");
+  assert.equal(view.members.find((m) => m.who === "ada").total, 2);
+  const secondBefore = view.tracks.find((t) => t.id === "second");
+  assert.equal(secondBefore.members.find((m) => m.who === "ada").title, "Ada parallel");
+  assert.equal(secondBefore.members.find((m) => m.who === "ada").total, 1);
+  assert.equal(secondBefore.members.find((m) => m.who === "ada").track, "second");
+  assert.equal(secondBefore.forecast.mercuryTotal, 1);
+  assert.equal(secondBefore.forecast.perIde.find((p) => p.who === "ada").complete, false);
+
+  // A tick in the parallel track moves only that track's mercury and complete flags.
+  markPhase(ctx, { agent: "ada", plan: "ada", track: "second", phase: "p1" });
+  view = plansView(ctx, ctx.manifest);
+  const mainTrack = view.tracks.find((t) => t.id === "main");
+  const secondTrack = view.tracks.find((t) => t.id === "second");
+  assert.equal(mainTrack.forecast.mercuryDone, 0);
+  assert.equal(mainTrack.forecast.mercuryTotal, 2, "ada's primary plan only; the other members have no personal plans");
+  assert.equal(mainTrack.forecast.perIde.find((p) => p.who === "ada").complete, false);
+  assert.equal(secondTrack.forecast.mercuryDone, 1);
+  assert.equal(secondTrack.forecast.mercuryTotal, 1);
+  assert.equal(secondTrack.forecast.mercuryPercent, 100);
+  assert.equal(secondTrack.forecast.perIde.find((p) => p.who === "ada").complete, true);
+  assert.equal(secondTrack.forecast.perIde.find((p) => p.who === "ada").percent, 100);
+
+  // The Second Leader marks their track's Main Plan; the primary lead marks the primary Main Plan.
+  markPhase(ctx, { agent: "grok", plan: "main", track: "second", phase: "p1" });
+  assert.ok(openPhases(ctx, "grok", ctx.manifest).some((p) => p.plan === "main" && p.track === "second" && p.left.length === 1));
+  assert.ok(openPhases(ctx, "linus", ctx.manifest).some((p) => p.plan === "main" && p.track === "main" && p.left.length === 2));
+  markPhase(ctx, { agent: "grok", plan: "main", phase: "p2" }); // auto-routes to "second" without track
+  markPhase(ctx, { agent: "linus", plan: "main", phase: "p1" });
+  view = plansView(ctx, ctx.manifest);
+  const mainAfter = view.tracks.find((t) => t.id === "main");
+  const secondAfter = view.tracks.find((t) => t.id === "second");
+  assert.equal(mainAfter.main.done, 1);
+  assert.equal(mainAfter.main.total, 2);
+  assert.equal(secondAfter.main.done, 2);
+  assert.equal(secondAfter.main.total, 2);
+  assert.equal(mainAfter.complete, false);
+  assert.equal(secondAfter.complete, true);
+  assert.equal(mainAfter.forecast.verifiedPercent, 50);
+  assert.equal(secondAfter.forecast.verifiedPercent, 100);
+  assert.equal(view.main.done, 1, "the second track never touched the primary Main Plan");
+  assert.equal(openPhases(ctx, "grok", ctx.manifest).some((p) => p.plan === "main" && p.track === "second"), false, "a complete track Main Plan has no open phases left");
+
+  // Each leader's prompt shows their own Main Plan, not the other track's.
+  const grokPrompt = planForPrompt(ctx, "grok", ctx.manifest).join("\n");
+  assert.match(grokPrompt, /Parallel project/);
+  assert.doesNotMatch(grokPrompt, /Primary project/);
+  const linusPrompt = planForPrompt(ctx, "linus", ctx.manifest).join("\n");
+  assert.match(linusPrompt, /Primary project/);
+  assert.doesNotMatch(linusPrompt, /Parallel project/);
+});
+
+test("secondLead cannot overwrite or mark the Main Delegator's active Main Plan; track ownership is enforced", (t) => {
+  const manifest = tracksManifest();
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  writePlan(ctx, { sender: "linus", for: "main", title: "Primary project", phases: ["Main one", "Main two"] });
+
+  // Explicit track "main" is refused while the primary Main Plan is open.
+  assert.throws(() => writePlan(ctx, { sender: "grok", for: "main", track: "main", title: "Hijack", phases: ["Bad"] }), /Main Plan is still active|instead of overwriting/);
+  assert.equal(plansView(ctx, ctx.manifest).main.title, "Primary project");
+  // The primary lead cannot write the second track; a non-leader cannot write plans at all.
+  assert.throws(() => writePlan(ctx, { sender: "linus", for: "main", track: "second", title: "Not yours", phases: ["Bad"] }), /Second Leader|writes track/);
+  assert.throws(() => writePlan(ctx, { sender: "ada", for: "main", title: "Mine", phases: ["No"] }), /Only .*writes the plans/);
+  // The Second Leader cannot mark the primary Main Plan or a second track that does not exist.
+  assert.throws(() => markPhase(ctx, { agent: "grok", plan: "main", track: "main", phase: "p1" }), /Only Linus|Main Plan/);
+  assert.throws(() => markPhase(ctx, { agent: "grok", plan: "main", track: "second", phase: "p1" }), /no "second" track Main Plan/);
+  assert.throws(() => markPhase(ctx, { agent: "grok", plan: "main", phase: "p1" }), /no "second" track Main Plan/);
+  assert.equal(plansView(ctx, ctx.manifest).main.done, 0, "the primary Main Plan is unchanged");
+
+  // The Second Leader opens their own track; only they (or the author) mark its Main Plan.
+  writePlan(ctx, { sender: "grok", for: "main", title: "Parallel project", phases: ["Second one"] });
+  assert.throws(() => markPhase(ctx, { agent: "linus", plan: "main", track: "second", phase: "p1" }), /Only Grok|marks the "second" track Main Plan/);
+  assert.throws(() => writePlan(ctx, { sender: "linus", for: "ada", track: "second", title: "Cross", phases: ["No"] }), /Second Leader|writes track/);
+  markPhase(ctx, { agent: "grok", plan: "main", track: "second", phase: "p1" });
+  let view = plansView(ctx, ctx.manifest);
+  assert.equal(view.tracks.find((t) => t.id === "second").main.done, 1);
+  assert.equal(view.main.done, 0, "the second track stays isolated from the main track");
+
+  // Once the primary Main Plan is complete, untracked for:"main" stays on "main" (it is no longer active).
+  markPhase(ctx, { agent: "linus", plan: "main", phase: "p1" });
+  markPhase(ctx, { agent: "linus", plan: "main", phase: "p2" });
+  assert.equal(plansView(ctx, ctx.manifest).tracks.find((t) => t.id === "main").complete, true);
+  writePlan(ctx, { sender: "grok", for: "main", title: "Next primary work", phases: ["Next one"] });
+  view = plansView(ctx, ctx.manifest);
+  assert.equal(view.main.title, "Next primary work", "the auto-route only protects an active Main Plan");
+  assert.equal(view.tracks.find((t) => t.id === "second").main.title, "Parallel project", "the second track is unchanged");
+  // As the author of the new main plan, the Second Leader can mark it without track.
+  markPhase(ctx, { agent: "grok", plan: "main", phase: "p1" });
+  assert.equal(plansView(ctx, ctx.manifest).main.done, 1);
 });
