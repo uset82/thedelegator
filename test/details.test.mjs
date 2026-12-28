@@ -115,11 +115,12 @@ test("the board: from who gets a task to the main branch", async (t) => {
 });
 
 test("the numbers: what isn't known is not a zero", async (t) => {
-  const { work, ctx } = start(t);
+  const { project, work, ctx } = start(t);
+  const sha = git(project.root, "rev-parse", "HEAD");
   const at = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
   const samples = { linus: [{ agent: "linus", ts: at(2), inputTokens: 900, outputTokens: 100, cachedTokens: 600, source: "ide_log" }] };
   assignTask({ ...work, sender: "linus", receiver: "ada", taskId: "T-1", content: "Work" });
-  const { deliveryId } = deliverAssignment({ ...work, agent: "ada", taskId: "T-1", sha: "abcdef1", tests: { command: "npm test", result: "passed" } });
+  const { deliveryId } = deliverAssignment({ ...work, agent: "ada", taskId: "T-1", sha, tests: { command: "npm test", result: "passed" } });
   decideDelivery({ ...work, sender: "linus", receiver: "ada", agent: "ada", taskId: "T-1", deliveryId, verdict: "accepted" });
 
   const { numbers } = await detailsView(ctx(), samples);

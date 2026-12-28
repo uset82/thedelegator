@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -39,15 +39,22 @@ function fixture(t) {
     },
   };
   writeFileSync(join(repoRoot, "agents.manifest.json"), JSON.stringify(manifest));
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoRoot });
+  execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: repoRoot });
+  execFileSync("git", ["config", "user.name", "t"], { cwd: repoRoot });
+  execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd: repoRoot });
+  execFileSync("git", ["add", "agents.manifest.json"], { cwd: repoRoot });
+  execFileSync("git", ["commit", "-qm", "init"], { cwd: repoRoot });
+  const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
   const marker = join(dir, "zcode.json");
   const activate = (patch = {}) => writeFileSync(marker, JSON.stringify({...active, ...patch}));
   const { callTool } = createMcpStdioHandler({repoRoot,manifest});
-  return { repoRoot, dir, marker, manifest, activate, callTool };
+  return { repoRoot, dir, marker, manifest, headSha, activate, callTool };
 }
 
 test("the project marker takes effect in an existing client and keeps the assignment identity", async t => {
   const ctx = fixture(t);
-  const {repoRoot, manifest, activate, callTool} = ctx;
+  const {repoRoot, manifest, headSha, activate, callTool} = ctx;
   const self = {agent:"workbuddy"};
   const identity = () => callTool("delegator_whoami", self);
   assert.equal((await identity()).config.title, manifest.agents.workbuddy.title);
@@ -73,7 +80,7 @@ test("the project marker takes effect in an existing client and keeps the assign
   const {recorded} = await callTool("delegator_receipt",{...self,assignmentId,state:"started"});
   assert.equal(recorded,true);
   const {deliveryId} = await callTool("delegator_deliver", {
-    ...self,assignmentId,sha:"a".repeat(40),testCommand:"node --test",testResult:"passed",untested:"live",
+    ...self,assignmentId,sha:headSha,testCommand:"node --test",testResult:"passed",untested:"live",
   });
   await assert.rejects(callTool("delegator_decide",{sender:"workbuddy",assignmentId,deliveryId,verdict:"accepted"}), /own delivery/);
 });

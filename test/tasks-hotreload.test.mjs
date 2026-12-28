@@ -97,7 +97,20 @@ test("hub hot-reloads agents.manifest.json over SSE without restart and rejects 
 
   const reloadEv = events.find((e) => e.type === "manifest_updated");
   assert.ok(reloadEv, `Expected manifest_updated SSE event, received: ${JSON.stringify(events)}`);
-  assert.equal(reloadEv.architect, "claude");
+  // TD-01: unapproved disk edits to agents.manifest.json hot-reload roster/lanes but never silently replace the delegator.
+  assert.equal(reloadEv.architect, "antigravity");
+
+  const statusBeforeAccept = await (await fetch(`${url}/api/status`)).json();
+  assert.equal(statusBeforeAccept.architect, "antigravity");
+  assert.deepEqual(statusBeforeAccept.agents.sort(), ["antigravity", "claude", "codex", "deepseek"]);
+
+  // Once the user accepts the edited team file from the page, leadership updates immediately.
+  const acceptRes = await fetch(`${url}/api/team`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: url, "Sec-Fetch-Site": "same-origin" },
+    body: JSON.stringify({ file: "accept" }),
+  });
+  assert.equal(acceptRes.status, 200);
 
   const status = await (await fetch(`${url}/api/status`)).json();
   assert.equal(status.architect, "claude");

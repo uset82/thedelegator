@@ -12,11 +12,11 @@ import { situation, stepsFor } from "../lib/obligations.mjs";
 import { buildAssignmentsSnapshot, recordReceipt, reserveStart } from "../lib/receipts.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
 import { changeTeam, leadershipOf, undoTeamChange } from "../lib/team.mjs";
-import { TEAM, fakeClock, makeProject } from "./team-helpers.mjs";
+import { TEAM, fakeClock, git, makeProject } from "./team-helpers.mjs";
 
-function still(t) {
+function still(t, { repo = false } = {}) {
   fakeClock(t);
-  const project = makeProject(t, { manifest: { ...structuredClone(TEAM), leadership: { lead: "linus", backup: "" } } });
+  const project = makeProject(t, { repo, manifest: { ...structuredClone(TEAM), leadership: { lead: "linus", backup: "" } } });
   const ctx = { repoRoot: project.root, storageDir: project.storageDir };
   const now = () => ({ ...ctx, manifest: project.manifest(), bus: project.bus() });
   return {
@@ -44,14 +44,19 @@ test("receipts count in the order they were written", (t) => {
 });
 
 test("a delivery is reviewed, corrected and integrated in that order", (t) => {
-  const p = still(t);
+  const p = still(t, { repo: true });
+  const firstSha = git(p.root, "rev-parse", "HEAD");
+  p.write("pages/total.txt", "fixed\n");
+  git(p.root, "add", "pages/total.txt");
+  git(p.root, "commit", "-qm", "fix total");
+  const secondSha = git(p.root, "rev-parse", "HEAD");
   assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T1", content: "Fix the total" });
   const deliver = (sha) => deliverAssignment({ ...p.now(), agent: "ada", taskId: "T1", sha, tests: { command: "npm test", result: "passed" } });
   const decide = (verdict) => decideDelivery({ ...p.now(), sender: "linus", agent: "ada", taskId: "T1", verdict, content: "Look at the last line.", checked: "npm test" });
-  deliver("abcdef1");
+  deliver(firstSha);
   decide("changes_requested");
   assert.equal(p.task().state, "changes_requested");
-  deliver("abcdef2");
+  deliver(secondSha);
   decide("accepted");
   const [a] = buildAssignmentsSnapshot({ ...p.ctx, messages: p.messages(), lead: "linus", isIntegrated: () => "main" }).assignments;
   assert.equal(a.state, "integrated");

@@ -16,7 +16,7 @@ import { answerMeans, readPermission } from "../lib/permissions.mjs";
 import { actsBy, checkGuide, connections, findRea, judgeTool, learnLabels, readLabels, setupCommand } from "../lib/real-tools.mjs";
 import { changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
 import { snippet } from "../lib/words.mjs";
-import { TEAM, cli, fakeClock, makeProject } from "./team-helpers.mjs";
+import { TEAM, cli, fakeClock, git, makeProject } from "./team-helpers.mjs";
 
 /** The labels REA 7.2.0 gives these tools, and one tool without any. */
 const FAKE_REA = `
@@ -45,10 +45,10 @@ const put = (file, text) => {
   return file;
 };
 
-function setup(t, { mode = "block", lead = "linus", agents = {}, rea = true, broken = false } = {}) {
+function setup(t, { mode = "block", lead = "linus", agents = {}, rea = true, broken = false, repo = false } = {}) {
   const manifest = { ...structuredClone(TEAM), leadership: { lead }, supervision: { mode } };
   for (const [name, more] of Object.entries(agents)) Object.assign((manifest.agents[name] ??= { role: "builder", branch: "main", owns: [] }), more);
-  const project = makeProject(t, { manifest });
+  const project = makeProject(t, { manifest, repo });
   const home = join(project.root, ".home");
   const script = put(join(home, "rea", "node_modules", "rea-agents", "scripts", "rea.mjs"), broken ? "process.exit(1)" : FAKE_REA);
   put(join(dirname(dirname(script)), "package.json"), '{"name":"rea-agents","version":"7.2.0"}');
@@ -196,7 +196,8 @@ test("a tool that starts something waits for your answer; one yes runs it once",
 });
 
 test("a yes for the task lasts until the task ends, for that kind of tool", async (t) => {
-  const p = setup(t);
+  const p = setup(t, { repo: true });
+  const sha = git(p.root, "rev-parse", "HEAD");
   const { assignmentId } = await p.call("delegator_assign", { sender: "linus", receiver: "ada", taskId: "T7", content: "Look at the login" });
   await p.call("delegator_receipt", { agent: "ada", assignmentId, state: "started" });
   const first = await p.judge("ada", "start_frida_session", { mode: "attach", pid: 1 });
@@ -208,7 +209,7 @@ test("a yes for the task lasts until the task ends, for that kind of tool", asyn
   assert.equal((await p.judge("ada", "load_frida_script", { source: "x" })).ok, true, "the same family");
   assert.equal((await p.judge("ada", "capture_process_scenario", { executable: "x" })).ok, false, "another family");
 
-  await p.call("delegator_deliver", { agent: "ada", taskId: "T7", sha: "abcdef1", testCommand: "x", testResult: "passed" });
+  await p.call("delegator_deliver", { agent: "ada", taskId: "T7", sha, testCommand: "x", testResult: "passed" });
   assert.equal((await p.judge("ada", "load_frida_script", { source: "y" })).ok, false, "the task was delivered");
 });
 
