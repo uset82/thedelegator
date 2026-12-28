@@ -458,3 +458,38 @@ test("secondLead contract, team-cli aliases, and human Spanish/English leadershi
   assert.equal(parseHumanLeadershipDirective("```\nYou are the second leader\n```", { targetAgent: "linus", manifest: m }), null);
   assert.equal(parseHumanLeadershipDirective("make nobody second leader", { manifest: m }), null);
 });
+
+test("appointing secondLead on an unchosen team persists in approved state and survives non-leadership changes", (t) => {
+  // Case A: fresh unchosen team with no lead at all
+  const emptyLeadProject = makeProject(t);
+  const emptyCtx = ctxOf(emptyLeadProject);
+  assert.equal(leadershipOf(loadTeam(emptyCtx)).chosen, false);
+  assert.equal(secondLeadOf(loadTeam(emptyCtx)), null);
+
+  changeTeam({ ...emptyCtx, change: { secondLead: "grace" } });
+  assert.equal(emptyLeadProject.manifest().leadership.secondLead, "grace");
+  assert.equal(secondLeadOf(loadTeam(emptyCtx)), "grace");
+  assert.equal(leadershipOf(loadTeam(emptyCtx)).secondLead, "grace");
+
+  // Subsequent non-leadership edits keep secondLead intact
+  changeTeam({ ...emptyCtx, change: { members: { ada: { job: "Frontend builder" } } } });
+  assert.equal(secondLeadOf(loadTeam(emptyCtx)), "grace");
+
+  // Case B: legacy unchosen team (shared.owner = "ada", rememberTeam pinned chosen:false)
+  const legacyProject = makeProject(t, { manifest: led() });
+  const legacyCtx = ctxOf(legacyProject);
+  rememberTeam(legacyCtx);
+  assert.equal(leadershipOf(loadTeam(legacyCtx)).chosen, false);
+  assert.equal(leadershipOf(loadTeam(legacyCtx)).lead, "ada");
+
+  changeTeam({ ...legacyCtx, change: { secondLead: "grace" } });
+  assert.equal(secondLeadOf(loadTeam(legacyCtx)), "grace");
+  assert.equal(leadershipOf(loadTeam(legacyCtx)).lead, "ada");
+  assert.equal(leadershipOf(loadTeam(legacyCtx)).chosen, false, "appointing secondLead does not fabricate a primary lead choice");
+
+  // Agent CLI still cannot self-promote on an unchosen team (only proposes, exit code 3)
+  const unchosen2 = makeProject(t);
+  const asked = cli(unchosen2.root, ["team", "second-lead", "grace", "--by=grace"]);
+  assert.equal(asked.code, 3, asked.err);
+  assert.equal(secondLeadOf(loadTeam(ctxOf(unchosen2))), null);
+});
