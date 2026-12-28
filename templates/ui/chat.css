@@ -1795,6 +1795,46 @@ option {
   margin: 0;
 }
 
+/* Second Leader availability and active parallel tracks. */
+.badge.availability-badge.is-done {
+  color: var(--done);
+  background: var(--added);
+}
+.badge.availability-badge.is-waiting {
+  color: var(--needs-you);
+  background: var(--removed);
+}
+.parallel-tracks,
+.home-tracks {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+.track-card {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+}
+.track-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.track-head h3 {
+  margin: 0;
+  font: var(--row);
+  font-weight: var(--bold);
+}
+.track-thermometers {
+  display: grid;
+  gap: 6px;
+}
+
 /* Personal-plan Done celebration: green badge and one short CSS confetti burst. */
 .badge.done-badge {
   color: var(--done);

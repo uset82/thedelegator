@@ -8,7 +8,12 @@ import {
   globsOverlap,
   findViolations,
   assertDisjoint,
+  leaseIdleFilesForTask,
 } from "../lib/lanes.mjs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { allowedNow, isAllowed } from "../lib/cases.mjs";
 
 /** The real manifest shape, trimmed. Cases below are drawn from actual incidents. */
 const m = {
@@ -171,4 +176,47 @@ test("unclaimed paths are reported separately from violations", () => {
   const { violations, unclaimed } = findViolations(["brain/x.md", "README.md"], "codex", m);
   assert.equal(violations.length, 0);
   assert.deepEqual(unclaimed, ["README.md"]);
+});
+
+test("leaseIdleFilesForTask writes one shared allowance store and only leases idle peer lanes", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "td-lease-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const ctx = { repoRoot: root };
+  const now = Date.now();
+
+  const first = leaseIdleFilesForTask({
+    ...ctx,
+    manifest: m,
+    taskId: "SL-04",
+    agent: "codex",
+    owner: "grok",
+    files: ["site/public/games/pong/index.html", "site/public/images/poster.avif", "brain/own.md", "README.md", ".delegator/team.json"],
+    by: "grok",
+    minutes: 30,
+    now,
+  });
+  assert.equal(first.ok, true);
+  assert.equal(first.agent, "codex");
+  assert.equal(first.taskId, "SL-04");
+  assert.deepEqual(first.files, ["site/public/games/pong/index.html"]);
+  assert.equal(first.allowance.taskId, "SL-04");
+  assert.equal(first.allowance.by, "grok");
+  assert.equal(first.allowance.agent, "codex");
+  assert.ok(Date.parse(first.allowance.until) > now);
+  assert.deepEqual(first.skipped.map((s) => s.reason), ["another owner", "own lane", "unclaimed", "team records"]);
+
+  const active = allowedNow(ctx, "codex", now);
+  assert.equal(active.length, 1);
+  assert.equal(isAllowed(active, "site/public/games/pong/index.html"), true);
+  assert.equal(isAllowed(active, "site/public/images/poster.avif"), false);
+  assert.equal(allowedNow(ctx, "grok", now).length, 0);
+
+  // A second call for the same path does not duplicate the lease.
+  const again = leaseIdleFilesForTask({ ...ctx, manifest: m, agent: "codex", files: ["site/public/games/pong/index.html"], now });
+  assert.deepEqual(again.files, []);
+  assert.equal(again.allowance, null);
+  assert.equal(again.skipped[0].reason, "already leased");
+
+  // Expired leases are ignored.
+  assert.equal(allowedNow(ctx, "codex", Date.parse(first.allowance.until) + 1).length, 0);
 });

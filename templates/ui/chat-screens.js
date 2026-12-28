@@ -408,11 +408,65 @@ function thermometerCard(ui, v) {
   return h("section", { class: "card thermometer-card" }, ...rows);
 }
 
+/** Active parallel tracks: leader badge, Execution mercury, Main Plan overlay and Done. */
+export function parallelTracks(v, { compact = false } = {}) {
+  const tracks = (Array.isArray(v?.plans?.tracks) ? v.plans.tracks : []).filter((t) => t?.active);
+  if (!tracks.length) return null;
+  return h(
+    "div",
+    { class: compact ? "home-tracks" : "parallel-tracks" },
+    ...tracks.map((track) => {
+      const forecast = track.forecast ?? track.planForecast ?? null;
+      const mercuryPercent = Number(forecast?.mercuryPercent ?? 0);
+      const verifiedPercent = Number(forecast?.verifiedPercent ?? 0);
+      const total = Number(track.total ?? 0);
+      const done = Number(track.done ?? 0);
+      const complete = Boolean(track.complete ?? (total > 0 && done === total));
+      const badgeDone = complete ? h("span", { class: "badge done-badge", ...(track.leader ? { data: { doneFor: track.leader } } : {}) }, "Done") : null;
+      const title = track.id === "main" ? "Main track" : track.id === "second" ? "Parallel track" : `${track.id} track`;
+      return h(
+        "section",
+        { class: `card track-card ${compact ? "track-card--compact" : ""}`.trim(), key: track.id },
+        h("div", { class: "track-head" },
+          h("h3", null, title),
+          track.leaderShow && h("span", { class: "badge" }, `Leader: ${track.leaderShow}`),
+          badgeDone,
+        ),
+        h("div", { class: "track-thermometers" },
+          h("div", { class: "thermometer-row" },
+            h("span", { class: "thermometer-label" }, "Execution mercury"),
+            thermometerBar(mercuryPercent, false, mercuryPercent === 100),
+            h("span", { class: "thermometer-percent" }, `${mercuryPercent}%`),
+          ),
+          h("span", { class: "thermometer-caption" }, `${Number(forecast?.mercuryDone ?? 0)} of ${Number(forecast?.mercuryTotal ?? 0)} IDE phases`),
+          h("div", { class: "thermometer-row" },
+            h("span", { class: "thermometer-label" }, "Main Plan overlay"),
+            thermometerBar(verifiedPercent, true, verifiedPercent === 100),
+            h("span", { class: "thermometer-percent" }, `${verifiedPercent}%`),
+          ),
+          h("span", { class: "thermometer-caption" }, `${Number(forecast?.verifiedDone ?? 0)} of ${Number(forecast?.verifiedTotal ?? 0)} main phases lead-checked`),
+        ),
+        !compact && Array.isArray(forecast?.perIde) && forecast.perIde.length > 0 && h("ul", { class: "per-ide-thermometers" },
+          ...forecast.perIde.map((ide) => {
+            const who = String(ide.who ?? ide.id ?? "").trim().toLowerCase();
+            const ideDone = doneBadge(v, ide);
+            return h("li", { class: "per-ide-row", ...(ideDone && who ? { data: { doneFor: who } } : {}) },
+              h("span", { class: "per-ide-name" }, ide.show),
+              ideDone,
+              h("span", { class: "per-ide-status" }, thermometerBar(Number(ide.percent ?? 0), true, Number(ide.percent ?? 0) === 100), ` ${ide.done} of ${ide.total}`),
+            );
+          }),
+        ),
+      );
+    }),
+  );
+}
+
 /** The main plan, or one IDE's plan. With overview, both sections together. */
 export function planTalk(ui, v, { overview = false } = {}) {
   const plans = v.plans ?? { main: { id: "main", show: "Main Task", title: "", detail: "", phases: [], done: 0, total: 0 }, members: [] };
   if (overview) {
-    return h("div", { class: "plans", key: "plans" }, onePlan(ui, v, plans.main, "Main Task"), h("h2", { class: "plans-each" }, "IDE / Model Tasks"), ...(plans.members.length ? plans.members.map((p) => onePlan(ui, v, p, p.show)) : [h("p", { class: "hint" }, "Add the IDEs on the Team screen. Then the delegator writes a plan for each one.")]), v.tasks.length > 0 && h("button", { type: "button", class: "button only-narrow", act: "menu" }, "Show the tasks"));
+    return h("div", { class: "plans", key: "plans" }, onePlan(ui, v, plans.main, "Main Task"), parallelTracks(v), h("h2", { class: "plans-each" }, "IDE / Model Tasks"), ...(plans.members.length ? plans.members.map((p) => onePlan(ui, v, p, p.show)) : [h("p", { class: "hint" }, "Add the IDEs on the Team screen. Then the delegator writes a plan for each one.")]), v.tasks.length > 0 && h("button", { type: "button", class: "button only-narrow", act: "menu" }, "Show the tasks"));
   }
   const id = ui.task.slice(5);
   const plan = id === "main" ? plans.main : plans.members.find((p) => p.id === id);
@@ -785,7 +839,7 @@ function memberRow(ui, v, extra, m) {
   return h(
     "li",
     { key: m.name },
-    h("button", { type: "button", class: "member", act: "edit-member", data: { name: m.name }, "aria-expanded": String(open), title: m.say || null }, face(m, "big"), h("span", { class: "member-name" }, h("b", null, m.show), h("small", null, m.job || "No job written down yet"), memberMeta(m), memberTags(m)), m.role && badge(m.role), h("span", { class: "member-state" }, h("span", { class: `connection ${connection.tier}` }, say)), icon("chevron-down", "turns")),
+    h("button", { type: "button", class: "member", act: "edit-member", data: { name: m.name }, "aria-expanded": String(open), title: m.say || null }, face(m, "big"), h("span", { class: "member-name" }, h("b", null, m.show), h("small", null, m.job || "No job written down yet"), memberMeta(m), memberTags(m)), m.role && badge(m.role), m.availability && h("span", { class: `badge availability-badge ${m.availability === "Busy" ? "is-waiting" : "is-done"}` }, m.availability), h("span", { class: "member-state" }, h("span", { class: `connection ${connection.tier}` }, say)), icon("chevron-down", "turns")),
     open &&
       h(
         "form",
@@ -847,6 +901,7 @@ export function teamPage(ui, v, extra) {
       "div",
       { class: "card" },
       setting("Delegator", pick("lead", team.lead ?? "", [nobody("Nobody, I decide"), ...names], "lead"), "Answers when you name nobody, splits the work and guides the others."),
+      setting("Second leader", pick("secondLead", team.secondLead ?? "", [nobody("Nobody"), ...names.filter(([n]) => n !== team.lead)], "secondLead"), "Runs a parallel track with idle builders while the delegator is busy."),
       setting("Backup", pick("backup", team.backup ?? "", [nobody("Nobody"), ...names.filter(([n]) => n !== team.lead)], "backup"), "Leads while the delegator is silent."),
       setting("Reviewer", pick("reviewer", team.reviewer ?? "", [nobody("Whoever gave the task"), ...names], "reviewer"), "Nobody reviews its own work."),
       setting("Shared files", pick("sharedOwner", team.shared.owner ?? "", [nobody("Nobody"), ...names], "sharedOwner"), team.shared.files.length ? `Who edits ${team.shared.files.join(", ")}.` : "Who edits files that belong to everybody."),

@@ -7,7 +7,7 @@
  */
 
 import { face, h, icon } from "./chat-dom.js";
-import { command, doneBadge, lookButton, many, menuButton } from "./chat-screens.js";
+import { command, doneBadge, lookButton, many, menuButton, parallelTracks } from "./chat-screens.js";
 
 const BUILTIN_IDES = [
   { ide: "claude_code", show: "Claude Code" },
@@ -110,6 +110,7 @@ function ideTargets(v) {
 /** The main presentation view, opened whenever the user clicks the top-left logo. */
 export function homePage(ui, v) {
   const cmd = v?.command || "npx thedelegator";
+  const tracks = parallelTracks(v, { compact: true });
   return h(
     "div",
     { class: "sheet home", key: "home" },
@@ -180,6 +181,8 @@ export function homePage(ui, v) {
       ),
     ),
 
+    tracks && h("h2", null, "Parallel tracks"),
+    tracks,
     h("h2", null, "How it works"),
     h("p", { class: "lead" }, "Four simple rules that let multiple models build on one codebase without stepping on each other."),
     h(

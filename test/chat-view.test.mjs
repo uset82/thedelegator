@@ -565,6 +565,45 @@ test("no usage data shows no token forecast", (t) => {
   assert.equal(v.plans.forecast.tokensSpent, 0);
 });
 
+test("secondLead, member availability and active parallel tracks reach the page", (t) => {
+  const manifest = { ...structuredClone(TEAM), leadership: { lead: "linus", secondLead: "grace", backup: "ada" } };
+  const { view, now, give } = start(t, { manifest });
+  give("ada", "SL-T1", "Ada is busy on the main track");
+  const root = now().repoRoot;
+  writePlans(root, {
+    main: { title: "Main", phases: [{ id: "m1", uid: "ph_m", text: "Main phase", done: true }], done: 1, total: 1, writtenAt: "2026-01-01T00:00:00Z" },
+    members: { ada: { title: "Ada", who: "ada", show: "Ada", phases: [{ id: "p1", uid: "ph_a", text: "Ada phase", done: true }], done: 1, total: 1, writtenAt: "2026-01-01T00:00:00Z" } },
+    tracks: {
+      second: {
+        main: { title: "Parallel main", phases: [{ id: "s1", uid: "ph_s", text: "Second phase", done: false }], done: 0, total: 1, writtenAt: "2026-01-01T00:00:00Z" },
+        members: { grace: { title: "Grace", who: "grace", show: "Grace", phases: [{ id: "g1", uid: "ph_g", text: "Grace phase", done: true }], done: 1, total: 1, writtenAt: "2026-01-01T00:00:00Z" } },
+      },
+    },
+  });
+
+  const v = view();
+  assert.equal(v.team.secondLead, "grace");
+  const grace = v.team.members.find((m) => m.name === "grace");
+  const ada = v.team.members.find((m) => m.name === "ada");
+  assert.equal(grace.role, "Second leader");
+  assert.equal(grace.availability, "Available");
+  assert.equal(ada.availability, "Busy");
+  assert.equal(v.chats.find((c) => c.id === "grace").role, "Second leader");
+
+  assert.ok(Array.isArray(v.plans.tracks));
+  const main = v.plans.tracks.find((t) => t.id === "main");
+  const second = v.plans.tracks.find((t) => t.id === "second");
+  assert.equal(main.leader, "linus");
+  assert.equal(main.active, true);
+  assert.equal(main.complete, true);
+  assert.equal(second.leader, "grace");
+  assert.equal(second.leaderShow, "Grace");
+  assert.equal(second.active, true);
+  assert.equal(second.complete, false);
+  assert.equal(second.forecast.mercuryPercent, 100);
+  assert.equal(second.forecast.verifiedPercent, 0);
+});
+
 test("plans.forecast mercury percent is available for Home summary", (t) => {
   const { view, now } = start(t);
   const root = now().repoRoot;

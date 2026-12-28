@@ -577,6 +577,7 @@ function setLook(which) {
 
 const CHANGES = {
   lead: (el) => teamChange({ lead: el.value || null }),
+  secondLead: (el) => teamChange({ secondLead: el.value || null }),
   backup: (el) => teamChange({ backup: el.value || null }),
   reviewer: (el) => teamChange({ reviewer: el.value || null }),
   sharedOwner: (el) => teamChange({ sharedOwner: el.value || null }),
