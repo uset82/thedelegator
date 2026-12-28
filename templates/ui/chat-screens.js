@@ -265,9 +265,126 @@ function onePlan(ui, v, plan, heading) {
     h("h2", null, heading, model && h("span", { class: "badge" }, model)),
     plan.title && h("p", { class: "plan-title" }, plan.title),
     detail && prompt && detail !== prompt && h("p", { class: "plan-detail" }, plan.detail),
+    plan.id === "main" && v.plans?.forecast && thermometerCard(ui, v),
     phaseList(plan, v),
     promptCard(ui, plan),
   );
+}
+
+// ── execution thermometer ────────────────────────────────────────────────
+
+/** Format milliseconds into a human duration, or null when there is none. */
+function formatDuration(ms) {
+  if (ms == null) return null;
+  const totalSeconds = Math.max(0, Math.round(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const parts = [];
+  if (hours > 0) parts.push(`${hours}h`);
+  if (minutes > 0) parts.push(`${minutes}m`);
+  if (seconds > 0 || parts.length === 0) parts.push(`${seconds}s`);
+  return parts.join(" ");
+}
+
+/** One thermometer bar: the `value` attribute sets the fill, no inline styles. */
+function thermometerBar(percent, thin, done) {
+  return h("progress", {
+    class: `thermometer-bar ${thin ? "thermometer-bar--thin" : ""} ${done ? "is-done" : ""}`.trim(),
+    value: Math.min(100, Math.max(0, Math.round(percent))),
+    max: 100,
+  });
+}
+
+/** The execution thermometer card on the Tasks Main Plan card. */
+function thermometerCard(ui, v) {
+  const forecast = v.plans?.forecast;
+  if (!forecast) return null;
+  const mercuryDone = Number(forecast.mercuryDone ?? 0);
+  const mercuryTotal = Number(forecast.mercuryTotal ?? 0);
+  const mercuryPercent = Number(forecast.mercuryPercent ?? 0);
+  const verifiedDone = Number(forecast.verifiedDone ?? 0);
+  const verifiedTotal = Number(forecast.verifiedTotal ?? 0);
+  const verifiedPercent = Number(forecast.verifiedPercent ?? 0);
+  const perIde = Array.isArray(forecast.perIde) ? forecast.perIde : [];
+  const mainPlan = v.plans?.main;
+
+  const rows = [];
+  rows.push(
+    h("h3", null, "Execution mercury"),
+    h("div", { class: "thermometer-row" },
+      h("span", { class: "thermometer-label" }, "Execution"),
+      thermometerBar(mercuryPercent, false, mercuryPercent === 100),
+      h("span", { class: "thermometer-percent" }, `${mercuryPercent}%`),
+    ),
+    h("span", { class: "thermometer-caption" }, `${mercuryDone} of ${mercuryTotal} IDE phases`),
+    h("div", { class: "thermometer-row" },
+      h("span", { class: "thermometer-label" }, "Verified Main Plan"),
+      thermometerBar(verifiedPercent, true, verifiedPercent === 100),
+      h("span", { class: "thermometer-percent" }, `${verifiedPercent}%`),
+    ),
+    h("span", { class: "thermometer-caption" }, `${verifiedDone} of ${verifiedTotal} main phases lead-checked`),
+  );
+
+  if (mainPlan?.phases?.length) {
+    rows.push(
+      h("h3", null, "Main Plan phases"),
+      h("div", { class: "phase-timeline" },
+        mainPlan.phases.map((p) => h("span", {
+          class: `phase-segment ${p.done ? "is-done" : "is-waiting"}`,
+          title: p.text,
+        })),
+      ),
+      h("span", { class: "thermometer-caption" }, "Segments filled when the lead checks them."),
+    );
+  }
+
+  if (forecast.diverged || forecast.reviewPending) {
+    rows.push(h("p", { class: "thermometer-note" },
+      `Execution is at ${mercuryPercent}% while Main Plan is at ${verifiedPercent}% — lead review is pending.`));
+  }
+  rows.push(h("p", { class: "thermometer-note" },
+    "Phase percent reflects plan checkboxes, not remote Git integration."));
+
+  if (perIde.length > 0) {
+    const ideRows = perIde.map((ide) => {
+      const member = v.team.members.find((m) => m.name === ide.who);
+      return h("li", { class: "per-ide-row" },
+        member ? face(member, "small") : face({ ide: null, show: ide.show }, "small"),
+        h("span", { class: "per-ide-name" }, ide.show),
+        h("span", { class: "per-ide-status" },
+          thermometerBar(ide.percent, true, ide.percent === 100),
+          ` ${ide.done} of ${ide.total}`),
+        ide.currentOpenPhase ? h("span", { class: "per-ide-phase" }, `Open: ${ide.currentOpenPhase.text}`) : h("span", { class: "per-ide-phase" }, "All phases done"),
+        ide.lastDoneAt ? h("span", { class: "per-ide-last" }, `Done ${formatDuration(Date.now() - Date.parse(ide.lastDoneAt))} ago`) : null,
+        ide.standby && h("span", { class: "badge" }, "Standby"),
+      );
+    });
+    rows.push(
+      h("h3", null, "Per IDE"),
+      h("ul", { class: "per-ide-thermometers" }, ...ideRows),
+    );
+  }
+
+  const estimates = [];
+  if (forecast.elapsedMs != null) {
+    estimates.push(h("p", { class: "thermometer-estimate" }, `Elapsed: ${formatDuration(forecast.elapsedMs)}`));
+  }
+  if (forecast.remainingMs != null) {
+    estimates.push(h("p", { class: "thermometer-estimate" }, `Time left (estimate): ${formatDuration(forecast.remainingMs)}`));
+  } else {
+    estimates.push(h("p", { class: "thermometer-estimate" }, "Time left (estimate): Not enough data yet"));
+  }
+  if (forecast.coverage === "none") {
+    estimates.push(h("p", { class: "thermometer-estimate" }, "Tokens: No usage data yet"));
+  } else {
+    const tokenNote = forecast.coverage === "partial" ? " (partial coverage)" : "";
+    const forecastLabel = forecast.tokensForecast != null ? `${forecast.tokensForecast.toLocaleString()} estimate` : "no forecast yet";
+    estimates.push(h("p", { class: "thermometer-estimate" }, `Tokens: ${(forecast.tokensSpent ?? 0).toLocaleString()} spent · ${forecastLabel}${tokenNote}`));
+  }
+  rows.push(h("h3", null, "Estimates"), ...estimates);
+
+  return h("section", { class: "card thermometer-card" }, ...rows);
 }
 
 /** The main plan, or one IDE's plan. With overview, both sections together. */

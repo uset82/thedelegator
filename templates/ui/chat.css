@@ -1649,6 +1649,151 @@ option {
   font: var(--row);
   font-weight: var(--bold);
 }
+
+/* Execution thermometer card on the Tasks Main Plan card. */
+.thermometer-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+}
+.thermometer-head {
+  font: var(--row);
+  font-weight: var(--bold);
+  color: var(--text);
+  margin: 0;
+}
+.thermometer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.thermometer-label {
+  min-width: 0;
+  flex: 1;
+  font: var(--row);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thermometer-bar {
+  width: 140px;
+  height: 10px;
+  flex: none;
+  border-radius: var(--r-chip);
+  background: var(--soft);
+  border: 0;
+  color: var(--working);
+  appearance: none;
+  -webkit-appearance: none;
+}
+.thermometer-bar::-webkit-progress-bar {
+  background: var(--soft);
+  border-radius: var(--r-chip);
+}
+.thermometer-bar::-webkit-progress-value {
+  background: var(--working);
+  border-radius: var(--r-chip);
+}
+.thermometer-bar::-moz-progress-bar {
+  background: var(--working);
+  border-radius: var(--r-chip);
+}
+.thermometer-bar--thin {
+  height: 6px;
+}
+.thermometer-bar.is-done {
+  color: var(--done);
+}
+.thermometer-bar.is-done::-webkit-progress-value {
+  background: var(--done);
+}
+.thermometer-bar.is-done::-moz-progress-bar {
+  background: var(--done);
+}
+.thermometer-percent {
+  min-width: 32px;
+  flex: none;
+  font: var(--note);
+  font-weight: var(--medium);
+  color: var(--muted);
+  text-align: right;
+}
+.thermometer-caption {
+  font: var(--note);
+  color: var(--muted);
+}
+.phase-timeline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.phase-segment {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: var(--r-chip);
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+.phase-segment.is-done {
+  background: var(--done);
+  border-color: var(--done);
+}
+.phase-segment.is-waiting {
+  background: var(--soft);
+}
+.thermometer-note {
+  font: var(--note);
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+.per-ide-thermometers {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.per-ide-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: var(--row);
+  color: var(--text);
+}
+.per-ide-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.per-ide-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.per-ide-phase {
+  font: var(--note);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.per-ide-last {
+  font: var(--note);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.thermometer-estimate {
+  font: var(--note);
+  color: var(--muted);
+  margin: 0;
+}
 .plan-title {
   font: var(--message);
   font-weight: var(--medium);

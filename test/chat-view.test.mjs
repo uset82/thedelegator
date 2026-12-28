@@ -5,7 +5,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { acknowledgeAssignment, assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { chatView, findMessages, forYou, taskStateFor } from "../lib/chat-view.mjs";
@@ -432,4 +432,146 @@ test("live REA engine and blueprint show on the page", (t) => {
   ]);
   assert.equal(view.blueprint.files[0].title, "The demo");
   assert.ok(typeof view.blueprint.files[0].content === "string", "document content is live markdown");
+});
+
+function writePlans(root, plans) {
+  writeJson(join(root, ".delegator", "plans.json"), plans);
+}
+
+test("plans.forecast shows execution mercury from IDE phase ticks", (t) => {
+  const { view, now } = start(t);
+  const root = now().repoRoot;
+  writePlans(root, {
+    main: { title: "Main", phases: [{ id: "p1", uid: "ph_1", text: "Main phase", done: false }], done: 0, total: 1, writtenAt: "2026-01-01T00:00:00Z" },
+    members: { ada: { title: "Ada", who: "ada", show: "Ada", phases: [{ id: "p2", uid: "ph_2", text: "Ada phase", done: false }], done: 0, total: 1, writtenAt: "2026-01-01T00:00:00Z" } },
+  });
+  const v = view();
+  assert.equal(v.plans.forecast.mercuryTotal, 1, "one collaborating IDE phase");
+  assert.equal(v.plans.forecast.mercuryDone, 0, "none done yet");
+  assert.equal(v.plans.forecast.mercuryPercent, 0, "mercury starts at zero");
+  assert.equal(v.plans.forecast.verifiedPercent, 0, "Main Plan not yet verified");
+});
+
+test("mercury rises when an IDE marks a phase done", (t) => {
+  const { view, now } = start(t);
+  const root = now().repoRoot;
+  writePlans(root, {
+    main: { title: "Main", phases: [], done: 0, total: 0, writtenAt: "2026-01-01T00:00:00Z" },
+    members: { ada: { title: "Ada", who: "ada", show: "Ada", phases: [{ id: "p1", uid: "ph_a", text: "Ada phase", done: false, doneAt: null }], done: 0, total: 1, writtenAt: "2026-01-01T00:00:00Z" } },
+  });
+  let v = view();
+  assert.equal(v.plans.forecast.mercuryPercent, 0);
+
+  writePlans(root, {
+    main: { title: "Main", phases: [], done: 0, total: 0, writtenAt: "2026-01-01T00:00:00Z" },
+    members: { ada: { title: "Ada", who: "ada", show: "Ada", phases: [{ id: "p1", uid: "ph_a", text: "Ada phase", done: true, doneAt: "2026-01-01T01:00:00Z" }], done: 1, total: 1, writtenAt: "2026-01-01T00:00:00Z" } },
+  });
+  v = view();
+  assert.equal(v.plans.forecast.mercuryPercent, 100, "mercury rises to 100%");
+  assert.equal(v.plans.forecast.mercuryDone, 1);
+});
+
+test("reopening a phase lowers mercury", (t) => {
+  const { view, now } = start(t);
+  const root = now().repoRoot;
+  const plans = {
+    main: { title: "Main", phases: [], done: 0, total: 0, writtenAt: "2026-01-01T00:00:00Z" },
+    members: { ada: { title: "Ada", who: "ada", show: "Ada", phases: [{ id: "p1", uid: "ph_a", text: "Ada phase", done: true, doneAt: "2026-01-01T01:00:00Z" }], done: 1, total: 1, writtenAt: "2026-01-01T00:00:00Z" } },
+  };
+  writePlans(root, plans);
+  let v = view();
+  assert.equal(v.plans.forecast.mercuryPercent, 100);
+
+  plans.members.ada.phases[0].done = false;
+  plans.members.ada.phases[0].doneAt = null;
+  plans.members.ada.done = 0;
+  writePlans(root, plans);
+  v = view();
+  assert.equal(v.plans.forecast.mercuryPercent, 0, "reopening lowers mercury");
+});
+
+test("standby plans are excluded from mercury denominator", (t) => {
+  const { view, now } = start(t);
+  const root = now().repoRoot;
+  writePlans(root, {
+    main: { title: "Main", phases: [], done: 0, total: 0, writtenAt: "2026-01-01T00:00:00Z" },
+    members: {
+      ada: { title: "Ada", who: "ada", show: "Ada", phases: [{ id: "p1", uid: "ph_a", text: "Ada phase", done: true, doneAt: "2026-01-01T01:00:00Z" }], done: 1, total: 1, writtenAt: "2026-01-01T00:00:00Z" },
+    },
+  });
+  const v = view();
+  assert.equal(v.plans.forecast.mercuryTotal, 1, "standby excluded from total");
+  assert.equal(v.plans.forecast.mercuryDone, 1);
+  assert.equal(v.plans.forecast.mercuryPercent, 100);
+  const grace = v.plans.forecast.perIde.find((p) => p.who === "grace");
+  assert.ok(grace, "grace row present (manifest member with no plan)");
+  assert.ok(grace.standby, "grace is standby");
+});
+
+test("forecast reports divergence when execution exceeds verified Main Plan", (t) => {
+  const { view, now } = start(t);
+  const root = now().repoRoot;
+  writePlans(root, {
+    main: { title: "Main", phases: [{ id: "m1", uid: "ph_m", text: "Main phase", done: false }], done: 0, total: 1, writtenAt: "2026-01-01T00:00:00Z" },
+    members: { ada: { title: "Ada", who: "ada", show: "Ada", phases: [{ id: "p1", uid: "ph_a", text: "Ada phase", done: true, doneAt: "2026-01-01T01:00:00Z" }], done: 1, total: 1, writtenAt: "2026-01-01T00:00:00Z" } },
+  });
+  const v = view();
+  assert.equal(v.plans.forecast.mercuryPercent, 100, "execution at 100%");
+  assert.equal(v.plans.forecast.verifiedPercent, 0, "Main Plan at 0%");
+  assert.ok(v.plans.forecast.diverged, "diverged when execution != verified");
+  assert.ok(v.plans.forecast.reviewPending, "review pending when execution ahead of verified");
+});
+
+test("ETA appears after 2 completed phase timestamps", (t) => {
+  const { view, now } = start(t);
+  const root = now().repoRoot;
+  writePlans(root, {
+    main: { title: "Main", phases: [], done: 0, total: 0, writtenAt: "2026-01-01T00:00:00Z" },
+    members: { ada: { title: "Ada", who: "ada", show: "Ada", phases: [
+      { id: "p1", uid: "ph_a1", text: "Phase 1", done: true, doneAt: "2026-01-01T00:00:00Z" },
+      { id: "p2", uid: "ph_a2", text: "Phase 2", done: true, doneAt: "2026-01-01T00:10:00Z" },
+      { id: "p3", uid: "ph_a3", text: "Phase 3", done: false, doneAt: null },
+    ], done: 2, total: 3, writtenAt: "2026-01-01T00:00:00Z" } },
+  });
+  const v = view();
+  assert.equal(v.plans.forecast.mercuryPercent, 67, "2 of 3 phases done");
+  assert.ok(v.plans.forecast.elapsedMs != null, "elapsedMs set");
+  assert.ok(v.plans.forecast.remainingMs != null, "remainingMs set after 2 timestamps");
+});
+
+test("token forecast shows spent and estimate", (t) => {
+  const { view, now } = start(t);
+  const root = now().repoRoot;
+  writePlans(root, {
+    main: { title: "Main", phases: [], done: 0, total: 0, writtenAt: "2026-01-01T00:00:00Z" },
+    members: { ada: { title: "Ada", who: "ada", show: "Ada", phases: [{ id: "p1", uid: "ph_a", text: "Ada phase", done: true, doneAt: "2026-01-01T01:00:00Z" }], done: 1, total: 1, writtenAt: "2026-01-01T00:00:00Z" } },
+  });
+  const v = view({ usage: { totals: { totalTokens: 1000, coverage: "full" } } });
+  assert.equal(v.plans.forecast.tokensSpent, 1000);
+  assert.equal(v.plans.forecast.coverage, "full");
+  assert.equal(v.plans.forecast.tokensForecast, 1000, "1000 spent at 100% = 1000 forecast");
+});
+
+test("no usage data shows no token forecast", (t) => {
+  const { view, now } = start(t);
+  const root = now().repoRoot;
+  writePlans(root, {
+    main: { title: "Main", phases: [], done: 0, total: 0, writtenAt: "2026-01-01T00:00:00Z" },
+    members: { ada: { title: "Ada", who: "ada", show: "Ada", phases: [], done: 0, total: 0, writtenAt: "2026-01-01T00:00:00Z" } },
+  });
+  const v = view({ usage: { totals: { totalTokens: 0, coverage: "none" } } });
+  assert.equal(v.plans.forecast.coverage, "none");
+  assert.equal(v.plans.forecast.tokensForecast, null, "no forecast without coverage");
+  assert.equal(v.plans.forecast.tokensSpent, 0);
+});
+
+test("plans.forecast mercury percent is available for Home summary", (t) => {
+  const { view, now } = start(t);
+  const root = now().repoRoot;
+  writePlans(root, {
+    main: { title: "Main", phases: [], done: 0, total: 0, writtenAt: "2026-01-01T00:00:00Z" },
+    members: { ada: { title: "Ada", who: "ada", show: "Ada", phases: [{ id: "p1", uid: "ph_a", text: "Ada phase", done: true, doneAt: "2026-01-01T01:00:00Z" }], done: 1, total: 1, writtenAt: "2026-01-01T00:00:00Z" } },
+  });
+  const v = view();
+  assert.equal(v.plans.forecast.mercuryPercent, 100, "Home can read Execution: 100%");
 });

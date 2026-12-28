@@ -73,6 +73,8 @@ function workspaceSummary(v) {
   const lead = members.find((m) => m.name === v.team.leads);
   const parts = [many(members.length, "IDE"), lead ? `Delegator: ${lead.show}` : "You decide"];
   if (v.plans?.main?.total) parts.push(`${v.plans.main.done}/${v.plans.main.total} main phases`);
+  const forecast = v.plans?.forecast;
+  if (forecast && Number(forecast.mercuryTotal ?? 0) > 0) parts.push(`Execution: ${forecast.mercuryPercent}%`);
   return parts.join(" · ");
 }
 
