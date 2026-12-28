@@ -13,7 +13,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
-import { leaseIdleFilesForTask } from "../lib/lanes.mjs";
 import { bootstrapProject } from "../lib/bootstrap.mjs";
 import { MessageBus } from "../lib/bus.mjs";
 import { postMessage } from "../lib/chat.mjs";
@@ -371,13 +370,8 @@ test("SL-05: Track A and Track B execute, review, and close out together with ze
   writePlan({ ...world.ctx, manifest: world.manifest() }, { sender: "boss", for: "ada", title: "Ada", phases: ["Build A"], prompt: "Build pages/**." });
   writePlan({ ...world.ctx, manifest: world.manifest() }, { sender: "boss", for: "boss", title: "Boss", phases: ["Lead A"], prompt: "Lead Track A." });
 
-  try {
-    changeTeam({ repoRoot: world.root, storageDir: world.storageDir, change: { secondLead: "linus" }, via: "page" });
-  } catch {
-    // SL-01 may still be landing; the human appointment is recorded on the team file.
-  }
+  changeTeam({ repoRoot: world.root, storageDir: world.storageDir, change: { secondLead: "linus" }, via: "page" });
   const appointed = JSON.parse(readFileSync(teamPath, "utf8"));
-  appointed.leadership = { ...(appointed.leadership ?? {}), lead: "boss", secondLead: "linus" };
   appointed.integrationBranch = "develop";
   writeFileSync(teamPath, `${JSON.stringify(appointed, null, 2)}\n`);
   rememberTeam({ repoRoot: world.root, storageDir: world.storageDir });
@@ -394,7 +388,7 @@ test("SL-05: Track A and Track B execute, review, and close out together with ze
   const trackB = assignTask({ ...ctx(), sender: "linus", receiver: "nia", taskId: "SL-B", content: "build Track B on leased docs", reviewer: "grace", track: "second", files: ["docs/c.txt"] });
   assert.equal(trackA.track, "main");
   assert.equal(trackB.track, "second");
-  assert.ok((trackB.leases ?? []).length >= 1 || leaseIdleFilesForTask({ ...ctx(), taskId: "SL-B", agent: "nia", owner: "grace", files: ["docs/c.txt"], by: "linus" }), "idle-lane lease opens docs for the Track B builder");
+  assert.ok((trackB.leases ?? []).length >= 1, "idle-lane lease opens docs for the Track B builder");
 
   const qA = world.post({ from: "ada", text: "Which login for Track A?", type: "question", taskId: "SL-A" });
   const qB = world.post({ from: "nia", text: "Which login for Track B?", type: "question", taskId: "SL-B" });
