@@ -18,6 +18,12 @@ A builder who finished planned groundwork asks with `delegator request-assignmen
 The request stays `requested` until the delegator assigns, links or declines it.
 A phase keeps a stable `uid` when the plan is reordered.
 
+`delegator bootstrap` writes the SETTINGUP blueprint (`.delegator/blueprint/` by
+default, or the project root with `--track-blueprint`), disjoint folders,
+optional `--worktrees`, Main and Personal plans, and confined swarm files.
+When an IDE says **Continue**, `delegator next` names its next open personal
+phase and the folders it may edit.
+
 ## Team
 
 On **Team**, the name you type is kept as you wrote it. Hook compatibility is

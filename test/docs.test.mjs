@@ -56,6 +56,12 @@ test("the guide names the real settings, modes and tools", () => {
   assert.deepEqual(leadership, { lead: "", backup: "" });
   for (const mode of CONTROL_MODES) assert.match(guide, new RegExp(`\\| \`${mode}\` \\|`));
   for (const { name } of SUPERVISION_TOOLS) assert.match(guide, new RegExp(`\`${name}\``), name);
+  for (const name of ["delegator_rea", "delegator_bootstrap", "delegator_swarm"]) {
+    assert.match(guide, new RegExp(`\`${name}\``), name);
+  }
+  for (const command of ["rea", "bootstrap", "swarm"]) {
+    assert.match(guide, new RegExp(`delegator ${command}\\b`), command);
+  }
 });
 
 test("links between the documents lead somewhere", () => {

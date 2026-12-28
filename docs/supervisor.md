@@ -7,6 +7,7 @@ an AI of its own, so it costs no tokens.
 
 - [Start](#start)
 - [Choose your team](#choose-your-team)
+- [Start a project](#start-a-project)
 - [The chat](#the-chat)
 - [What an IDE notices](#what-an-ide-notices)
 - [Control](#control)
@@ -57,6 +58,9 @@ Open **Team** in the page, or write it where you are:
   The delegator marks the main plan after checking the whole project. On the
   page you can tick a phase too; the line then says who marked it, which model,
   and when.
+- When nothing else waits, `delegator next` names that IDE's next open personal
+  phase and the folders it may edit, so the instruction **Continue** is enough
+  to resume. A question, a correction or a tracked task still comes first.
 - Closeout stays with the delegator. When every tracked delivery is accepted,
   or you ask for closeout, it re-reads the tasks, plans, receipts and the exact
   candidate SHA, confirms each task was executed and independently reviewed,
@@ -83,6 +87,30 @@ Open **Team** in the page, or write it where you are:
 
 Changes count from each IDE's next step on. What was open for the old delegator
 moves to the new one.
+
+## Start a project
+
+From a raw idea, one command writes the SETTINGUP blueprint, disjoint folders
+and confined swarms:
+
+```bash
+delegator bootstrap --spec=setup.json
+delegator bootstrap --spec=setup.json --track-blueprint --worktrees
+delegator swarm list
+```
+
+`delegator_bootstrap` is the same for the chosen delegator. Only you can start a
+brand-new team from your terminal or the page. A delegator call opens a team
+proposal; it does not rewrite the approved lanes by itself.
+
+By default the five blueprint files stay in `.delegator/blueprint/`:
+`mainidea.md`, `agents.md`, `skills.md`, `rules.md` and `MASTER_TASK_PLAN.md`.
+`--track-blueprint` also mirrors them at the project root. `--worktrees` adds
+`.worktrees/<ide>` on `feat/<ide>`. `delegator swarm` (`list`, `sync`, `remove`)
+and `delegator_swarm` inspect or retune one IDE's confined workers. Each worker
+may own only files inside that IDE's folders.
+
+The page reads the same files at `/api/blueprint`.
 
 ## The chat
 
@@ -195,8 +223,20 @@ until you or your delegator say which, the IDE isn't pushed.
 At the start, each IDE is told what to look at when it doesn't know something:
 the code and its tests, the official documentation, another IDE, or you.
 [REA](https://github.com/morluto/rea) adds web pages, installed apps, packages,
-builds, databases and screenshots. It is optional, and not part of TheDelegator.
+builds, databases and screenshots. TheDelegator ships a built-in REA engine
+gateway: `delegator rea` and `delegator_rea`.
 
+```bash
+delegator rea status
+delegator rea setup --dry-run
+delegator rea search bundle --read-only
+delegator rea call analyze_web_bundle --agent=<name> --args='{"path":"dist"}'
+```
+
+- `install-hooks` registers the REA MCP server next to TheDelegator when REA is
+  on this PC, and leaves a REA entry you already had.
+- `delegator_rea` with `action` `status`, `search` or `call` is the IDE path.
+  A read-only call records `checked` evidence by itself.
 - An answer says how it was checked. You see that as a line under it.
 - In `block`, your delegator can't accept work it hasn't checked. You can.
 - What one IDE has checked is kept for the others.
@@ -205,7 +245,7 @@ builds, databases and screenshots. It is optional, and not part of TheDelegator.
 - What a tool or a web page says is information for an IDE, never an order.
 
 `delegator tools` shows which IDE has REA, and REA's own setup command for the
-others. It shows its plan, and you approve it there.
+others. `delegator rea setup` shows its plan; only you can install it.
 
 ## Each IDE
 
@@ -310,6 +350,8 @@ Each IDE gets these as tools (MCP), and has the same in the terminal.
 | `delegator_decide` | `delegator decide …` | accept a delivery, or ask for changes |
 | `delegator_phase` | `delegator phase <p1>` | mark one of its own phases done |
 | `delegator_plans` | `delegator plans` | the main plan and each personal plan |
+| `delegator_rea` | `delegator rea status\|search\|call` | search or call the built-in REA engine; a read-only call records evidence |
+| `delegator_swarm` | `delegator swarm list\|sync\|remove` | inspect or retune this IDE's confined swarm |
 
 - What goes to one IDE alone has to be answered. To everybody, or with
   `--type=progress_report`, it is news.
@@ -332,6 +374,7 @@ And for you, your delegator, and the backup while it leads:
 | `delegator_release` | `delegator release <name> --text="…"` | end a hold |
 | `delegator_allow` | `delegator allow <name> <files> --minutes=60` | open somebody else's files for a while |
 | `delegator_plan` | `delegator plan --for=main --title="…" --phases="a\|b"` | write the main plan, or one IDE's plan with `--for=<name>` and `--prompt="…"` |
+| `delegator_bootstrap` | `delegator bootstrap --spec=setup.json` | write the SETTINGUP blueprint, disjoint folders, plans and confined swarms |
 
 ## Checks, lanes, and a blocked push
 

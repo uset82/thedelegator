@@ -209,7 +209,22 @@ delegator deliver --agent=codex --task=G1 --sha=HEAD --test-cmd="npx playwright 
 
 # anyone
 delegator receipts                 # needs you · waiting for the delegator · team, with the last signal of each
+
+# built-in REA engine: status, catalog search, and a gated tool call
+delegator rea status
+delegator rea search inspect --read-only
+delegator rea call analyze_web_bundle --agent=codex --args='{"path":"dist"}' --task=G1
+
+# SETTINGUP bootstrap and confined swarms
+delegator bootstrap --spec=setup.json
+delegator bootstrap --spec=setup.json --track-blueprint --worktrees
+delegator swarm list
 ```
+
+`delegator_rea`, `delegator_bootstrap` and `delegator_swarm` are the same
+operations over MCP. A read-only `delegator_rea` call records `checked`
+evidence. In `block`, a tool that acts waits for your permission card.
+`install-hooks` can register REA next to TheDelegator.
 
 ## Review of v2 (`526ddb7`, `928c901`)
 

@@ -25,6 +25,16 @@ being built. Its own files stay in `.delegator/`.
   delegator you chose.
 - After acceptance the builder sees **Accepted · you can stop**. Integration is
   a separate fast-forward of the approved development branch. `main` stays put.
+- Check with the built-in REA engine: `delegator rea` or `delegator_rea`.
+  Reading is free; a tool that acts waits for your permission. A read-only call
+  records `checked` evidence. `install-hooks` can register REA next to
+  TheDelegator.
+- Start from an idea with `delegator bootstrap` or `delegator_bootstrap`.
+  Default blueprint files stay in `.delegator/blueprint/`. `--track-blueprint`
+  mirrors the five SETTINGUP files at the root. `--worktrees` adds per-IDE
+  worktrees. `delegator swarm` and `delegator_swarm` inspect confined workers.
+- **Continue** resumes from the next open personal phase and the assigned
+  folder boundary.
 
 ## Storage
 
