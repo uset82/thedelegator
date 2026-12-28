@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { resolveAgentWorktree } from "../lib/board.mjs";
 import { bootstrapProject, manageAgentSwarm, readProjectBlueprintView } from "../lib/bootstrap.mjs";
 import { recentChecks } from "../lib/evidence.mjs";
 import { plansView } from "../lib/plans.mjs";
@@ -207,6 +208,27 @@ describe("Project Bootstrap & Swarm Orchestrator (RE-08)", () => {
       /overlap/i,
     );
 
+    // extraOwns colliding with peer lane, shared.paths, or reserved .git rejected with ZERO disk writes
+    for (const badOwns of [["core/**"], ["package.json"], [".git/hooks/**"]]) {
+      await assert.rejects(
+        () =>
+          bootstrapProject(
+            { repoRoot: dir, storageDir, manifest },
+            {
+              sender: "antigravity",
+              projectName: "BadExtraOwns",
+              idea: "Reject bad extraOwns before scaffolding",
+              members: {
+                zcode: { folders: ["apps/clean-check"], owns: badOwns },
+              },
+              where,
+            },
+          ),
+      );
+      assert.equal(existsSync(join(dir, "apps", "clean-check")), false, `no folder written for ${badOwns}`);
+      assert.equal(existsSync(join(dir, ".delegator", "swarms", "zcode.json")), false, `no swarm written for ${badOwns}`);
+    }
+
     // Swarm worker trying to escape into peer's folder rejected
     await assert.rejects(
       () =>
@@ -268,6 +290,12 @@ describe("Project Bootstrap & Swarm Orchestrator (RE-08)", () => {
     assert.equal(existsSync(join(dir, "MASTER_TASK_PLAN.md")), true);
     assert.equal(existsSync(join(dir, ".worktrees", "layout.json")), true);
     assert.equal(existsSync(join(dir, ".worktrees", "workbuddy")), true);
+    const loaded = loadTeam({ repoRoot: dir, storageDir });
+    assert.equal(loaded.agents.workbuddy.worktree, "workbuddy");
+    assert.equal(
+      resolveAgentWorktree("workbuddy", loaded.agents.workbuddy, loaded, dir).toLowerCase(),
+      join(dir, ".worktrees", "workbuddy").toLowerCase(),
+    );
   });
 });
 
