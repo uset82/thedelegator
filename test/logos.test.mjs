@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { changeTeam } from "../lib/team.mjs";
-import { iconsIn, isSquareEnough, logoFile, logoUrl, rememberLogo } from "../lib/logos.mjs";
+import { iconsIn, isSquareEnough, logoFile, logoUrl, rememberLogo, ensureLocalTeamLogos, ensureTeamLogos, needsTeamLogos } from "../lib/logos.mjs";
 import { chatView } from "../lib/chat-view.mjs";
 import { TEAM, makeProject, startHub } from "./team-helpers.mjs";
 
@@ -130,4 +130,48 @@ test("wide social banners are rejected in favor of square icons, and custom logo
   const served = await hub.call("GET", "/logo/grok");
   assert.equal(served.status, 200);
   assert.equal(served.headers["cache-control"], "no-cache");
+});
+
+test("VSC and VS Code members automatically get the official square VS Code vector logo via ensureTeamLogos", async (t) => {
+  const base = {
+    ...structuredClone(TEAM),
+    agents: {
+      antigravity: { role: "builder", branch: "feat/antigravity", owns: ["lib/**"] },
+      cursor: { role: "builder", branch: "feat/cursor", owns: ["docs/**"] },
+    },
+    leadership: { lead: "antigravity", backup: "cursor" },
+  };
+  const project = makeProject(t, { manifest: base });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  assert.equal(needsTeamLogos(ctx, project.manifest()), false, "built-in shipped IDEs need no extra logo download");
+
+  const { manifest } = changeTeam({
+    ...ctx,
+    change: {
+      members: {
+        vsc: { label: "VSC", model: "grok", owns: [] },
+      },
+      reviewer: "vsc",
+    },
+  });
+
+  assert.equal(needsTeamLogos(ctx, manifest), true);
+  const savedLocal = ensureLocalTeamLogos(ctx, manifest);
+  assert.deepEqual(savedLocal, ["vsc"]);
+  assert.equal(needsTeamLogos(ctx, manifest), false);
+  assert.equal(logoUrl(ctx, "vsc"), "/logo/vsc");
+
+  const savedAll = await ensureTeamLogos(ctx, manifest);
+  assert.deepEqual(savedAll, []);
+
+  const view = chatView({ ...ctx, manifest, bus: project.bus() });
+  const vsc = view.team.members.find((m) => m.name === "vsc");
+  assert.equal(vsc.show, "VSC");
+  assert.equal(vsc.logo, "/logo/vsc");
+
+  const hub = await startHub(t, project);
+  const hit = await hub.call("GET", "/logo/vsc");
+  assert.equal(hit.status, 200);
+  assert.match(hit.headers["content-type"], /image\/svg\+xml/);
+  assert.match(hit.text, /<svg\b/);
 });

@@ -18,6 +18,7 @@ import { correct } from "../lib/guidance.mjs";
 import { ANSWERS, openPermission, readPermission } from "../lib/permissions.mjs";
 import { writePlan } from "../lib/plans.mjs";
 import { recordProjectUsage } from "../lib/project-usage.mjs";
+import { changeTeam, proposeTeamChange } from "../lib/team.mjs";
 import { canWake, wake } from "../lib/wake.mjs";
 import { TEAM, git, makeProject, startHub } from "./team-helpers.mjs";
 
@@ -450,6 +451,48 @@ test("POST /api/chat applies human natural-language second-leader directives imm
   const revoke = await you("/api/chat", { chat: "ada", text: "ya no eres el segundo leader" });
   assert.equal(revoke.status, 200, revoke.text);
   assert.equal(project.manifest().leadership.secondLead ?? null, null);
+});
+
+test("accepting a proposed IDE member (VSC) and reading /api/chat automatically share its official VS Code logo", async (t) => {
+  const { you, get, where, project } = await open(t);
+  const proposed = proposeTeamChange({
+    ...where,
+    by: "linus",
+    reason: "Add VSC independent cross-reviewer",
+    change: {
+      members: {
+        vsc: { label: "VSC", model: "grok", owns: [] },
+      },
+      reviewer: "vsc",
+    },
+  });
+
+  const accepted = await you("/api/team", { proposal: proposed.id, accept: true });
+  assert.equal(accepted.status, 200, accepted.text);
+
+  const logoRes = await get("/logo/vsc");
+  assert.equal(logoRes.status, 200, logoRes.text);
+  assert.match(logoRes.headers["content-type"], /image\/svg\+xml/);
+
+  const view = (await get("/api/chat")).json;
+  const vsc = view.team.members.find((m) => m.name === "vsc");
+  assert.ok(vsc);
+  assert.equal(vsc.show, "VSC");
+  assert.equal(vsc.logo, "/logo/vsc");
+
+  // Also test automatic backfill when an existing member already in agents.manifest.json has no saved logo yet on disk.
+  const booted = await open(t, {
+    manifest: led({
+      agents: {
+        ...TEAM.agents,
+        vscode2: { role: "reviewer", branch: "feat/vscode2", label: "VS Code", owns: [] },
+      },
+    }),
+  });
+  const afterBackfill = (await booted.get("/api/chat")).json;
+  const vscode2 = afterBackfill.team.members.find((m) => m.name === "vscode2");
+  assert.ok(vscode2);
+  assert.equal(vscode2.logo, "/logo/vscode2");
 });
 
 
