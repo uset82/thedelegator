@@ -243,7 +243,9 @@ delegator phase p1 --agent=codex --undo
 
 `delegator_phase` is the same mark over MCP. A done phase raises the mercury.
 Reopening it with `--undo` or `done=false` lowers the mercury. Standby plans
-with no build work stay out of the denominator.
+with no build work stay out of the denominator. `#tasks/plan/main` shows only
+actively working IDEs; an idle IDE needs no placeholder standby plan. When a
+proposal is accepted, official IDE logos, including VS Code, sync automatically.
 
 The Main Plan overlay is a second number. The delegator marks a main-plan
 phase only after checking the exact SHA and tests. If the mercury and that

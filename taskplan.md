@@ -22,7 +22,8 @@ A phase keeps a stable `uid` when the plan is reordered.
 moves it by marking its own personal phase with `delegator_phase` or
 `delegator phase <p1> --agent=<name>`. Reopening a phase with `--undo` or
 `done=false` lowers it. Standby plans with no build work stay out of the
-denominator. The Main Plan overlay stays lead-verified after the delegator
+denominator. `#tasks/plan/main` shows only actively working IDEs; an idle IDE
+needs no placeholder standby plan. The Main Plan overlay stays lead-verified after the delegator
 checks the exact SHA and tests. If the two percents diverge, review is pending.
 Phase percent is plan progress, never remote Git integration.
 
@@ -59,3 +60,4 @@ track go to the Second Leader, so the busy main delegator is not interrupted.
 On **Team**, the name you type is kept as you wrote it. Hook compatibility is
 optional and starts at None / MCP only. Each member can change the display name,
 hook compatibility and logo URL, or ask TheDelegator to find the logo online.
+When a proposal is accepted, official IDE logos, including VS Code, sync automatically.

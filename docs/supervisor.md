@@ -63,7 +63,9 @@ Open **Team** in the page, or write it where you are:
   moves it by marking its own personal phase with `delegator_phase` or
   `delegator phase <p1> --agent=<name>`. Reopening a phase with
   `delegator phase <p1> --undo` or `done=false` lowers it. Standby plans with
-  no build work stay out of the mercury denominator. The Main Plan overlay
+  no build work stay out of the mercury denominator. `#tasks/plan/main` shows
+  only actively working IDEs; an idle IDE needs no placeholder standby plan.
+  The Main Plan overlay
   stays lead-verified: the delegator ticks a main-plan phase only after
   checking the exact SHA and tests. If the mercury and the overlay diverge,
   review is still pending. Phase percent is plan progress, never remote Git
@@ -111,7 +113,8 @@ Open **Team** in the page, or write it where you are:
   **Hook compatibility** is optional and starts at None / MCP only. After it
   joins you can change the display name, the hook compatibility and a logo URL,
   or press **Find logo online**. TheDelegator looks up the official logo and
-  keeps a copy on this PC. With another name, say it once:
+  keeps a copy on this PC. When you accept a proposal, or type `team: add`,
+  official IDE logos, including VS Code, sync automatically. With another name, say it once:
   `delegator team add builder --ide=codex`.
 - TheDelegator can't switch the model of an IDE. When another one runs, that
   window keeps its files but doesn't lead or review, and you are told.

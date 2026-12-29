@@ -11,7 +11,7 @@ being built. Its own files stay in `.delegator/`.
   **Tasks** and **Home** also show a live execution mercury. Each collaborating
   IDE moves it with `delegator_phase` or `delegator phase <p1> --agent=<name>`.
   `--undo` or `done=false` reopens a phase and lowers the mercury. Standby
-  plans with no build work stay out of the denominator. The Main Plan overlay
+  plans with no build work stay out of the denominator. `#tasks/plan/main` shows only actively working IDEs; an idle IDE needs no placeholder standby plan. The Main Plan overlay
   stays lead-verified
   after the exact SHA and tests are checked. Divergence means review is
   pending. Phase percent is not remote Git integration. Elapsed, time left
@@ -27,6 +27,7 @@ being built. Its own files stay in `.delegator/`.
 - **Team**: type any name. Hook compatibility defaults to None / MCP only.
   A member row can edit the display name, hook compatibility and logo URL, and
   can ask to find the logo online. The page only shows logos served from this PC.
+  When a proposal is accepted, official IDE logos, including VS Code, sync automatically.
   The **#team** dropdown appoints a Second Leader. The same choice is
   delegator team second-lead, or a chat line such as
   "ahora tú serás el segundo leader".

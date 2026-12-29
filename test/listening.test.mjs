@@ -12,6 +12,7 @@ import { mailMarks, readUnreadForAgent, waitForNewMessages } from "../lib/mail-s
 import { closeoutFor, continuePhaseFor, plansFor, situation, waitsFor } from "../lib/obligations.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { markPhase, writePlan } from "../lib/plans.mjs";
+import { recordReceipt } from "../lib/receipts.mjs";
 import { markSeen, noteWindow, presenceOf, seenAt } from "../lib/presence.mjs";
 import { cliCommand } from "../lib/prompts.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
@@ -336,6 +337,30 @@ test("Continue names the next open personal phase and the assigned folder bounda
   markPhase({ ...p.ctx, manifest: p.manifest() }, { agent: "grace", plan: "grace", phase: "p1" });
   markPhase({ ...p.ctx, manifest: p.manifest() }, { agent: "grace", plan: "grace", phase: "p2" });
   assert.equal(continuePhaseFor(look(), "grace"), null);
+});
+
+test("Continue and leftover closeout skip standby and transferred 0-tick plans", (t) => {
+  const p = setup(t);
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "main", title: "Ship", phases: ["Pages"] });
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "grace", title: "Grace's part", phases: ["Mark each phase when done"], prompt: "Write docs/**." });
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "ada", title: "Standby", phases: ["Standby until assigned"], prompt: "Standby." });
+  const look = () => situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+
+  assert.equal(continuePhaseFor(look(), "ada"), null, "a standby plan is not a Continue step");
+  assert.equal(continuePhaseFor(look(), "grace")?.phase, "p1", "a real working plan still continues");
+
+  const close = closeoutFor(look(), "linus");
+  assert.ok(close);
+  assert.match(close.text, /Grace p1/);
+  assert.doesNotMatch(close.text, /Ada p1/);
+
+  const assigned = assignTask({ ...p.ctx, manifest: p.manifest(), bus: p.bus(), sender: "linus", receiver: "ada", taskId: "T9", content: "Write the page" });
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "ada", title: "Ada's part", phases: ["Write the page"], prompt: "Build pages/**." });
+  recordReceipt({ ...p.ctx, assignmentId: assigned.assignmentId, kind: "transferred", by: "linus", source: "recovery", data: { toAgent: "grace" } });
+  assert.equal(continuePhaseFor(look(), "ada"), null, "a transferred 0-tick plan is not a Continue step");
+  const after = closeoutFor(look(), "linus");
+  assert.match(after.text, /Grace p1/);
+  assert.doesNotMatch(after.text, /Ada p1/);
 });
 
 test("plansFor and closeoutFor stay on each leader's own track", (t) => {

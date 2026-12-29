@@ -5,7 +5,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setPaused } from "../lib/cases.mjs";
@@ -19,7 +19,9 @@ import { presenceOf, readWindow, seenAt } from "../lib/presence.mjs";
 import { situation } from "../lib/obligations.mjs";
 import { writePlan } from "../lib/plans.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
-import { changeTeam, leadershipOf, loadTeam, rememberTeam } from "../lib/team.mjs";
+import { logoFile } from "../lib/logos.mjs";
+import { changeTeam, leadershipOf, loadTeam, proposeTeamChange, rememberTeam } from "../lib/team.mjs";
+import { eventually } from "./helpers.mjs";
 import { cli, makeProject, readyPlans } from "./team-helpers.mjs";
 
 const ATTENDED = { CLAUDE_CODE_SESSION_ATTENDED: "1" };
@@ -495,6 +497,20 @@ test("team: second-lead changes the team at once, aliases included", async (t) =
   // A sentence is still a message, not a command.
   await line("team: second-lead add a test");
   assert.equal(leadershipOf(p.manifest()).secondLead, "ada");
+});
+
+test("a human team: add or accepted proposal copies the official IDE logo", async (t) => {
+  const p = team(t);
+  const line = (prompt) => p.hook("claude_code", "prompt", { prompt }, { env: ATTENDED });
+
+  await line("team: add zcode");
+  assert.ok(loadTeam(p.ctx).agents.zcode);
+
+  const proposal = proposeTeamChange({ ...p.ctx, by: "grace", change: { members: { vsc: {} } }, reason: "Need VS Code", bus: p.bus() });
+  await line(`team: accept ${proposal.id}`);
+  assert.ok(loadTeam(p.ctx).agents.vsc);
+  await eventually(() => logoFile(p.ctx, "vsc"));
+  assert.equal(existsSync(logoFile(p.ctx, "vsc")), true);
 });
 
 test("a human leadership directive applies at once from a person's own IDE and never from an agent shell", async (t) => {

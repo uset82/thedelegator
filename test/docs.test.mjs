@@ -113,6 +113,18 @@ test("operating docs describe Done, confetti, reopen, reload, and reduced motion
   }
 });
 
+test("operating docs describe working-only Tasks and automatic official logos", () => {
+  for (const doc of ["docs/supervisor.md", "docs/v2-contract.md", "taskplan.md", "HANDOFF.md"]) {
+    const text = read(doc);
+    assert.match(text, /#tasks\/plan\/main/, doc);
+    assert.match(text, /actively working IDEs/, doc);
+    assert.match(text, /placeholder\s+standby\s+plan/, doc);
+    assert.match(text, /official\s+IDE\s+logos/, doc);
+    assert.match(text, /VS Code/, doc);
+    assert.match(text, /sync\s+automatically/, doc);
+  }
+});
+
 test("operating docs describe Second Leader appointment, parallel tracks, and idle-lane leases", () => {
   for (const doc of ["docs/supervisor.md", "docs/v2-contract.md", "taskplan.md", "HANDOFF.md"]) {
     const text = read(doc);
