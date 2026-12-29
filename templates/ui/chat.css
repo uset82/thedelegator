@@ -1635,6 +1635,7 @@ option {
   color: var(--muted);
 }
 .plan-card {
+  min-width: 0;
   display: grid;
   gap: 8px;
   padding: 14px;
@@ -1652,6 +1653,7 @@ option {
 
 /* Execution thermometer card on the Tasks Main Plan card. */
 .thermometer-card {
+  min-width: 0;
   display: grid;
   gap: 10px;
   padding: 12px 14px;
@@ -1753,6 +1755,7 @@ option {
   white-space: pre-wrap;
 }
 .per-ide-thermometers {
+  min-width: 0;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1760,6 +1763,7 @@ option {
   gap: 6px;
 }
 .per-ide-row {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1767,10 +1771,8 @@ option {
   color: var(--text);
 }
 .per-ide-name {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: none;
+  font-weight: var(--medium);
   white-space: nowrap;
 }
 .per-ide-status {
@@ -1780,11 +1782,16 @@ option {
   flex: none;
 }
 .per-ide-phase {
+  min-width: 0;
+  flex: 1;
   font: var(--note);
   color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .per-ide-last {
+  flex: none;
   font: var(--note);
   color: var(--muted);
   white-space: nowrap;
@@ -2346,10 +2353,6 @@ a.home-ide:hover {
   }
   .per-ide-status .thermometer-bar {
     width: 80px;
-  }
-  .per-ide-phase,
-  .per-ide-last {
-    white-space: normal;
   }
   body {
     grid-template-columns: minmax(0, 1fr);

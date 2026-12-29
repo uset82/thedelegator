@@ -14,7 +14,9 @@ import { reportTask } from "../lib/guidance.mjs";
 import { situation } from "../lib/obligations.mjs";
 import { ANSWERS, openPermission } from "../lib/permissions.mjs";
 import { markSeen } from "../lib/presence.mjs";
+import { recordReceipt } from "../lib/receipts.mjs";
 import { writeJson, writeText } from "../lib/store.mjs";
+import { planTalk, taskList } from "../templates/ui/chat-screens.js";
 import { TEAM, fakeClock, git, makeProject } from "./team-helpers.mjs";
 
 const led = { ...structuredClone(TEAM), leadership: { lead: "linus", backup: "grace" } };
@@ -613,4 +615,123 @@ test("plans.forecast mercury percent is available for Home summary", (t) => {
   });
   const v = view();
   assert.equal(v.plans.forecast.mercuryPercent, 100, "Home can read Execution: 100%");
+});
+
+// ── UP5-03: working IDEs only ────────────────────────────────────────────────
+
+const manifestForWave = {
+  ...structuredClone(TEAM),
+  leadership: { lead: "linus" },
+  agents: {
+    ...structuredClone(TEAM.agents),
+    vsc: { role: "reviewer", branch: "main", owns: [], title: "Reviews code" },
+  },
+};
+
+/** A wave where Ada has live work, VSC only decided a review, Linus was
+ *  transferred away, and Grace kept a plan from an earlier wave. */
+function waveScenario(t) {
+  const { say, view, now, clock, give, root, where } = start(t, { manifest: manifestForWave });
+  const given = give("ada", "UP5-T1", "Ada works in this wave", "linus");
+  const moved = say("vsc", "Accepted.", { type: "review_decision", metadata: { verdict: "accepted", taskId: "UP5-T1" } });
+  const linusTask = give("linus", "UP5-T2", "Transferred away", "grace");
+  recordReceipt({ ...where, assignmentId: linusTask.assignmentId, kind: "transferred", by: "linus", data: { toAgent: "ada" } });
+  const iso = (minutesAgo) => new Date(clock.now() - minutesAgo * 60_000).toISOString();
+  const phase = (id, text) => [{ id, uid: `ph_${id}`, text, done: false }];
+  writePlans(now().repoRoot, {
+    main: { title: "Wave", phases: phase("m1", "Main phase"), done: 0, total: 1, writtenAt: iso(0) },
+    members: {
+      ada: { title: "Ada", who: "ada", show: "Ada", phases: phase("a1", "Ada phase"), done: 0, total: 1, writtenAt: iso(3) },
+      vsc: { title: "VSC", who: "vsc", show: "VSC", phases: phase("v1", "Review phase"), done: 0, total: 1, writtenAt: iso(20) },
+      linus: { title: "Linus", who: "linus", show: "Linus", phases: phase("l1", "Linus phase"), done: 0, total: 1, writtenAt: iso(3) },
+      grace: { title: "Grace", who: "grace", show: "Grace", phases: phase("g1", "Grace phase"), done: 0, total: 1, writtenAt: iso(20) },
+    },
+  });
+  return { view, now, root, given, moved };
+}
+
+test("wave-scoped activeAgents and inactiveAgents mark working and standby plan rows", (t) => {
+  const { view } = waveScenario(t);
+  const v = view();
+  assert.deepEqual([...v.plans.activeAgents].sort(), ["ada", "vsc"], "live assignment and wave review decision count as working");
+  assert.deepEqual([...v.plans.inactiveAgents].sort(), ["grace", "linus"], "transferred and stale plans are standby");
+  const row = (who) => v.plans.members.find((m) => m.who === who);
+  assert.equal(row("ada").working, true, "assignment within the 5-minute grace window is this wave");
+  assert.equal(row("ada").standby, false);
+  assert.equal(row("vsc").working, true, "read-only reviewer with a review decision works");
+  assert.equal(row("vsc").standby, false);
+  assert.equal(row("linus").standby, true, "transferred wave assignment is standby");
+  assert.equal(row("linus").working, false);
+  assert.equal(row("grace").standby, true, "plan older than main.writtenAt - 5 min is standby");
+  for (const track of v.plans.tracks) {
+    for (const m of track.members) assert.equal(typeof m.working, "boolean");
+  }
+  const perIde = Object.fromEntries(v.plans.forecast.perIde.map((p) => [p.who, p]));
+  assert.equal(perIde.vsc.standby, false, "active read-only agent with phases moves the mercury");
+  assert.equal(perIde.grace.standby, true);
+  assert.equal(v.plans.forecast.mercuryTotal, 2, "only the two working IDEs count");
+});
+
+/** Minimal DOM so page builders can be exercised without a browser. */
+function domStub() {
+  const node = (tag) => ({
+    nodeType: 1,
+    nodeName: String(tag).toUpperCase(),
+    dataset: {},
+    attributes: {},
+    children: [],
+    setAttribute(k, v) { this.attributes[k] = v; },
+    append(...items) { this.children.push(...items); },
+    get textContent() { return this.children.map((c) => (typeof c === "string" ? c : c.textContent ?? "")).join(""); },
+  });
+  globalThis.document = { createElement: node, createElementNS: (_ns, tag) => node(tag) };
+}
+
+function walk(node, out = []) {
+  if (Array.isArray(node)) {
+    for (const c of node) walk(c, out);
+  } else if (node && typeof node === "object" && node.nodeType === 1) {
+    out.push(node);
+    for (const c of node.children ?? []) walk(c, out);
+  }
+  return out;
+}
+
+test("Tasks folder, overview and Per IDE show working IDEs only, with a standby toggle", (t) => {
+  domStub();
+  const { view } = waveScenario(t);
+  const v = view();
+  const ui = { found: {}, open: new Set(), shut: new Set(), task: null };
+  const ideRows = (nodes) => nodes.filter((n) => String(n.dataset?.key ?? "").startsWith("plan:") && n.dataset.key !== "plan:main").map((n) => n.dataset.key);
+
+  const list = walk(taskList(ui, v));
+  assert.deepEqual(ideRows(list), ["plan:ada", "plan:vsc"], "IDE / Model Tasks shows only working IDEs");
+  const toggle = list.find((n) => n.dataset?.act === "toggle" && n.dataset?.what === "plans:standby");
+  assert.ok(toggle, "the standby toggle exists");
+  assert.equal(toggle.textContent, "Show standby IDEs (2)");
+  assert.equal(toggle.attributes.class, "quiet");
+
+  const overview = walk(planTalk(ui, v, { overview: true }));
+  assert.ok(overview.some((n) => n.dataset?.key === "ada"), "working plan shown in overview");
+  assert.ok(overview.some((n) => n.dataset?.key === "vsc"));
+  assert.ok(!overview.some((n) => n.dataset?.key === "grace"), "standby plan hidden in overview");
+  assert.equal(overview.find((n) => n.dataset?.what === "plans:standby")?.textContent, "Show standby IDEs (2)");
+  const perIdeLists = overview.filter((n) => n.attributes?.class === "per-ide-thermometers");
+  assert.ok(perIdeLists.length >= 2, "both the thermometer card and parallel tracks render Per IDE rows");
+  const perIde = perIdeLists.flatMap((list) => walk(list).filter((n) => n.attributes?.class === "per-ide-row"));
+  assert.equal(perIde.length, 2 * perIdeLists.length, "Per IDE lists only working IDEs, no Standby or 0/0 rows");
+  assert.ok(perIde.every((n) => !n.textContent.includes("Standby")));
+
+  ui.open.add("plans:standby");
+  assert.equal(ideRows(walk(taskList(ui, v))).length, 4, "toggle reveals all IDEs in the folder");
+  assert.equal(walk(planTalk(ui, v, { overview: true })).find((n) => n.dataset?.what === "plans:standby")?.textContent, "Hide standby IDEs");
+
+  ui.open.clear();
+  ui.found = { words: "grace" };
+  const searched = walk(taskList(ui, v));
+  assert.ok(ideRows(searched).includes("plan:grace"), "search finds a standby IDE by name");
+  assert.ok(!searched.some((n) => n.dataset?.what === "plans:standby"), "no standby toggle while searching");
+  ui.found = {};
+  ui.task = "plan:grace";
+  assert.ok(walk(planTalk(ui, v)).some((n) => n.dataset?.key === "grace"), "a direct #tasks/plan/<id> link still works");
 });

@@ -180,6 +180,19 @@ function blueprintDocs(ui, v) {
   return (v.blueprint.files ?? []).map((doc) => blueprintDoc(ui, doc));
 }
 
+/** In a live wave, show only working IDEs until the user asks for standby ones. */
+function workingPlans(ui, plans, words = []) {
+  const all = plans.members ?? [];
+  const working = all.filter((p) => p.working);
+  const standby = all.length - working.length;
+  if (!working.length || words.length || !standby) return { members: all, toggle: null };
+  const show = opened(ui, "plans:standby");
+  return {
+    members: show ? all : working,
+    toggle: h("button", { type: "button", class: "quiet", act: "toggle", data: { what: "plans:standby" }, "aria-expanded": String(show) }, show ? "Hide standby IDEs" : `Show standby IDEs (${standby})`),
+  };
+}
+
 export function taskList(ui, v) {
   const wanted = (ui.found?.words ?? "").toLowerCase().split(/\s+/).filter(Boolean);
   const plans = v.plans ?? { main: { id: "main", show: "Main Task", title: "", phases: [], done: 0, total: 0 }, members: [] };
@@ -187,6 +200,7 @@ export function taskList(ui, v) {
   const members = (plans.members ?? []).filter((p) => matches(wanted, `${p.show} ${p.title} ${p.detail} ${p.prompt ?? ""}`));
   const tasks = v.tasks.filter((t) => matches(wanted, `${t.id} ${t.title} ${t.show} ${t.text}`));
   if ((v.tasks.length || plans.main.total || members.some((p) => p.total)) && !main && !members.length && !tasks.length) return h("p", { class: "hint" }, `No task says “${ui.found.words}”.`);
+  const shown = workingPlans(ui, { members }, wanted);
   const mainOpen = folderOpen(ui, "folder:main-task");
   const ideOpen = folderOpen(ui, "folder:ide-tasks");
   const blueprintOpen = folderOpen(ui, "folder:blueprint");
@@ -196,7 +210,8 @@ export function taskList(ui, v) {
     folderHead(ui, "folder:main-task", "Main Task"),
     mainOpen && main && planRow(ui, v, main, "main"),
     folderHead(ui, "folder:ide-tasks", "IDE / Model Tasks"),
-    ideOpen && members.map((p) => planRow(ui, v, p, p.id)),
+    ideOpen && shown.toggle,
+    ideOpen && shown.members.map((p) => planRow(ui, v, p, p.id)),
     ...GROUPS.map(([id, say]) => {
       const mine = tasks.filter((t) => t.group === id);
       if (!mine.length) return null;
@@ -324,7 +339,7 @@ function thermometerCard(ui, v) {
   const verifiedDone = Number(forecast.verifiedDone ?? 0);
   const verifiedTotal = Number(forecast.verifiedTotal ?? 0);
   const verifiedPercent = Number(forecast.verifiedPercent ?? 0);
-  const perIde = Array.isArray(forecast.perIde) ? forecast.perIde : [];
+  const perIde = (Array.isArray(forecast.perIde) ? forecast.perIde : []).filter((ide) => !ide.standby && Number(ide.total) > 0);
   const mainPlan = v.plans?.main;
 
   const rows = [];
@@ -446,8 +461,8 @@ export function parallelTracks(v, { compact = false } = {}) {
           ),
           h("span", { class: "thermometer-caption" }, `${Number(forecast?.verifiedDone ?? 0)} of ${Number(forecast?.verifiedTotal ?? 0)} main phases lead-checked`),
         ),
-        !compact && Array.isArray(forecast?.perIde) && forecast.perIde.length > 0 && h("ul", { class: "per-ide-thermometers" },
-          ...forecast.perIde.map((ide) => {
+        !compact && (forecast?.perIde ?? []).filter((ide) => !ide.standby && Number(ide.total) > 0).length > 0 && h("ul", { class: "per-ide-thermometers" },
+          ...forecast.perIde.filter((ide) => !ide.standby && Number(ide.total) > 0).map((ide) => {
             const who = String(ide.who ?? ide.id ?? "").trim().toLowerCase();
             const ideDone = doneBadge(v, ide);
             return h("li", { class: "per-ide-row", ...(ideDone && who ? { data: { doneFor: who } } : {}) },
@@ -466,7 +481,8 @@ export function parallelTracks(v, { compact = false } = {}) {
 export function planTalk(ui, v, { overview = false } = {}) {
   const plans = v.plans ?? { main: { id: "main", show: "Main Task", title: "", detail: "", phases: [], done: 0, total: 0 }, members: [] };
   if (overview) {
-    return h("div", { class: "plans", key: "plans" }, onePlan(ui, v, plans.main, "Main Task"), parallelTracks(v), h("h2", { class: "plans-each" }, "IDE / Model Tasks"), ...(plans.members.length ? plans.members.map((p) => onePlan(ui, v, p, p.show)) : [h("p", { class: "hint" }, "Add the IDEs on the Team screen. Then the delegator writes a plan for each one.")]), v.tasks.length > 0 && h("button", { type: "button", class: "button only-narrow", act: "menu" }, "Show the tasks"));
+    const shown = workingPlans(ui, plans);
+    return h("div", { class: "plans", key: "plans" }, onePlan(ui, v, plans.main, "Main Task"), parallelTracks(v), h("h2", { class: "plans-each" }, "IDE / Model Tasks"), shown.toggle, ...(shown.members.length ? shown.members.map((p) => onePlan(ui, v, p, p.show)) : [h("p", { class: "hint" }, "Add the IDEs on the Team screen. Then the delegator writes a plan for each one.")]), v.tasks.length > 0 && h("button", { type: "button", class: "button only-narrow", act: "menu" }, "Show the tasks"));
   }
   const id = ui.task.slice(5);
   const plan = id === "main" ? plans.main : plans.members.find((p) => p.id === id);
