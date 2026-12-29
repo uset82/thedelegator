@@ -230,11 +230,10 @@ test("poll-only sessions get an explicit fallback reminder and never enter liste
   assert.notEqual(p.window("ada", "d1")?.turn, "listening");
 
   const open = text(await p.hook("opencode", "start", {}, { session: "o1" }));
-  assert.match(open, /poll-only/);
-  assert.match(open, /next --agent=linus/);
-  assert.match(open, /delegator_wait/);
+  assert.match(open, /Wake mode: plugin/);
+  assert.match(open, /automatic wake on/);
   assert.equal(text(await p.hook("opencode", "end", { last_assistant_message: "Done." }, { session: "o1" })), "");
-  assert.notEqual(p.window("linus", "o1")?.turn, "listening");
+  assert.equal(p.window("linus", "o1")?.turn, "listening", "the plugin watches after an idle end");
 
   // Hooked IDEs still hear the deferral boundary and can be woken.
   const claude = text(await p.hook("claude_code", "start", {}, { session: "c1" }));

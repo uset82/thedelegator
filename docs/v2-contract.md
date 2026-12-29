@@ -231,6 +231,22 @@ operations over MCP. A read-only `delegator_rea` call records `checked`
 evidence. In `block`, a tool that acts waits for your permission card.
 `install-hooks` can register REA next to TheDelegator.
 
+## Always-awake hooks
+
+WorkBuddy's end hook answers `{ decision: "block", reason }` when the turn is
+not finished. `continue: false` stopped the session.
+
+OpenCode is woken by `.opencode/plugins/thedelegator.mjs`, written by
+`install-hooks`. The plugin calls `bin/hook.mjs --ide=opencode` on
+`session.created`, `session.idle`, `session.deleted`, and tool execute
+before/after. On idle it watches `.delegator/messages` unless
+`DELEGATOR_LISTEN=0`, then wakes that session with
+`client.session.promptAsync`.
+
+WorkBuddy hooks are written to `.codebuddy/settings.local.json` and
+`.workbuddy/settings.local.json`, and to `.workbuddy-ai/settings.local.json`
+when that folder exists.
+
 ## Plan thermometer
 
 **Tasks** and **Home** show plan progress as an execution mercury. The live

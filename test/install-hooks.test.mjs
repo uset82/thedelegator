@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { applyPlan, connectionDiagnostics, isConnected, isTemporaryCopy, planHooks } from "../lib/hooks/install.mjs";
+import { opencodePluginSource } from "../lib/hooks/opencode-plugin.mjs";
+import { writeAnswer } from "../lib/hooks/dialects.mjs";
 import { installSwarmFiles } from "../lib/hooks/swarms-dialect.mjs";
 import { childEnv } from "./helpers.mjs";
 import { CLI, atEnd, cli, git, makeProject, removeDir, stop } from "./team-helpers.mjs";
@@ -64,6 +66,7 @@ test("each IDE gets its hooks and tools, and git sees none of it", (t) => {
   for (const path of [
     ".claude/settings.local.json", ".mcp.json", ".codex/hooks.json", ".codex/config.toml", ".agents/hooks.json", ".agents/mcp_config.json",
     ".cursor/hooks.json", ".cursor/mcp.json", ".zcode/config.json", ".codebuddy/settings.local.json",
+    ".workbuddy/settings.local.json",
   ]) assert.ok(p.has(path), path);
   assert.equal(p.status(), "", "git status stays empty");
   for (const name of Object.keys(SIX)) assert.ok(isConnected({ repoRoot: p.root, manifest: p.manifest(), name }), name);
@@ -348,9 +351,14 @@ test("opencode reads opencode.json: install, repeat, remove and unrelated keys s
   const run = cli(p.root, ["install-hooks", "--ide=opencode"], { env });
   assert.equal(run.code, 0, run.err);
   assert.match(run.out, /OpenCode/);
-  assert.match(run.out, /wake: poll-only/);
-  assert.match(run.out, /next --agent=op/);
-  assert.match(run.out, /delegator_wait/);
+  assert.match(run.out, /wake: plugin/);
+  assert.ok(p.has(".opencode/plugins/thedelegator.mjs"));
+  assert.match(p.read(".opencode/plugins/thedelegator.mjs"), /hook\.mjs/);
+  assert.match(p.read(".opencode/plugins/thedelegator.mjs"), /--ide=opencode/);
+  assert.match(p.read(".opencode/plugins/thedelegator.mjs"), /session\.idle/);
+  assert.match(p.read(".opencode/plugins/thedelegator.mjs"), /promptAsync/);
+  assert.match(p.read(".opencode/plugins/thedelegator.mjs"), /DELEGATOR_LISTEN/);
+  assert.match(p.exclude(), /\/\.opencode\/plugins\/thedelegator\.mjs/);
   const merged = p.json("opencode.json");
   assert.equal(merged.$schema, "https://opencode.ai/config.json");
   assert.equal(merged.theme, "dark");
@@ -369,11 +377,46 @@ test("opencode reads opencode.json: install, repeat, remove and unrelated keys s
   const again = cli(p.root, ["install-hooks", "--ide=opencode"], { env });
   assert.equal(again.code, 0, again.err);
   assert.match(again.out, /opencode\.json\s+already right/);
+  assert.match(again.out, /thedelegator\.mjs\s+already right/);
 
   const removed = cli(p.root, ["install-hooks", "--remove", "--ide=opencode"], { env });
   assert.equal(removed.code, 0, removed.err);
   assert.equal(p.read("opencode.json"), original, "byte for byte, including unrelated keys");
+  assert.ok(!p.has(".opencode/plugins/thedelegator.mjs"));
   assert.equal(p.status(), before);
+});
+
+test("workbuddy end hook blocks so the session continues, and mirrors settings", (t) => {
+  const blocked = JSON.parse(writeAnswer("workbuddy", "end", { again: "answer first" }).stdout);
+  assert.deepEqual(blocked, { decision: "block", reason: "answer first" });
+  assert.equal(blocked.continue, undefined);
+
+  const p = setUp(t, { barbara: "workbuddy" });
+  mkdirSync(join(p.root, ".workbuddy-ai"), { recursive: true });
+  p.go();
+  for (const path of [".codebuddy/settings.local.json", ".workbuddy/settings.local.json", ".workbuddy-ai/settings.local.json"]) {
+    assert.ok(p.has(path), path);
+    assert.ok(hooksIn(p.json(path)).some((h) => String(h.command).includes("--ide=workbuddy")), path);
+  }
+  assert.equal(p.status(), "");
+  p.go({ remove: true, ide: "workbuddy" });
+  assert.ok(!p.has(".codebuddy/settings.local.json"));
+  assert.ok(!p.has(".workbuddy/settings.local.json"));
+  assert.ok(!p.has(".workbuddy-ai/settings.local.json"));
+});
+
+test("the OpenCode plugin source stays zero-dependency and names the wake path", () => {
+  const source = opencodePluginSource({ pkg: "C:/pkg", root: "C:/project" });
+  assert.match(source, /from "node:child_process"/);
+  assert.match(source, /from "node:fs"/);
+  assert.doesNotMatch(source, /@opencode\/plugin/);
+  assert.match(source, /session\.created/);
+  assert.match(source, /session\.idle/);
+  assert.match(source, /session\.deleted/);
+  assert.match(source, /tool\.execute\.before/);
+  assert.match(source, /promptAsync/);
+  assert.match(source, /client\.session\.prompt/);
+  assert.match(source, /fs\.watch|watch\(MESSAGES/);
 });
 
 test("workbuddy on a git-tracked .mcp.json prints tracked-missing and writes a local fallback", (t) => {

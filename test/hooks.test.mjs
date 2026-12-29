@@ -14,6 +14,9 @@ import { postMessage } from "../lib/chat.mjs";
 import { readInput } from "../lib/hooks/dialects.mjs";
 import { loadTeam, rememberTeam } from "../lib/team.mjs";
 import { SPEAKS, hook } from "./ide-helpers.mjs";
+
+// WorkBuddy continues on decision:block. continue:false stopped the session.
+SPEAKS.workbuddy.again = (j) => j?.decision === "block" && j.reason;
 import { HOOK, TEAM, atEnd, makeProject, removeDir } from "./team-helpers.mjs";
 
 /** Ada runs in the IDE under test, Linus leads. */

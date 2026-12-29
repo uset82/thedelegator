@@ -46,6 +46,10 @@ optional `--worktrees`, Main and Personal plans, and confined swarm files.
 When an IDE says **Continue**, `delegator next` names its next open personal
 phase and the folders it may edit.
 
+WorkBuddy continues from a Stop hook that answers `decision: "block"`.
+OpenCode stays awake through `.opencode/plugins/thedelegator.mjs`: on
+`session.idle` the plugin watches the team mailbox and wakes that session.
+
 ## Parallel tracks
 
 The user may appoint a Second Leader on **#team**, with delegator team second-lead,

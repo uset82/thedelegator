@@ -301,7 +301,19 @@ you can add yourself.
 | Cursor | Yes. Messages come with its first tool | At the end of its turn | Restart it. Switch on `thedelegator` under Settings, MCP |
 | ZCode | Yes | At the end of its turn | Trust the hooks under Settings, Hooks |
 | WorkBuddy | Yes, not tested with the real app yet | At the end of its turn | Restart it, type `/hooks` and approve them |
+| OpenCode | Yes, through its plugin | After `session.idle`, the plugin watches the mailbox and wakes that session | Restart OpenCode so it loads `.opencode/plugins/thedelegator.mjs` |
 | DeepSeek Harness | Yes, not tested with the real app yet | No | Add the rows that `install-hooks` prints to `~/.dsh/cordis.patch.yml` |
+
+`install-hooks` writes WorkBuddy's hooks to `.codebuddy/settings.local.json` and
+`.workbuddy/settings.local.json`. When `.workbuddy-ai` is already there, it
+mirrors the same hooks to `.workbuddy-ai/settings.local.json`. A Stop answer
+that still has work uses `decision: "block"` so WorkBuddy continues.
+
+OpenCode has no command-hook file. The plugin records the live session, checks
+mail on `session.idle`, watches `.delegator/messages`, and wakes that
+`sessionID` with `client.session.promptAsync` (or `client.session.prompt`).
+`DELEGATOR_LISTEN=0` turns that watch off. Until the plugin is loaded, poll
+with `delegator next` or `delegator_wait`.
 
 Any other IDE or model can work in the team, and lead it. It has no hooks, so it
 sees messages only when it calls TheDelegator's tools, and its edits are only
