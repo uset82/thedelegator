@@ -12,7 +12,7 @@ import { introText } from "../lib/hooks/texts.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { closeoutFor, plansFor, situation } from "../lib/obligations.mjs";
 import { writeBlueprint } from "../lib/blueprint.mjs";
-import { loadPlans, markPhase, openPhases, phaseUid, planForPrompt, planForecast, plansView, writePlan } from "../lib/plans.mjs";
+import { isWorkingIdeRow, loadPlans, markPhase, openPhases, phaseUid, planForPrompt, planForecast, plansView, writePlan } from "../lib/plans.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
 import { TEAM, cli, fakeClock, makeProject, startHub } from "./team-helpers.mjs";
 import { MessageBus } from "../lib/bus.mjs";
@@ -432,7 +432,7 @@ test("planForecast: standby plans stay excluded until activeAgents or a tick bri
   assert.equal(flag(activeSet, "claude"), false);
   assert.equal(flag(activeSet, "workbuddy"), true);
   assert.equal(activeSet.mercuryTotal, 8);
-  assert.equal(flag(at({ activeAgents: ["empty"] }), "empty"), false);
+  assert.equal(flag(at({ activeAgents: ["empty"] }), "empty"), true, "an empty plan (total 0) stays standby even when named active");
   assert.equal(at({ activeAgents: ["empty"] }).mercuryTotal, 6, "activating an empty plan adds no phases");
 
   // A tick (done > 0) overrides standby even without activeAgents.
@@ -934,4 +934,235 @@ test("secondLead cannot overwrite or mark the Main Delegator's active Main Plan;
   // As the author of the new main plan, the Second Leader can mark it without track.
   markPhase(ctx, { agent: "grok", plan: "main", phase: "p1" });
   assert.equal(plansView(ctx, ctx.manifest).main.done, 1);
+});
+
+// ── UP5-02: wave-accurate activeAgents / inactiveAgents ─────────────────────
+
+const up5Manifest = () => ({
+  version: 1,
+  project: "up5-demo",
+  defaultBranch: "main",
+  shared: { owner: "", paths: [] },
+  leadership: { lead: "linus", backup: "", reviewer: "vsc" },
+  agents: {
+    linus: { role: "builder", branch: "feat/linus", owns: ["engine/**"] },
+    ada: { role: "builder", branch: "feat/ada", owns: ["pages/**"] },
+    opencode: { role: "builder", branch: "feat/opencode", owns: ["cli/**"] },
+    vsc: { role: "reviewer", branch: "feat/vsc", owns: [] },
+  },
+});
+
+test("planForecast: transferred 0-tick inactiveAgents flip standby and lift 12/15 (80%) to 12/12 (100%)", () => {
+  const manifest = { agents: { ada: { owns: ["pages/**"] }, opencode: { owns: ["cli/**"] } } };
+  const doneAt = (n) => `2026-01-01T00:${String(n).padStart(2, "0")}:00.000Z`;
+  const open = (id, text) => ({ id, text, done: false, doneAt: null });
+  const plans = {
+    main: { done: 0, total: 3, writtenAt: "2026-01-01T00:00:00.000Z", phases: [] },
+    members: [
+      {
+        id: "ada",
+        show: "Ada",
+        who: "ada",
+        title: "Pages lane",
+        done: 12,
+        total: 12,
+        writtenAt: "2026-01-01T00:00:00.000Z",
+        phases: Array.from({ length: 12 }, (_, i) => ({ id: `p${i + 1}`, text: `Page ${i + 1}`, done: true, doneAt: doneAt(i + 1) })),
+      },
+      {
+        id: "opencode",
+        show: "OpenCode",
+        who: "opencode",
+        title: "CLI carry-over",
+        detail: "",
+        done: 0,
+        total: 3,
+        phases: [open("p1", "Carry one"), open("p2", "Carry two"), open("p3", "Carry three")],
+      },
+    ],
+  };
+  const now = "2026-01-01T01:00:00.000Z";
+  const base = planForecast({ plans, manifest, now });
+  assert.equal(base.mercuryDone, 12);
+  assert.equal(base.mercuryTotal, 15);
+  assert.equal(base.mercuryPercent, 80);
+  const ocBefore = base.perIde.find((p) => p.who === "opencode");
+  assert.equal(ocBefore.standby, false);
+  assert.equal(ocBefore.complete, false);
+  assert.equal(isWorkingIdeRow(ocBefore), true);
+  assert.equal(isWorkingIdeRow(base.perIde.find((p) => p.who === "ada")), true);
+
+  const transferred = planForecast({ plans, manifest, inactiveAgents: ["opencode"], now });
+  const ocAfter = transferred.perIde.find((p) => p.who === "opencode");
+  assert.equal(ocAfter.standby, true, "a transferred 0-tick plan becomes standby");
+  assert.equal(ocAfter.complete, false);
+  assert.equal(ocAfter.total, 3, "the row still exists and keeps its own counts");
+  assert.equal(isWorkingIdeRow(ocAfter), false);
+  assert.equal(transferred.mercuryDone, 12);
+  assert.equal(transferred.mercuryTotal, 12, "the transferred 0-tick plan leaves the denominator");
+  assert.equal(transferred.mercuryPercent, 100);
+  const transferredSet = planForecast({ plans, manifest, inactiveAgents: new Set(["opencode"]), now });
+  assert.equal(transferredSet.perIde.find((p) => p.who === "opencode").standby, true);
+  assert.equal(transferredSet.mercuryTotal, 12);
+
+  // activeAgents wins if the same member also appears in inactiveAgents.
+  const both = planForecast({ plans, manifest, activeAgents: ["opencode"], inactiveAgents: ["opencode"], now });
+  assert.equal(both.perIde.find((p) => p.who === "opencode").standby, false);
+  assert.equal(both.mercuryTotal, 15);
+  assert.equal(both.mercuryPercent, 80);
+});
+
+test("planForecast: done > 0 keeps completed ticks even when the member is later inactive", () => {
+  const manifest = { agents: { ada: { owns: ["pages/**"] }, linus: { owns: ["engine/**"] }, opencode: { owns: ["cli/**"] } } };
+  const doneAt = (n) => `2026-01-01T00:${String(n).padStart(2, "0")}:00.000Z`;
+  const plans = {
+    main: { done: 0, total: 1, phases: [] },
+    members: [
+      {
+        id: "ada",
+        show: "Ada",
+        who: "ada",
+        title: "Completed wave",
+        done: 2,
+        total: 2,
+        phases: [
+          { id: "p1", text: "A", done: true, doneAt: doneAt(1) },
+          { id: "p2", text: "B", done: true, doneAt: doneAt(2) },
+        ],
+      },
+      {
+        id: "linus",
+        show: "Linus",
+        who: "linus",
+        title: "Partial wave",
+        done: 1,
+        total: 3,
+        phases: [
+          { id: "p1", text: "L1", done: true, doneAt: doneAt(3) },
+          { id: "p2", text: "L2", done: false, doneAt: null },
+          { id: "p3", text: "L3", done: false, doneAt: null },
+        ],
+      },
+      {
+        id: "opencode",
+        show: "OpenCode",
+        who: "opencode",
+        title: "Earlier wave",
+        done: 0,
+        total: 1,
+        phases: [{ id: "p1", text: "Old", done: false, doneAt: null }],
+      },
+    ],
+  };
+  const forecast = planForecast({ plans, manifest, inactiveAgents: ["ada", "linus", "opencode"], now: "2026-01-01T01:00:00.000Z" });
+  const ada = forecast.perIde.find((p) => p.who === "ada");
+  const linus = forecast.perIde.find((p) => p.who === "linus");
+  const opencode = forecast.perIde.find((p) => p.who === "opencode");
+  assert.equal(ada.standby, false, "completed ticks keep a member counted even if later inactive");
+  assert.equal(ada.complete, true);
+  assert.equal(ada.percent, 100);
+  assert.equal(isWorkingIdeRow(ada), true);
+  assert.equal(linus.standby, false, "any done > 0 keeps partial progress counted");
+  assert.equal(linus.complete, false);
+  assert.equal(linus.percent, 33);
+  assert.equal(isWorkingIdeRow(linus), true);
+  assert.equal(opencode.standby, true, "only the 0-tick inactive member leaves");
+  assert.equal(opencode.complete, false);
+  assert.equal(forecast.mercuryDone, 3);
+  assert.equal(forecast.mercuryTotal, 5);
+  assert.equal(forecast.mercuryPercent, 60);
+});
+
+test("planForecast/plansView: an active read-only IDE (owns: [], total: 2) counts as working", (t) => {
+  const manifest = { agents: { vsc: { owns: [] }, ada: { owns: ["pages/**"] } } };
+  const open = (id, text) => ({ id, text, done: false, doneAt: null });
+  const plans = {
+    main: { done: 0, total: 1, phases: [] },
+    members: [
+      { id: "vsc", show: "VSC", who: "vsc", title: "Independent review", detail: "Read-only reviewer", done: 0, total: 2, phases: [open("p1", "Review A"), open("p2", "Review B")] },
+    ],
+  };
+  const off = planForecast({ plans, manifest, now: 1_780_000_000_000 });
+  assert.equal(off.perIde[0].standby, true, "read-only owns:[] without activeAgents stays standby");
+  assert.equal(off.perIde[0].total, 2);
+  assert.equal(off.perIde[0].complete, false);
+  assert.equal(off.mercuryTotal, 0);
+  assert.equal(off.mercuryPercent, 0);
+  assert.equal(isWorkingIdeRow(off.perIde[0]), false);
+
+  const on = planForecast({ plans, manifest, activeAgents: ["vsc"], now: 1_780_000_000_000 });
+  assert.equal(on.perIde[0].standby, false, "an actively reviewing read-only IDE is working");
+  assert.equal(on.perIde[0].complete, false);
+  assert.equal(on.mercuryDone, 0);
+  assert.equal(on.mercuryTotal, 2, "its phases count in the mercury denominator");
+  assert.equal(on.mercuryPercent, 0);
+  assert.equal(isWorkingIdeRow(on.perIde[0]), true);
+  const both = planForecast({ plans, manifest, activeAgents: new Set(["vsc"]), inactiveAgents: ["vsc"], now: 1_780_000_000_000 });
+  assert.equal(both.perIde[0].standby, false, "activeAgents wins over inactiveAgents");
+
+  // plansView accepts and forwards both options to its primary/track forecasts.
+  const project = makeProject(t, { manifest: up5Manifest() });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  writePlan(ctx, { sender: "linus", for: "main", title: "Wave current", phases: ["Ship it"] });
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada current", phases: ["Pages one", "Pages two"] });
+  writePlan(ctx, { sender: "linus", for: "opencode", title: "OpenCode carry-over", phases: ["CLI old"] });
+  writePlan(ctx, { sender: "linus", for: "vsc", title: "VSC review", detail: "Read-only reviewer", phases: ["Review one", "Review two"] });
+  const plain = plansView(ctx, ctx.manifest, { now: 1_780_000_000_000 }).tracks[0].forecast;
+  assert.equal(plain.perIde.find((p) => p.who === "vsc").standby, true);
+  assert.equal(plain.perIde.find((p) => p.who === "opencode").standby, false);
+  assert.equal(plain.mercuryTotal, 2 + 1, "ada 2 + opencode 1; vsc (owns: []) is standby");
+  const wired = plansView(ctx, ctx.manifest, { activeAgents: ["vsc"], inactiveAgents: ["opencode"], now: 1_780_000_000_000 }).tracks[0].forecast;
+  assert.equal(wired.perIde.find((p) => p.who === "vsc").standby, false, "plansView forwards activeAgents");
+  assert.equal(wired.perIde.find((p) => p.who === "opencode").standby, true, "plansView forwards inactiveAgents");
+  assert.equal(wired.perIde.find((p) => p.who === "vsc").total, 2);
+  assert.equal(wired.mercuryTotal, 2 + 2, "ada 2 + active read-only vsc 2; opencode carry-over excluded");
+  assert.deepEqual(Object.keys(wired.perIde[0]), ["id", "show", "who", "done", "total", "percent", "currentOpenPhase", "lastDoneAt", "standby", "complete"]);
+  assert.deepEqual(Object.keys(wired), ["mercuryDone", "mercuryTotal", "mercuryPercent", "verifiedDone", "verifiedTotal", "verifiedPercent", "reviewPending", "diverged", "perIde", "startedAt", "elapsedMs", "remainingMs", "tokensSpent", "coverage", "tokensForecast"]);
+
+  assert.equal(isWorkingIdeRow(null), false);
+  assert.equal(isWorkingIdeRow({ standby: false, total: 0 }), false);
+  assert.equal(isWorkingIdeRow({ standby: true, total: 2 }), false);
+  assert.equal(isWorkingIdeRow({ standby: false, total: "2" }), true);
+  assert.equal(isWorkingIdeRow({ standby: false, total: 2, done: 0, complete: false }), true);
+});
+
+test("writePlan: a new Main Plan title after a completed Main Plan clears old-wave member plans", (t) => {
+  const manifest = up5Manifest();
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  writePlan(ctx, { sender: "linus", for: "main", title: "Wave One", phases: ["One", "Two"] });
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada wave one", phases: ["Ada task"] });
+  writePlan(ctx, { sender: "linus", for: "linus", title: "Linus wave one", phases: ["Lead task"] });
+  writePlan(ctx, { sender: "linus", for: "opencode", title: "OpenCode wave one", phases: ["CLI task"] });
+  markPhase(ctx, { agent: "linus", plan: "main", phase: "p1" });
+  markPhase(ctx, { agent: "linus", plan: "main", phase: "p2" });
+  assert.equal(plansView(ctx, ctx.manifest).tracks[0].complete, true);
+
+  // Rewriting the same Main Plan title (same wave) keeps the member plans.
+  writePlan(ctx, { sender: "linus", for: "main", title: "Wave One", phases: ["One", "Two"] });
+  assert.equal(plansView(ctx, ctx.manifest).members.find((m) => m.who === "ada").total, 1, "a same-title rewrite keeps member plans");
+  assert.equal(loadPlans(ctx).members.ada.title, "Ada wave one");
+
+  // A brand-new Main Plan title after the old Main Plan finished starts a fresh wave.
+  writePlan(ctx, { sender: "linus", for: "main", title: "Wave Two", phases: ["Fresh one", "Fresh two"] });
+  const view = plansView(ctx, ctx.manifest);
+  assert.equal(view.main.title, "Wave Two");
+  assert.deepEqual(view.main.phases.map((p) => p.text), ["Fresh one", "Fresh two"]);
+  assert.equal(view.main.done, 0);
+  for (const name of ["ada", "linus", "opencode", "vsc"]) {
+    const member = view.members.find((m) => m.who === name);
+    assert.equal(member.total, 0, `${name}'s old-wave plan is cleared`);
+    assert.equal(member.title, "");
+    assert.equal(member.writtenAt, null);
+  }
+  assert.deepEqual(loadPlans(ctx).members, {});
+  assert.deepEqual(loadPlans(ctx).tracks.main.members, {});
+  assert.equal(loadPlans(ctx).tracks.main.main.title, "Wave Two");
+
+  // A new title while the current wave is still unfinished does NOT clear its member plans.
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada wave two", phases: ["Wave two task"] });
+  writePlan(ctx, { sender: "linus", for: "main", title: "Wave Three", phases: ["Third"] });
+  assert.equal(plansView(ctx, ctx.manifest).main.title, "Wave Three");
+  assert.equal(plansView(ctx, ctx.manifest).members.find((m) => m.who === "ada").total, 1, "an unfinished wave keeps member plans on a title change");
+  assert.equal(loadPlans(ctx).members.ada.title, "Ada wave two");
 });
