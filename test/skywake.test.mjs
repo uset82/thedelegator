@@ -7,7 +7,7 @@
 
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -15,7 +15,7 @@ import { REASONS, buildSafeWakeText, openHands, skywakeFlights, skywakeFly, stop
 import { lineFile } from "../lib/skywake/flights.mjs";
 import { COLOURS, colourOf, flightMs, pointAt, pointerFor } from "../lib/skywake/pointer.mjs";
 import { asciiJson, openHelper, runProgram } from "../lib/skywake/run.mjs";
-import { TARGETS, draftIn, findChatBox, isElsewhere, isIde, programIs, targetFor, windowOf } from "../lib/skywake/targets.mjs";
+import { TARGETS, draftIn, findChatBox, isElsewhere, isGrey, isIde, programIs, targetFor, windowOf } from "../lib/skywake/targets.mjs";
 import { noteWindow } from "../lib/presence.mjs";
 import { fileKey } from "../lib/store.mjs";
 import { IDES } from "../lib/team.mjs";
@@ -26,6 +26,8 @@ after(cleanUp);
 const node = process.execPath;
 
 const LINE = buildSafeWakeText("opencode");
+/** WorkBuddy's box has no name, no hint and no id, and hands out this grey text as if somebody had typed it (measured on 31 December). */
+const GREY = "Ask anything. Use @ to add context and / for skills and commands.";
 
 describe("programs and helpers", { concurrency: true }, () => {
   test("a program gets its input, and gives code, output and errors back", async () => {
@@ -176,6 +178,24 @@ describe("which IDE, which chat box", () => {
     assert.equal(findChatBox([...others, combo], TARGETS.antigravity.box).box.id, combo.id);
   });
 
+  test("WorkBuddy's box without a name is found, empty or not, while it rests and while it works", () => {
+    const { box: about } = TARGETS.workbuddy;
+    const others = [control("button", "Search in Conversation", { place: [700, 40, 30, 30] }), control("field", "", { place: [40, 100, 700, 40], value: "a title" }), control("text", GREY)];
+    for (const value of [GREY, `\u200b${GREY}\n`, "", "half a thought"]) {
+      for (const name of ["Send", "Stop"]) {
+        const box = control("field", "", { value, place: [40, 600, 708, 64] });
+        const button = control("button", name, { place: [750, 645, 30, 30] });
+        const r = findChatBox([...others, box, button], about);
+        assert.deepEqual([r.box?.id, r.send?.id ?? null, r.stop?.id ?? null], [box.id, name === "Send" ? button.id : null, name === "Stop" ? button.id : null], `${JSON.stringify(value)} ${name}`);
+      }
+    }
+    const alone = control("field", "", { value: GREY, place: [40, 600, 708, 64] });
+    assert.deepEqual([findChatBox([...others, alone], about).box?.id, findChatBox([...others, { ...alone, value: "" }], about).box], [alone.id, null], "without a button beside it only its grey text shows what it is");
+    const nameless = control("field", "", { place: [40, 600, 708, 64] });
+    const stop = control("button", "Stop", { place: [750, 645, 30, 30] });
+    assert.equal(findChatBox([nameless, stop], TARGETS.stepcode.box).box, null, "for a program whose box has a name, a Stop button proves nothing");
+  });
+
   test("never a password, a switched-off field, a search or a terminal", () => {
     const { box } = TARGETS.stepcode;
     const send = control("button", "Send", { place: [745, 605, 30, 30] });
@@ -229,6 +249,11 @@ describe("which IDE, which chat box", () => {
     assert.equal(draftIn(control("field", "Prompt", { value: "Prompt engineering is" }), ["Prompt"]), "Prompt engineering is");
     assert.equal(draftIn(control("field", "Reply", { value: "Reply to him tomorrow" }), ["Reply"]), "Reply to him tomorrow");
     assert.equal(draftIn(control("field", "my text", { value: "my text" }), ["Reply"]), "my text", "in doubt it is the user's");
+    // A program that hands out its grey text as if somebody had typed it: only the whole text counts.
+    const { grey } = TARGETS.workbuddy.box;
+    for (const value of [GREY, `\u200b${GREY}\n`]) assert.deepEqual([draftIn(control("field", "", { value }), [], grey), isGrey({ value }, grey)], ["", true]);
+    for (const mine of ["Ask anything", `${GREY} And fix the login.`, "x"]) assert.deepEqual([draftIn(control("field", "", { value: mine }), [], grey), isGrey({ value: mine }, grey)], [mine, false]);
+    assert.equal(isGrey(null, grey) || isGrey({ value: GREY }), false);
   });
 });
 
@@ -446,6 +471,32 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.deepEqual([r.ok, r.sent, r.reason], [false, false, "not_sent"]);
     assert.deepEqual(world.steps("type").map((j) => [j.ways[0], j.text === "" ? "back" : "line"]), [["direct", "line"], ["direct", "back"], ["own", "line"], ["direct", "back"], ["front", "line"], ["direct", "back"]]);
     assert.equal(world.windows[0].controls[0].value, "", "nothing of ours is left behind");
+  });
+
+  test("WorkBuddy's grey text is no draft: the line goes in without clearing, and nothing is remembered as left behind", async () => {
+    // Its hands never see that box empty: whatever they clear, the grey text shows up again.
+    const buddy = (ways) => {
+      let text = "";
+      const box = Object.defineProperty(control("field", "", { place: [40, 600, 708, 64] }), "value", { enumerable: true, get: () => text || GREY, set: (v) => void (text = v.replace(GREY, "")) });
+      const world = desktop([windowWith("WorkBuddyAI-app", "WorkBuddy AI", [box, control("button", "Send", { place: [750, 645, 30, 30] })], { ways })], {
+        answer: (job) => (job.do === "type" && job.clear ? ((text = ""), { ok: false, reason: "no_way", detail: "The field isn't empty." }) : null),
+      });
+      const ctx = team(world);
+      return { world, ctx, box, fly: () => skywakeFly(ctx, { agent: "workbuddy", ide: "workbuddy" }) };
+    };
+    const line = buildSafeWakeText("workbuddy");
+    const good = buddy();
+    let r = await good.fly();
+    assert.deepEqual([r.ok, r.sent, good.world.sent, good.world.steps("type").map((j) => j.clear)], [true, true, [line], [false]]);
+    good.box.value = "half a thought";
+    r = await good.fly();
+    assert.deepEqual([r.reason, good.box.value, good.world.sent.length], ["draft_waiting", "half a thought", 1]);
+    // Nothing sends it: it is taken back before each next way, although the hands say that they couldn't.
+    const deaf = buddy({ direct: "deaf", own: "deaf", front: "deaf" });
+    r = await deaf.fly();
+    assert.deepEqual([r.reason, deaf.world.sent, deaf.box.value], ["not_sent", [], GREY]);
+    assert.deepEqual(deaf.world.steps("type").map((j) => (j.text === "" ? "back" : `line ${j.clear}`)), ["line false", "back", "line false", "back", "line false", "back"]);
+    assert.deepEqual(JSON.parse(readFileSync(lineFile(deaf.ctx, "workbuddy"), "utf8")).rests, []);
   });
 
   test("the front is the last way, and only that one waits long for the user's pause", async () => {
