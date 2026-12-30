@@ -1535,7 +1535,7 @@ test("SW20-04: non-counting reasons wait (user_active 1m, busy/draft_waiting 2m,
   assert.equal((await run(t0 + 60 * 60_000)).woken.length, 0);
 });
 
-test("SW20-04: a non-counting reason that blocks one task for half an hour tells the user once, with say and help from REASONS", async (t) => {
+test("SW20-04: a non-counting reason that blocks one task for half an hour tells the user once, with the try's own sentence and help from REASONS", async (t) => {
   const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
   noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
   assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "Blocked wake task" });
@@ -1564,12 +1564,13 @@ test("SW20-04: a non-counting reason that blocks one task for half an hour tells
   await run(t0 + 30 * 60_000 - 1);
   assert.equal(p.said("warning").length, 0, "just under half an hour is still quiet");
 
-  // At half an hour: ONE message to the user, with the reason and what helps.
+  // At half an hour: ONE message to the user, with the try's own sentence and what helps.
   await run(t0 + 30 * 60_000);
   let warnings = p.said("warning");
   assert.equal(warnings.length, 1);
   assert.match(warnings[0].content, /W1/);
-  assert.ok(warnings[0].content.includes(REASONS.draft_waiting.say), "the user reads the reason in plain words");
+  assert.ok(warnings[0].content.includes("Half-written text is in its chat box"), "the user reads the try's own sentence");
+  assert.equal(warnings[0].content.includes(REASONS.draft_waiting.say), false, "not the general words when the try has its own");
   assert.ok(warnings[0].content.includes(REASONS.draft_waiting.help), "and what helps");
   assert.equal(warnings[0].metadata.kind, "warning");
   assert.equal(warnings[0].metadata.agent, "ada");
@@ -1595,7 +1596,8 @@ test("SW20-04: a non-counting reason that blocks one task for half an hour tells
   await run(busyAt + 30 * 60_000);
   warnings = p.said("warning");
   assert.equal(warnings.length, 2);
-  assert.ok(warnings[1].content.includes(REASONS.busy.say));
+  assert.ok(warnings[1].content.includes("It is working right now"));
+  assert.equal(warnings[1].content.includes(REASONS.busy.say), false);
   assert.ok(warnings[1].content.includes(REASONS.busy.help));
 
   // A sent wake ends the block: the clock is cleared and a later block starts fresh.
@@ -1606,7 +1608,7 @@ test("SW20-04: a non-counting reason that blocks one task for half an hour tells
   assert.equal(rec.state, "sent");
   assert.equal(rec.blockedSince, null, "a sent wake clears the block clock");
   assert.equal(rec.blockedWarnedAt, null);
-  result = { ...result, ok: false, sent: false, reason: "user_active", detail: "You are working in that window" };
+  result = { ...result, ok: false, sent: false, reason: "user_active", detail: "The user is typing in that window; nothing was typed." };
   // The next look waits for the sent wake's own retry time (deferrals were no tries, so this is try 1: one minute).
   const againAt = sentAt + WAKE_SCHEDULE_MS[0];
   await run(againAt);
@@ -1619,7 +1621,130 @@ test("SW20-04: a non-counting reason that blocks one task for half an hour tells
   await run(againAt + 30 * 60_000);
   warnings = p.said("warning");
   assert.equal(warnings.length, 3);
-  assert.ok(warnings[2].content.includes(REASONS.user_active.say));
+  assert.ok(warnings[2].content.includes("The user is typing in that window; nothing was typed"));
+  assert.equal(warnings[2].content.includes(REASONS.user_active.say), false);
+});
+
+test("SW20-12: a wake warning uses the try's own detail, and names a correction in plain words instead of its case key", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { label: "Grok" } } });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+  // A correction with no task: its dutyKey is a case key like ada~told-<hex>.1.
+  const { case: caseId } = correct(p.now(), { by: "linus", agent: "ada", text: "Do the header first." });
+  const top = stepsFor(p.look(), "ada")[0];
+  assert.equal(top.id, caseId, "the correction is what waits");
+  assert.equal(top.taskId, null);
+  const t0 = Date.now() + 60_000;
+  writeWakeRecord(p.ctx, "ada", {
+    dutyKey: caseId,
+    taskId: null,
+    state: "failed",
+    reason: "failed",
+    detail: "an older try",
+    sentAt: new Date(t0 - 120_000).toISOString(),
+    nextTryAt: new Date(t0 - 1000).toISOString(),
+    tries: 2,
+    failedTries: 2,
+  });
+  const detail = "This program doesn't respond. Close it and open it again.";
+  const engine = pretendEngine({
+    skywakeFly: async () => ({ ok: false, sent: false, reason: "failed", detail, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true }),
+  });
+  const run = await pulseIdleAgents({ ...p.now(), now: t0, graceMs: 15_000, engine });
+  assert.equal(run.warned.length, 1);
+  const warnings = p.said("warning");
+  assert.equal(warnings.length, 1);
+  const text = warnings[0].content;
+  assert.match(text, /still has a correction from Grok waiting/);
+  assert.equal(text.includes(caseId), false, "the case key names nothing to the user");
+  assert.ok(text.includes("This program doesn't respond. Close it and open it again"), "the try's own sentence, not the general words");
+  assert.equal(text.includes(REASONS.failed.say), false, "the general reason words stay out when the try has a detail");
+  assert.ok(text.includes(REASONS.failed.help), "and what helps still follows");
+});
+
+test("SW20-12: a wake warning names a question from the one who asked, and prints a multi-sentence detail once", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" }, grace: { label: "Antigravity" } } });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+  const asked = p.say("grace", "Which colour should the header be?", { to: ["ada"], type: "question" });
+  const top = stepsFor(p.look(), "ada")[0];
+  assert.equal(top.id, `answer:${asked.id}`, "the question waits for an answer");
+  assert.equal(top.taskId, null);
+  const t0 = Date.now() + 60_000;
+  writeWakeRecord(p.ctx, "ada", {
+    dutyKey: top.id,
+    taskId: null,
+    state: "failed",
+    reason: "failed",
+    detail: "an older try",
+    sentAt: new Date(t0 - 120_000).toISOString(),
+    nextTryAt: new Date(t0 - 1000).toISOString(),
+    tries: 2,
+    failedTries: 2,
+  });
+  const detail = "ZCode has another project open. Nothing was typed into that chat. Open thedelegator in it.";
+  const engine = pretendEngine({
+    skywakeFly: async () => ({ ok: false, sent: false, reason: "no_chat_box", detail, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true }),
+  });
+  const run = await pulseIdleAgents({ ...p.now(), now: t0, graceMs: 15_000, engine });
+  assert.equal(run.warned.length, 1);
+  const warning = p.said("warning")[0].content;
+  assert.match(warning, /still has a question from Antigravity waiting/);
+  assert.equal(warning.includes(`answer:${asked.id}`), false, "no message key in the user's sentence");
+  const said = detail.replace(/\.$/, "");
+  assert.ok(warning.includes(said), "the try's own multi-sentence detail is there whole");
+  assert.ok(warning.includes(`${said}).`), "and closed with one full stop, not two");
+  assert.equal(warning.includes(`${said}..`), false, "no doubled full stop after it");
+  assert.equal(warning.includes(REASONS.no_chat_box.say), false);
+  assert.ok(warning.includes(REASONS.no_chat_box.help));
+});
+
+test("SW20-12: a warning for a record without a detail keeps the general words from REASONS", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "No detail task" });
+  const top = stepsFor(p.look(), "ada")[0];
+  const t0 = Date.now() + 60_000;
+  writeWakeRecord(p.ctx, "ada", {
+    dutyKey: top.id,
+    taskId: "W1",
+    state: "failed",
+    reason: "failed",
+    detail: "",
+    sentAt: new Date(t0 - 120_000).toISOString(),
+    nextTryAt: new Date(t0 - 1000).toISOString(),
+    tries: 3,
+    failedTries: 3,
+  });
+  assert.equal(readWakeRecord(p.ctx, "ada").detail, "", "the seeded record has no detail");
+  const failed = await pulseIdleAgents({ ...p.now(), now: t0, graceMs: 15_000, wakeImpl: async () => ({ ok: false, state: "failed", reason: "failed" }) });
+  assert.equal(failed.warned.length, 1);
+  let warning = p.said("warning")[0];
+  assert.match(warning.content, /W1/);
+  assert.ok(warning.content.includes(REASONS.failed.say), "without a detail the general words stay");
+  assert.ok(warning.content.includes(REASONS.failed.help));
+
+  // The same for a held (deferred) task with no detail: its general reason words stay.
+  writeWakeRecord(p.ctx, "ada", {
+    dutyKey: top.id,
+    taskId: "W1",
+    state: "deferred",
+    reason: "busy",
+    detail: "",
+    blockedSince: new Date(t0 - 31 * 60_000).toISOString(),
+    blockedWarnedAt: null,
+    warnedAt: null,
+    sentAt: new Date(t0 - 1000).toISOString(),
+    nextTryAt: new Date(t0 - 500).toISOString(),
+    tries: 0,
+    failedTries: 0,
+  });
+  const held = await pulseIdleAgents({ ...p.now(), now: t0, graceMs: 15_000, wakeImpl: async () => ({ ok: false, state: "deferred", reason: "busy" }) });
+  assert.equal(held.warned.length, 1);
+  const all = p.said("warning");
+  assert.equal(all.length, 2);
+  warning = all[1];
+  assert.match(warning.content, /still has W1 waiting: SkyWake hasn't woken it for 31 minutes/);
+  assert.ok(warning.content.includes(REASONS.busy.say), "without a detail the general reason words stay");
+  assert.ok(warning.content.includes(REASONS.busy.help));
 });
 
 test("SW20-04: a deferral is not a try; busy waits two minutes and the first real failure still retries after one minute", async (t) => {
