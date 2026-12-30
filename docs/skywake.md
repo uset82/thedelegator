@@ -122,6 +122,7 @@ export function helper({ env = process.env } = {}) {}
 - `role` is one of `field`, `button`, `link`, `check`, `radio`, `combo`, `list`, `item`, `tab`, `menu`, `slider`, `text`, `picture`, `document`, `group`. A `field` is anything one can write in.
 - `name` is what a screen reader would say, `hint` the grey text of an empty field, `key` the program's own id for it (AutomationId, DOM id) or `""`.
 - `place` is relative to the window. `on` is false for a switched-off control. `can` holds `press`, `fill`, `scroll`.
+- An empty field has the value `""`, also when the program hands out its grey hint as if it were text (StepCode does). A text that is exactly the field's `hint` counts as empty, in a look and in a step. Only the hint counts, not the name: in doubt it is the user's text.
 - `value` is what a field holds. For a `check` and a `radio` it is `"on"`, `"off"` or `"mixed"`, because a press on a ticked box takes the tick away. The same goes for the `value` of a step.
 - `secret: true` for a password field. Then `value` is `null`, always.
 - Only what is visible in the window. At most `most` controls: fields, buttons, links and check boxes first. `more` says how many were left out.
