@@ -1774,7 +1774,69 @@ test("SW10-01 & SW10-02: Opensky discovery, OS privilege probes, missing-privile
     });
     assert.equal(macPriv.ok, true);
     assert.equal(macPriv.bundleId, "ai.opensky.desktop");
+
+    // Readable TCC denial (auth_value = 0) MUST fail closed even when a matching permissions.json claims accessibility/screenRecording = true!
+    const macPermDir = join(macHome, "Library", "Application Support", "Opensky");
+    mkdirSync(macPermDir, { recursive: true });
+    writeFileSync(
+      join(macPermDir, "permissions.json"),
+      JSON.stringify({ bundleId: "ai.opensky.desktop", accessibility: true, screenRecording: true }),
+    );
+    const tccDeniedPath = join(fakeRoot, "TCC-denied.db");
+    const tccDenied = new DatabaseSync(tccDeniedPath);
+    tccDenied.exec("CREATE TABLE access (service TEXT, client TEXT, auth_value INTEGER)");
+    tccDenied.prepare("INSERT INTO access (service, client, auth_value) VALUES (?, ?, ?)").run("kTCCServiceAccessibility", "ai.opensky.desktop", 0);
+    tccDenied.prepare("INSERT INTO access (service, client, auth_value) VALUES (?, ?, ?)").run("kTCCServiceScreenCapture", "ai.opensky.desktop", 0);
+    tccDenied.close();
+
+    const macDenied = await probeSkyWakePrivileges({
+      platform: "darwin",
+      home: macHome,
+      opensky: macFound,
+      darwinTccDbs: [tccDeniedPath],
+    });
+    assert.equal(macDenied.ok, false, "readable TCC denial (auth_value=0) must fail closed and ignore permissions.json");
+    assert.deepEqual(macDenied.missing, ["accessibility", "screen_recording"]);
   }
+
+  // 6a-2. GNOME Wayland config containing substring "portal" (e.g. { theme: "portal-dark" }) must NEVER grant gnome_portal_remote_interaction!
+  const gnomeBin = join(fakeRoot, "gnome-tools");
+  mkdirSync(gnomeBin, { recursive: true });
+  writeFileSync(join(gnomeBin, "gdbus"), "stub");
+  const gnomeCfgDir = join(linuxHome, ".config", "Opensky");
+  mkdirSync(gnomeCfgDir, { recursive: true });
+  writeFileSync(
+    join(gnomeCfgDir, "settings.json"),
+    JSON.stringify({ theme: "portal-dark", screencast: true, restoreToken: "portal" }),
+  );
+  const gnomeMockExec = async () => ({
+    ok: true,
+    stdout: "interface org.freedesktop.portal.ScreenCast {}\ninterface org.freedesktop.portal.RemoteDesktop {}",
+    stderr: "",
+  });
+  const gnomeFalsePortal = await probeSkyWakePrivileges({
+    platform: "linux",
+    home: linuxHome,
+    env: { XDG_SESSION_TYPE: "wayland", XDG_CURRENT_DESKTOP: "GNOME", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", PATH: gnomeBin },
+    opensky: linuxFound,
+    execImpl: gnomeMockExec,
+  });
+  assert.equal(gnomeFalsePortal.ok, false, "substring 'portal' in settings.json must never count as remote-interaction grant");
+  assert.deepEqual(gnomeFalsePortal.missing, ["gnome_portal_remote_interaction"]);
+
+  writeFileSync(
+    join(gnomeCfgDir, "portal.json"),
+    JSON.stringify({ restoreToken: "c5b1e5a0-1234-4abc-8def-0123456789ab" }),
+  );
+  const gnomeRealToken = await probeSkyWakePrivileges({
+    platform: "linux",
+    home: linuxHome,
+    env: { XDG_SESSION_TYPE: "wayland", XDG_CURRENT_DESKTOP: "GNOME", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", PATH: gnomeBin },
+    opensky: linuxFound,
+    execImpl: gnomeMockExec,
+  });
+  assert.equal(gnomeRealToken.ok, true, "real xdg-desktop-portal restoreToken grants gnome_portal_remote_interaction");
+  assert.deepEqual(gnomeRealToken.granted, ["gnome_portal_screencast", "gnome_portal_remote_interaction"]);
 
   // 6b. Linux X11 AT-SPI check requires org.a11y.Bus.GetAddress (DBUS_SESSION_BUS_ADDRESS alone never grants at_spi).
   const x11Bin = join(fakeRoot, "x11-tools");
