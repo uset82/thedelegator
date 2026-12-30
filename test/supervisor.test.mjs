@@ -2038,3 +2038,161 @@ test("Multi-PC EngineEnvelope routes engine.wake over encrypted LAN device-trans
     recommendedTier: "pure-code",
   });
 });
+
+// ── SW20-12: a member without `ide` is woken by the name SkyWake knows ───────
+
+/** A team file like the real one: vsc and grok have no `ide`; ada has no target at all. */
+function realLikeTeam() {
+  return {
+    ...structuredClone(TEAM),
+    leadership: { lead: "claude", backup: "" },
+    agents: {
+      ada: { role: "builder", branch: "main", owns: ["pages/**"], title: "Builds the pages" },
+      vsc: { role: "reviewer", branch: "main", owns: ["review/**"], title: "Reviews the work" },
+      grok: { role: "builder", branch: "main", owns: ["tools/**"], title: "Builds the tools" },
+      claude: { role: "builder", branch: "main", owns: ["lib/**"], ide: "claude_code" },
+      codex: { role: "builder", branch: "main", owns: ["bin/**"], ide: "codex" },
+    },
+  };
+}
+
+test("SW20-12: VSC and Grok are woken by name without `ide`, ada is refused, and new records say skywake", async (t) => {
+  const manifest = realLikeTeam();
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest };
+
+  // An old Opensky record sits in the same files: a new record must not inherit it.
+  const metaDir = join(project.root, ".delegator", "supervision", "wake-meta");
+  const wakesDir = join(project.root, ".delegator", "supervision", "wakes");
+  mkdirSync(metaDir, { recursive: true });
+  mkdirSync(wakesDir, { recursive: true });
+  const oldAt = "2026-12-30T20:00:00.000Z";
+  const oldEvent = { wakeId: "wake_old_1", agent: "vsc", taskId: "OLD", assignmentId: null, tier: "opensky", mode: "drive", state: "sent", pointerFlown: false, ide: null, pc: null, system: null, way: null, reason: null, nextTryAt: null, detail: "Flew Opensky", at: oldAt, seq: 1 };
+  writeFileSync(join(wakesDir, "vsc.json"), JSON.stringify({ version: 1, agent: "vsc", updatedAt: oldAt, events: [oldEvent] }));
+  writeFileSync(join(metaDir, "vsc.json"), JSON.stringify({ agent: "vsc", taskId: "OLD", dutyKey: "review:OLD", tier: "opensky", connector: "opensky", mode: "drive", state: "failed", reason: "failed", detail: "VSC can't be woken from outside. Write one word in its own window.", sentAt: "2026-12-30T20:08:24.398Z", attempts: 3, tries: 3, failedTries: 2, pointerFlown: false, nextTryAt: "2026-12-30T20:13:24.398Z" }));
+
+  const calls = [];
+  const engine = pretendEngine({
+    skywakeFly: async (_c, { agent, ide, mode }) => {
+      calls.push({ agent, ide, mode });
+      return { ok: true, sent: mode === "wake", flew: mode === "wake", pointerFlown: mode === "wake", way: "direct", reason: null, detail: "Wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true, agent, ide, at: new Date().toISOString(), ms: 5 };
+    },
+  });
+  const at = 1_900_000_000_000;
+
+  // "Wake now" on the page, `delegator wake` and the supervisor all call these.
+  assert.equal(canWake(ctx, "vsc"), true, "VSC can be woken without an `ide` entry");
+  assert.equal(canWake(ctx, "grok"), true, "Grok can be woken without an `ide` entry");
+  assert.equal(canWake(ctx, "ada"), false, "a name with no SkyWake target is not wakeable");
+
+  const vsc = await wake(ctx, "vsc", { engine, now: at, dutyKey: "review:SW20-05", taskId: "SW20-05" });
+  assert.equal(vsc.ok, true);
+  assert.equal(vsc.state, "sent");
+  assert.equal(vsc.ide, "vscode", "vsc is VS Code");
+  assert.equal(vsc.tier, "skywake");
+  const grok = await wake(ctx, "grok", { engine, now: at + 1, dutyKey: "work:SW20-12", taskId: "SW20-12" });
+  assert.equal(grok.ok, true);
+  assert.equal(grok.ide, "cursor", "grok is Cursor");
+  assert.equal(grok.tier, "skywake");
+  const claude = await wake(ctx, "claude", { engine, now: at + 2, dutyKey: "work:SW20-13", taskId: "SW20-13" });
+  assert.equal(claude.ide, "claude_code", "Claude stays as it was");
+  assert.deepEqual(calls.map((c) => [c.agent, c.ide]), [["vsc", "vscode"], ["grok", "cursor"], ["claude", "claude_code"]]);
+
+  await assert.rejects(wake(ctx, "ada", { engine, now: at + 3 }), /can't be woken from outside/);
+  assert.equal(calls.length, 3, "ada never reached SkyWake");
+
+  const rec = readWakeRecord(ctx, "vsc");
+  assert.equal(rec.state, "sent");
+  assert.equal(rec.tier, "skywake", "the new record says skywake, not the inherited opensky");
+  assert.equal(rec.mode, "skywake", "the old drive mode is replaced too");
+  assert.equal(rec.reason, null);
+  assert.equal(rec.ide, "vscode");
+  const events = JSON.parse(readFileSync(join(wakesDir, "vsc.json"), "utf8")).events;
+  assert.equal(events[0].tier, "opensky", "the old event stays readable as it was");
+  assert.equal(events.at(-1).tier, "skywake", "the new event says skywake");
+  assert.equal(events.at(-1).mode, "skywake");
+  assert.equal(readWakeRecord(ctx, "grok").tier, "skywake");
+});
+
+test("SW20-12: the supervisor wakes VSC by the same rule; a failed try says skywake and SkyWake's real reason", async (t) => {
+  const clock = fakeClock(t);
+  const manifest = realLikeTeam();
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  rememberTeam(ctx);
+  readyPlans(project, manifest);
+  clock.minutes(1);
+  const work = { ...ctx, manifest, bus: project.bus() };
+
+  // Old Opensky record for grok: a failed try must not inherit it.
+  const metaDir = join(project.root, ".delegator", "supervision", "wake-meta");
+  mkdirSync(metaDir, { recursive: true });
+  writeFileSync(join(metaDir, "grok.json"), JSON.stringify({ agent: "grok", tier: "opensky", connector: "opensky", mode: "drive", state: "failed", reason: "same_target_failed", detail: "Old Opensky failure", sentAt: "2026-12-30T19:38:55.470Z", attempts: 3, tries: 3, failedTries: 2 }));
+
+  const calls = [];
+  const engine = pretendEngine({
+    skywakeFly: async (_c, { agent, ide, mode }) => {
+      calls.push({ agent, ide, mode });
+      if (agent === "grok") return { ok: false, sent: false, reason: "no_chat_box", detail: "Its chat box wasn't found", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true, agent, ide };
+      return { ok: true, sent: mode === "wake", flew: mode === "wake", pointerFlown: mode === "wake", way: "direct", reason: null, detail: "Wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true, agent, ide };
+    },
+  });
+
+  noteWindow(ctx, { agent: "vsc", session: "vsc-1", turn: "idle" });
+  noteWindow(ctx, { agent: "grok", session: "grok-1", turn: "idle" });
+  assignTask({ ...work, sender: "claude", receiver: "vsc", taskId: "SW20-05", content: "Review the wake" });
+  assignTask({ ...work, sender: "claude", receiver: "grok", taskId: "SW20-12", content: "Check the supervisor" });
+
+  const run = await pulseIdleAgents({ ...work, now: Date.now() + 60_000, graceMs: 15_000, engine });
+  assert.deepEqual(run.woken.map((w) => [w.agent, w.state]), [["vsc", "sent"], ["grok", "failed"]]);
+  assert.deepEqual(calls.map((c) => [c.agent, c.ide]), [["vsc", "vscode"], ["grok", "cursor"]], "the supervisor uses the same target for both");
+
+  const vscRec = readWakeRecord(ctx, "vsc");
+  assert.equal(vscRec.state, "sent");
+  assert.equal(vscRec.tier, "skywake");
+  assert.equal(vscRec.ide, "vscode");
+
+  const grokRec = readWakeRecord(ctx, "grok");
+  assert.equal(grokRec.state, "failed");
+  assert.equal(grokRec.tier, "skywake", "a failed try carries skywake");
+  assert.equal(grokRec.reason, "no_chat_box", "and the reason SkyWake gave, not a generic one");
+  assert.equal(grokRec.mode, "skywake");
+  assert.equal(grokRec.detail, "Its chat box wasn't found");
+  const events = JSON.parse(readFileSync(join(project.root, ".delegator", "supervision", "wakes", "grok.json"), "utf8")).events;
+  assert.equal(events.at(-1).tier, "skywake");
+  assert.equal(events.at(-1).mode, "skywake");
+  assert.equal(events.at(-1).reason, "no_chat_box");
+});
+
+test("SW20-12: when a wake throws before any hand starts, the supervisor's failed record still says skywake", async (t) => {
+  const clock = fakeClock(t);
+  const manifest = realLikeTeam();
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  rememberTeam(ctx);
+  readyPlans(project, manifest);
+  clock.minutes(1);
+  const work = { ...ctx, manifest, bus: project.bus() };
+
+  const metaDir = join(project.root, ".delegator", "supervision", "wake-meta");
+  mkdirSync(metaDir, { recursive: true });
+  writeFileSync(join(metaDir, "vsc.json"), JSON.stringify({ agent: "vsc", tier: "opensky", connector: "opensky", mode: "drive", state: "failed", reason: "failed", detail: "VSC can't be woken from outside. Write one word in its own window.", sentAt: "2026-12-30T20:08:24.398Z", attempts: 3, tries: 3, failedTries: 2 }));
+
+  noteWindow(ctx, { agent: "vsc", session: "vsc-1", turn: "idle" });
+  assignTask({ ...work, sender: "claude", receiver: "vsc", taskId: "SW20-05", content: "Review the wake" });
+  const broken = { ...pretendEngine(), skywakeFly: null };
+  const run = await pulseIdleAgents({ ...work, now: Date.now() + 60_000, graceMs: 15_000, engine: broken });
+  assert.equal(run.woken.length, 1);
+  assert.equal(run.woken[0].state, "failed");
+
+  const rec = readWakeRecord(ctx, "vsc");
+  assert.equal(rec.state, "failed");
+  assert.equal(rec.tier, "skywake", "the catch writes the current hand, never the inherited opensky");
+  assert.equal(rec.connector, "skywake");
+  assert.equal(rec.mode, "skywake");
+  assert.equal(rec.reason, "failed");
+  assert.match(rec.detail, /SkyWake engine must offer/);
+  const events = JSON.parse(readFileSync(join(project.root, ".delegator", "supervision", "wakes", "vsc.json"), "utf8")).events;
+  assert.equal(events.at(-1).tier, "skywake");
+  assert.equal(events.at(-1).mode, "skywake");
+});
