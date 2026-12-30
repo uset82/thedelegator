@@ -56,6 +56,15 @@ The job says which ways are allowed and in which order. The helper tries them in
 
 **The order comes from the system's own `status()`**: first the way that disturbs the user least, as it was measured there. On Windows that is `own`. UI Automation took the front for a moment in WinForms and in Edge (measured by OpenCode on 30 December), and in that moment the user's letters land in the wrong window. So there `direct` waits for the user's pause like `front`.
 
+Measured on Windows on 30 December, with each window free, covered and minimised. The mouse never moved:
+
+| What | `own` | `direct` |
+| --- | --- | --- |
+| Classic window (WinForms) | Works, the front stays | Works, the window jumps forward for a moment |
+| Field on a web page (Edge) | Works, the front stays. A covered page shows the text late | Works, the window jumps forward for a moment |
+| Chat box of an IDE (a web editor) | Works, the front stays | Refused: the text would stand there and the program wouldn't notice it |
+| WorkBuddy (WebView2) | Shows no controls unless it is started with `--force-renderer-accessibility` | The same |
+
 ## What each system folder offers
 
 `index.mjs` exports exactly these three. The core does the rest.
