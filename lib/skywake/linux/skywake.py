@@ -15,6 +15,16 @@ desktop has animations switched on: GNOME's `enable-animations`, else GTK's
 false. GNOME/Hyprland paths that need tools not installed here answer with
 reasons instead of guessing.
 
+A program that doesn't respond is named at once: before every look and every
+step the helper asks its window one cheap thing through AT-SPI (the name and
+the child count of the window), for at most five seconds. No answer within that
+time: `failed` with "This program doesn't respond. Close it and open it
+again.", and no key, no pointer, nothing touched. `windows` reads X11 only and
+lists a frozen window all the same. Every job also runs on its own worker with
+a deadline one second before `timeoutMs`: the helper answers by then and takes
+the next job, and the abandoned worker may not send anything more. After a way
+in which a key, a click or a scroll may have arrived, no second way tries.
+
 The X11 `own` way, as measured on Xvfb + openbox (30 December):
   - A second XInput2 master pair is made for ONE step with XIAddMaster, named
     "skywake-<helper pid>". XISetClientPointer and XISetFocus give it its own
@@ -206,16 +216,19 @@ def status():
 
 # ── X11 window listing ───────────────────────────────────────────────────────
 
-_DPY = None
+_DPY = threading.local()
 
 
 def dpy():
-    global _DPY
-    if _DPY is None:
-        _DPY = x11_connect()
-        if _DPY is None:
+    # One X connection per worker thread: an abandoned job may still be blocked
+    # in a call while the next job already runs on its own thread.
+    d = getattr(_DPY, "conn", None)
+    if d is None:
+        d = x11_connect()
+        if d is None:
             raise RuntimeError("The X screen can't be reached.")
-    return _DPY
+        _DPY.conn = d
+    return d
 
 
 def xatoms():
@@ -415,6 +428,93 @@ def _app_for_window(win):
         if target is None:
             target = w
     return app, target
+
+
+# ── a program that doesn't respond ───────────────────────────────────────────
+
+HUNG_SAY = "This program doesn't respond. Close it and open it again."
+PROBE_S = 5.0
+_ATSPI_TIMEOUT_MS = 25000
+
+
+def _atspi_timeout(ms):
+    """Give libatspi's own calls a limit. False when there is no AT-SPI here."""
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+        Atspi.set_timeout(int(ms), int(ms))
+        return True
+    except Exception:
+        return False
+
+
+def _a11y_prepare():
+    """Give libatspi the accessibility bus address before it guesses it.
+
+    libatspi aborts (dbind-ERROR, SIGTRAP) when the bus socket is not there yet
+    while another program is just starting the bus; measured when Chromium and
+    the helper start together. org.a11y.Bus.GetAddress waits for the launcher,
+    and AT_SPI_BUS_ADDRESS makes libatspi use that address directly.
+    """
+    if os.environ.get("AT_SPI_BUS_ADDRESS"):
+        return
+    try:
+        import dbus
+        b = dbus.SessionBus()
+        addr = str(b.call_blocking("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", "", (), timeout=2.0) or "")
+        if addr:
+            os.environ["AT_SPI_BUS_ADDRESS"] = addr
+    except Exception:
+        pass
+
+
+def _program_answers(win, limit_s=None):
+    """Ask the program one cheap thing through AT-SPI: its window's name and children.
+
+    "alive" when it answers within the limit (PROBE_S seconds, docs/skywake.md),
+    "hung" when nothing comes back in time, and "missing" when the service
+    answered quickly but the program has no window in the accessibility tree
+    (a program that isn't accessible, which is not a hung one). libatspi's
+    timeout is set for the probe and put back afterwards; the call runs on a
+    watching thread, so also a call that ignores the timeout cannot hold the
+    helper: join() returns at the limit and the thread is a daemon.
+    """
+    limit = PROBE_S if limit_s is None else float(limit_s)
+    _atspi_timeout(int(limit * 1000))
+    t0 = time.monotonic()
+    out = {}
+
+    def ask():
+        try:
+            _app, wnode = _app_for_window(win)
+            if wnode is None:
+                out["state"] = "missing"
+                return
+            try:
+                wnode.get_name()
+            except Exception:
+                pass
+            try:
+                wnode.get_child_count()
+            except Exception:
+                pass
+            out["state"] = "alive"
+        except Exception:
+            out["state"] = "missing"
+
+    th = threading.Thread(target=ask, daemon=True)
+    th.start()
+    th.join(limit)
+    elapsed = time.monotonic() - t0
+    _atspi_timeout(_ATSPI_TIMEOUT_MS)
+    if out.get("state") == "alive":
+        return "alive"
+    # libatspi reports a call that hit its timeout as a missing node. That is
+    # not an answer, it is the program not answering: the hung one.
+    if th.is_alive() or elapsed >= limit - 0.25:
+        return "hung"
+    return "missing"
 
 
 def gnome_windows():
@@ -737,11 +837,15 @@ def look(job):
     win = next((w for w in list_windows() if w["window"] == job.get("window")), None)
     if win is None:
         return {"ok": False, "reason": "window_closed", "detail": "That window is not open any more."}
+    if _program_answers(win) == "hung":
+        return {"ok": False, "reason": "failed", "detail": HUNG_SAY}
     hidden = bool(job.get("hidden"))
     if hidden:
         _a11y_set(True)
     most = max(1, min(int(job.get("most") or 200), 400))
     deadline = time.monotonic() + 3.0
+    if _abandoned(job):
+        return {"ok": False, "reason": "failed", "detail": HUNG_SAY}
     app = None
     wnode = None
     try:
@@ -763,6 +867,8 @@ def look(job):
     more = 0
     tries = 0
     while True:
+        if _abandoned(job):
+            return {"ok": False, "reason": "failed", "detail": HUNG_SAY}
         controls, more = _walk_controls(wnode, pid, frame, most, deadline, hidden)
         tries += 1
         if controls or not hidden or tries >= 3 or time.monotonic() > deadline:
@@ -784,6 +890,31 @@ def _fit(old, new):
         return False
     p, q = old.get("place") or [0, 0, 0, 0], new.get("place") or [0, 0, 0, 0]
     return all(abs(int(p[i]) - int(q[i])) <= 8 for i in range(4))
+
+
+def _may_have_sent(job):
+    """Remember that a key, a click, text or a scroll may have reached the program.
+
+    A step that sent anything must not be tried by a second way: the first
+    input cannot be taken back (docs/skywake.md).
+    """
+    try:
+        job["_sent"] = True
+    except Exception:
+        pass
+
+
+def _abandoned(job):
+    """True once the helper gave this job up: no more keys, clicks or flights.
+
+    The helper answers every job at the latest one second before its timeoutMs
+    (docs/skywake.md, "How the core talks to a helper"); a worker that was
+    blocked and wakes up later must stop before its next side effect.
+    """
+    if job.get("_abandoned"):
+        return True
+    end = job.get("_deadline")
+    return bool(end) and time.monotonic() > end
 
 
 def _stop(job):
@@ -1012,6 +1143,8 @@ def _lower_below(target_wid, user_wid):
 
 
 def _user_active(win, job):
+    if _abandoned(job):
+        return {"ok": False, "reason": "failed", "detail": HUNG_SAY}
     if status()["display"] != "x11" or not win["window"].startswith("w:"):
         return None
     wid = int(win["window"].split(":")[-1])
@@ -1027,11 +1160,19 @@ def _user_active(win, job):
         return None
     end = time.monotonic() + wait_ms / 1000.0
     while time.monotonic() < end:
+        if _abandoned(job):
+            return {"ok": False, "reason": "failed", "detail": HUNG_SAY}
         time.sleep(0.1)
         idle = _idle_ms()
         if idle is None or idle >= quiet:
             return None
     return {"ok": False, "reason": "user_active", "detail": "You are working in that window. Nothing was touched."}
+
+
+def _given_up():
+    """The worker was given up (or its deadline passed): say the program didn't
+    answer, and send nothing more."""
+    return {"ok": False, "reason": "failed", "detail": HUNG_SAY}
 
 
 def _answer(job, result, base):
@@ -1073,14 +1214,24 @@ def step_direct(job, win, old, obj):
     base = {"way": "direct", "flew": False, "at": None, "ms": 0}
     if do == "fly":
         return _answer(job, {"ok": True, "detail": _untouched_detail(job, False, None), "did": False}, base)
+
+    def gave_up():
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+
+    if _abandoned(job):
+        return gave_up()
     if do == "click":
         idx = _pick_action(obj)
         if idx is None:
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "This control takes no press from the accessibility service."}, base)
+        if _abandoned(job):
+            return gave_up()
         try:
             took = bool(Atspi.Action.do_action(obj, idx))
         except Exception as e:
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "The press failed: %s" % str(e)[:80]}, base)
+        if took:
+            _may_have_sent(job)
         time.sleep(0.12)
         if old is not None and old.get("role") in ("check", "radio"):
             # A check box changed: read the state again, up to seeMs.
@@ -1088,6 +1239,8 @@ def step_direct(job, win, old, obj):
             end = time.monotonic() + _see_ms(job) / 1000.0
             changed = False
             while True:
+                if _abandoned(job):
+                    return gave_up()
                 cur = _resolve(old["id"])
                 changed = cur is not None and _tick_of(cur) != before_val
                 if changed or time.monotonic() >= end:
@@ -1103,7 +1256,11 @@ def step_direct(job, win, old, obj):
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "Direct typing has no Enter here; the next way can try."}, base)
         if old["role"] != "field":
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "That is not a field."}, base)
+        if _abandoned(job):
+            return gave_up()
         before = _type_before(obj)
+        if _abandoned(job):
+            return gave_up()
         text = str(job.get("text") or "")
         clear = bool(job.get("clear"))
         expected = text if clear else before + text
@@ -1117,9 +1274,12 @@ def step_direct(job, win, old, obj):
         if took is False:
             # Chromium's web inputs say no to EditableText: the next way can type.
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "The field took no text from the accessibility service; the next way can try."}, base)
+        _may_have_sent(job)
         end = time.monotonic() + _see_ms(job) / 1000.0
         seen = None
         while time.monotonic() < end:
+            if _abandoned(job):
+                return gave_up()
             seen = _raw_text_of(obj)
             good = (_exact_text(seen, text) if text else _field_empty(obj, seen)) if clear else (seen is not None and text in seen and (seen != before or not text))
             if good:
@@ -1133,10 +1293,14 @@ def step_direct(job, win, old, obj):
         amount = int(job.get("amount") or 0)
         if not amount:
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "Nothing to scroll."}, base)
+        if _abandoned(job):
+            return gave_up()
         target = obj if obj is not None else _window_node(win)[0]
         if target is None:
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "Nothing to scroll with the accessibility service."}, base)
         before = _control_signature(win)
+        if _abandoned(job):
+            return gave_up()
         try:
             kind = Atspi.ScrollType.BOTTOM_EDGE if amount > 0 else Atspi.ScrollType.TOP_EDGE
             took = Atspi.Component.scroll_to(target, kind)
@@ -1144,10 +1308,13 @@ def step_direct(job, win, old, obj):
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "The accessibility service can't scroll: %s" % str(e)[:80]}, base)
         if took is False:
             return _answer(job, {"ok": True, "did": False, "detail": "This control can't be scrolled with the accessibility service."}, base)
+        _may_have_sent(job)
         # Read it back: only a change that is there afterwards counts.
         end = time.monotonic() + _see_ms(job) / 1000.0
         changed = False
         while True:
+            if _abandoned(job):
+                return gave_up()
             time.sleep(0.12)
             changed = _control_signature(win) != before
             if changed or time.monotonic() >= end:
@@ -1304,11 +1471,23 @@ class _Own:
     def open(self):
         return self.ptr is not None
 
-    def end(self):
-        """Remove the master pair. Called at the end of every own step, also on error."""
-        if self.ptr is None:
+    def end(self, only=None):
+        """Remove the master pair. Called at the end of every own step, also on error.
+
+        `only` is the pair this step made. If a later step already made a new
+        pair on this same object, remove only the old one and leave the new one
+        alone (an abandoned worker may finish after the next job began).
+        """
+        ptr = self.ptr
+        if ptr is None:
             return
-        ptr, self.ptr, self.kbd = self.ptr, None, None
+        if only is not None and ptr != only:
+            try:
+                self._remove_master(int(only))
+            except Exception:
+                pass
+            return
+        self.ptr, self.kbd = None, None
         try:
             self._remove_master(ptr)
         except Exception:
@@ -1750,6 +1929,8 @@ def step_own(job, win, old, obj):
     base = {"way": "own", "flew": False, "at": None, "ms": 0}
     if status()["display"] != "x11":
         return _answer(job, {"ok": False, "reason": "no_way", "detail": "Keys for that window only need X11.", "frontStayed": True}, base)
+    if _abandoned(job):
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
     o = own()
     wid = _x_window_id(win["window"])
     do = job.get("do")
@@ -1766,6 +1947,11 @@ def step_own(job, win, old, obj):
     pre["user"] = _window_of(pre["focus"])
     pre["in_target"] = pre["user"] == wid
     state = {"result": None, "took": False, "clicked": False}
+
+    def gave_up():
+        state["result"] = {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}
+        return _own_finish(job, win, pre, state, o)
+
     try:
         if do == "type":
             import gi
@@ -1783,12 +1969,16 @@ def step_own(job, win, old, obj):
             cur = _resolve(old["id"])
             focused = cur is not None and _state(cur, "FOCUSED")
             if not focused:
+                if _abandoned(job):
+                    return gave_up()
                 try:
                     Atspi.Component.grab_focus(obj)
                 except Exception:
                     pass
                 end = time.monotonic() + see / 1000.0
                 while time.monotonic() < end:
+                    if _abandoned(job):
+                        return gave_up()
                     cur = _resolve(old["id"])
                     if cur is not None and _state(cur, "FOCUSED"):
                         focused = True
@@ -1804,7 +1994,12 @@ def step_own(job, win, old, obj):
                 state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 return _own_finish(job, win, pre, state, o)
             # Now, and only now, make the master and give it this window.
+            if _abandoned(job):
+                return gave_up()
             o.begin()
+            state["_master"] = o.ptr
+            if _abandoned(job):
+                return gave_up()
             o.focus(wid)
             cur = _resolve(old["id"])
             if cur is None or not _state(cur, "FOCUSED"):
@@ -1818,11 +2013,17 @@ def step_own(job, win, old, obj):
                     state["took"] = True
                     state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": _shown_of(obj, before)}
                     return _own_finish(job, win, pre, state, o)
+                if _abandoned(job):
+                    return gave_up()
+                _may_have_sent(job)
                 o.select_all()
+                _may_have_sent(job)
                 o.key("backspace")
                 seen = None
                 end = time.monotonic() + see / 1000.0
                 while True:
+                    if _abandoned(job):
+                        return gave_up()
                     cur = _resolve(old["id"])
                     seen = _raw_text_of(cur) if cur is not None else None
                     empty = _field_empty(cur, seen)
@@ -1839,6 +2040,8 @@ def step_own(job, win, old, obj):
                 if _stop(job):
                     state["result"] = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped.", "value": _shown_of(obj, before)}
                     return _own_finish(job, win, pre, state, o)
+                if _abandoned(job):
+                    return gave_up()
                 if not pre["in_target"] and _focus_in(wid):
                     state["took"] = True
                     state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": _shown_of(obj, before)}
@@ -1847,12 +2050,15 @@ def step_own(job, win, old, obj):
                 if cur is None or not _state(cur, "FOCUSED"):
                     ok = False
                     break
+                _may_have_sent(job)
                 if not o.type(text[i:i + 40]):
                     ok = False
                     break
             end = time.monotonic() + see / 1000.0
             seen = None
             while time.monotonic() < end:
+                if _abandoned(job):
+                    return gave_up()
                 cur = _resolve(old["id"])
                 seen = _raw_text_of(cur) if cur is not None else None
                 if clear:
@@ -1866,6 +2072,8 @@ def step_own(job, win, old, obj):
             left = None
             entered = None
             if job.get("enter") and did and not _stop(job):
+                if _abandoned(job):
+                    return gave_up()
                 if not pre["in_target"] and _focus_in(wid):
                     state["took"] = True
                     state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": _shown_of(cur, seen)}
@@ -1877,10 +2085,13 @@ def step_own(job, win, old, obj):
                     state["result"] = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The field didn't say it had the focus; no Enter was sent."}
                     return _own_finish(job, win, pre, state, o)
                 entered = True
+                _may_have_sent(job)
                 o.key("enter")
                 lend = time.monotonic() + 1.5
                 left = False
                 while time.monotonic() < lend:
+                    if _abandoned(job):
+                        break
                     cur = _resolve(old["id"])
                     now_text = _raw_text_of(cur) if cur is not None else None
                     if now_text is not None and text not in now_text:
@@ -1895,7 +2106,13 @@ def step_own(job, win, old, obj):
         if do == "click":
             state["clicked"] = True
             before_c = _tree_signature(win)
+            if _abandoned(job):
+                return gave_up()
             o.begin()
+            state["_master"] = o.ptr
+            if _abandoned(job):
+                return gave_up()
+            _may_have_sent(job)
             o.click(sx, sy)
             time.sleep(0.25)
             if _snapshot()["stack"] != pre["stack"]:
@@ -1924,12 +2141,16 @@ def step_own(job, win, old, obj):
                 cur = _resolve(old["id"])
                 focused = cur is not None and _state(cur, "FOCUSED")
                 if not focused:
+                    if _abandoned(job):
+                        return gave_up()
                     try:
                         Atspi.Component.grab_focus(obj)
                     except Exception:
                         pass
                     end = time.monotonic() + see / 1000.0
                     while time.monotonic() < end:
+                        if _abandoned(job):
+                            return gave_up()
                         cur = _resolve(old["id"])
                         if cur is not None and _state(cur, "FOCUSED"):
                             focused = True
@@ -1944,7 +2165,12 @@ def step_own(job, win, old, obj):
                 if old["role"] == "field" and not focused:
                     state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                     return _own_finish(job, win, pre, state, o)
+            if _abandoned(job):
+                return gave_up()
             o.begin()
+            state["_master"] = o.ptr
+            if _abandoned(job):
+                return gave_up()
             o.focus(wid)
             if _stop(job):
                 state["result"] = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped."}
@@ -1953,6 +2179,9 @@ def step_own(job, win, old, obj):
                 state["took"] = True
                 state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
                 return _own_finish(job, win, pre, state, o)
+            if _abandoned(job):
+                return gave_up()
+            _may_have_sent(job)
             sent = o.combo(key)
             time.sleep(0.12)
             cur = _resolve(old["id"]) if obj is not None else None
@@ -1968,12 +2197,20 @@ def step_own(job, win, old, obj):
         if do == "scroll":
             amount = int(job.get("amount") or 0)
             before_sig = _control_signature(win)
+            if _abandoned(job):
+                return gave_up()
             o.begin()
+            state["_master"] = o.ptr
+            if _abandoned(job):
+                return gave_up()
+            _may_have_sent(job)
             sent = o.scroll(sx, sy, amount)
             changed = False
             if sent:
                 end = time.monotonic() + _see_ms(job) / 1000.0
                 while True:
+                    if _abandoned(job):
+                        return gave_up()
                     time.sleep(0.12)
                     changed = _control_signature(win) != before_sig
                     if changed or time.monotonic() >= end:
@@ -1990,10 +2227,14 @@ def step_own(job, win, old, obj):
 def _own_finish(job, win, pre, state, o):
     """Remove the master, put the user's focus back if it was lost, measure frontStayed."""
     target = _x_window_id(win["window"])
-    try:
-        o.end()
-    except Exception:
-        pass
+    only = state.get("_master")
+    if only is not None:
+        # Only the pair this step made: an abandoned earlier worker that never
+        # began must not remove a later step's pair.
+        try:
+            o.end(only)
+        except Exception:
+            pass
     post = _snapshot()
     post_user = _window_of(post["focus"])
     extra = []
@@ -2644,6 +2885,14 @@ def handle_step(job):
     if _stop(job):
         base.update({"ok": False, "reason": "stopped", "detail": "It was stopped."})
         return base
+    # Before the step, ask the program one cheap thing through AT-SPI. No
+    # answer within five seconds: named at once, and nothing is touched.
+    if _program_answers(win) == "hung":
+        base.update({"ok": False, "reason": "failed", "detail": HUNG_SAY})
+        return base
+    if _stop(job):
+        base.update({"ok": False, "reason": "stopped", "detail": "It was stopped."})
+        return base
     active = _user_active(win, job)
     if active:
         base.update(active)
@@ -2651,6 +2900,9 @@ def handle_step(job):
     control = job.get("control")
     mode = job.get("do")
     if mode == "fly":
+        if _abandoned(job):
+            base.update(_given_up())
+            return base
         flew, at = _show_pointer(win, job, (control or {}).get("place"))
         base.update({"ok": True, "way": "own", "did": False, "flew": flew, "at": at,
                      "detail": _untouched_detail(job, flew, at)})
@@ -2678,16 +2930,26 @@ def handle_step(job):
             return base
     # The pointer flies to the control first (when the job carries one). It stays
     # there until the next job or until the helper's input closes.
+    if _abandoned(job):
+        base.update(_given_up())
+        return base
     flew, at = _show_pointer(win, job, (cur or {}).get("place") if cur else None)
     if flew and mode == "click":
+        if _abandoned(job):
+            base.update(_given_up())
+            return base
         _OVERLAY.press()
         time.sleep(0.12)
     ways = job.get("ways") or (["direct", "own", "front"] if status()["display"] == "x11" else ["direct", "front"])
+    job["_sent"] = False
     starts = time.monotonic()
     last = None
     for way in ways:
         if _stop(job):
             base.update({"ok": False, "reason": "stopped", "detail": "It was stopped."})
+            return base
+        if _abandoned(job):
+            base.update(_given_up())
             return base
         if way == "direct":
             r = step_direct(job, win, cur, obj)
@@ -2706,6 +2968,11 @@ def handle_step(job):
             return r
         if r.get("ok") and mode == "fly":
             return r
+        if job.get("_sent"):
+            # A key, a click, some text or a scroll may have reached the
+            # program through this way. A second way could send it twice, so
+            # this answer stands (docs/skywake.md).
+            return r
     if last is None:
         base.update({"ok": False, "reason": "no_way", "detail": "No way to do that step is available on this Linux PC."})
         return base
@@ -2723,6 +2990,12 @@ def step_front(job, win, old, obj):
     the own master, never xdotool mousemove.
     """
     base = {"way": "front", "flew": False, "at": None, "ms": 0}
+    if _abandoned(job):
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+
+    def given_up_out():
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+
     disp = status()["display"]
     if disp == "hyprland":
         return _front_hyprland(job, win, old, obj)
@@ -2740,6 +3013,8 @@ def step_front(job, win, old, obj):
     while True:
         if _stop(job):
             return _answer(job, {"ok": False, "reason": "stopped", "detail": "It was stopped."}, base)
+        if _abandoned(job):
+            return given_up_out()
         idle = _idle_ms()
         if idle is None or idle >= quiet:
             break
@@ -2748,6 +3023,8 @@ def step_front(job, win, old, obj):
         time.sleep(0.08)
     previous = _active_window()
     for round_no in range(3):
+        if _abandoned(job):
+            return given_up_out()
         _set_active(wid)
         time.sleep(0.35)
         if _active_window() == wid:
@@ -2782,15 +3059,21 @@ def step_front(job, win, old, obj):
         if do == "click":
             if old.get("role") in ("field", "document"):
                 # A click on a field only means: give it the focus.
+                if _abandoned(job):
+                    return given_up_out()
                 took = grab()
                 ans = {"ok": True, "did": took, "detail": "gave the field the focus" if took else "the box didn't take the focus"}
             else:
                 idx = _pick_action(obj)
                 if idx is not None:
+                    if _abandoned(job):
+                        return given_up_out()
                     try:
                         took = bool(Atspi.Action.do_action(obj, idx))
                     except Exception:
                         took = False
+                    if took:
+                        _may_have_sent(job)
                     time.sleep(0.15)
                     ans = {"ok": took, "did": took, "detail": "pressed by the accessibility service" if took else "The accessibility service didn't take the press."}
                 else:
@@ -2799,13 +3082,19 @@ def step_front(job, win, old, obj):
                     cur0 = _resolve(old["id"])
                     before_checked = _tick_of(cur0) if cur0 is not None else None
                     sx, sy = _centre(win, old)
+                    if _abandoned(job):
+                        return given_up_out()
                     o = own()
                     o.begin()
+                    mine = o.ptr
                     try:
+                        if _abandoned(job):
+                            return given_up_out()
+                        _may_have_sent(job)
                         o.click(sx, sy)
                         time.sleep(0.25)
                     finally:
-                        o.end()
+                        o.end(mine)
                     cur = _resolve(old["id"])
                     if old.get("role") in ("check", "radio"):
                         changed = cur is not None and _tick_of(cur) != before_checked
@@ -2819,6 +3108,8 @@ def step_front(job, win, old, obj):
                 text = str(job.get("text") or "")
                 clear = bool(job.get("clear"))
                 before = _type_before(obj)
+                if _abandoned(job):
+                    return given_up_out()
                 if not grab():
                     ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 elif _active_window() != wid:
@@ -2826,12 +3117,20 @@ def step_front(job, win, old, obj):
                 else:
                     ok = True
                     if clear:
+                        if _abandoned(job):
+                            return given_up_out()
+                        _may_have_sent(job)
                         subprocess.run(["xdotool", "key", "ctrl+a"], capture_output=True, text=True, timeout=5)
                         time.sleep(0.06)
+                        if _abandoned(job):
+                            return given_up_out()
+                        _may_have_sent(job)
                         subprocess.run(["xdotool", "key", "BackSpace"], capture_output=True, text=True, timeout=5)
                         seen = None
                         end = time.monotonic() + see / 1000.0
                         while True:
+                            if _abandoned(job):
+                                return given_up_out()
                             cur = _resolve(old["id"])
                             seen = _raw_text_of(cur) if cur is not None else None
                             empty = _field_empty(cur, seen)
@@ -2848,12 +3147,15 @@ def step_front(job, win, old, obj):
                         if _stop(job):
                             ans = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped.", "value": _shown_of(obj, before)}
                             break
+                        if _abandoned(job):
+                            return given_up_out()
                         if _active_window() != wid:
                             ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": _shown_of(obj, before)}
                             break
                         if not focused_now():
                             ok = False
                             break
+                        _may_have_sent(job)
                         r = subprocess.run(["xdotool", "type", "--delay", "20", text[i:i + 40]], capture_output=True, text=True, timeout=10)
                         if r.returncode != 0:
                             ok = False
@@ -2862,6 +3164,8 @@ def step_front(job, win, old, obj):
                         end = time.monotonic() + see / 1000.0
                         seen = None
                         while time.monotonic() < end:
+                            if _abandoned(job):
+                                return given_up_out()
                             cur = _resolve(old["id"])
                             seen = _raw_text_of(cur) if cur is not None else None
                             if clear:
@@ -2875,11 +3179,14 @@ def step_front(job, win, old, obj):
                         left = None
                         entered = None
                         if job.get("enter") and did and not _stop(job):
+                            if _abandoned(job):
+                                return given_up_out()
                             if _active_window() != wid:
                                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": _shown_of(cur, seen)}
                             elif not focused_now():
                                 ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The field didn't say it had the focus; no Enter was sent."}
                             else:
+                                _may_have_sent(job)
                                 r = subprocess.run(["xdotool", "key", "Return"], capture_output=True, text=True, timeout=5)
                                 if r.returncode != 0:
                                     ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": _shown_of(cur, seen), "left": False, "entered": False}
@@ -2888,6 +3195,8 @@ def step_front(job, win, old, obj):
                                     lend = time.monotonic() + 1.5
                                     left = False
                                     while time.monotonic() < lend:
+                                        if _abandoned(job):
+                                            break
                                         cur = _resolve(old["id"])
                                         now_text = _raw_text_of(cur) if cur is not None else None
                                         if now_text is not None and text not in now_text:
@@ -2909,6 +3218,9 @@ def step_front(job, win, old, obj):
                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
             else:
                 before_val = _raw_text_of(obj) if is_field else None
+                if _abandoned(job):
+                    return given_up_out()
+                _may_have_sent(job)
                 ret = subprocess.run(["xdotool", "key", key], capture_output=True, text=True, timeout=5)
                 accepted = ret.returncode == 0
                 time.sleep(0.12)
@@ -2937,20 +3249,28 @@ def step_front(job, win, old, obj):
                 wp = win.get("place") or [0, 0, 0, 0]
                 sx, sy = int(wp[0] + wp[2] / 2), int(wp[1] + wp[3] / 2)
             before_sig = _control_signature(win)
+            if _abandoned(job):
+                return given_up_out()
             o = own()
             o.begin()
+            mine = o.ptr
             try:
+                if _abandoned(job):
+                    return given_up_out()
+                _may_have_sent(job)
                 sent = o.scroll(sx, sy, amount)
                 changed = False
                 if sent:
                     end = time.monotonic() + see / 1000.0
                     while True:
+                        if _abandoned(job):
+                            return given_up_out()
                         time.sleep(0.12)
                         changed = _control_signature(win) != before_sig
                         if changed or time.monotonic() >= end:
                             break
             finally:
-                o.end()
+                o.end(mine)
             ans = {"ok": bool(sent), "did": bool(sent and changed), "detail": ("scrolled with the second pointer" if changed else "The wheel went in; nothing moved.") if sent else "Nothing to scroll."}
         else:
             ans = {"ok": False, "reason": "no_way", "did": False, "detail": "This step isn't available with the front way."}
@@ -3018,6 +3338,12 @@ def _hypr_active():
 def _front_hyprland(job, win, old, obj):
     """Hyprland's front way: hyprctl focuswindow + activewindow check, wtype keys."""
     base = {"way": "front", "flew": False, "at": None, "ms": 0}
+    if _abandoned(job):
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+
+    def given_up_out():
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+
     addr = str(win.get("window", "")).split(":")[-1]
     if not addr.startswith("0x"):
         addr = "0x" + addr
@@ -3027,6 +3353,8 @@ def _front_hyprland(job, win, old, obj):
     while True:
         if _stop(job):
             return _answer(job, {"ok": False, "reason": "stopped", "detail": "It was stopped."}, base)
+        if _abandoned(job):
+            return given_up_out()
         idle = _idle_ms()
         if idle is None or idle >= quiet:
             break
@@ -3036,6 +3364,8 @@ def _front_hyprland(job, win, old, obj):
     previous = str(_hypr_active().get("address") or "")
     focused = False
     for _ in range(3):
+        if _abandoned(job):
+            return given_up_out()
         try:
             subprocess.run(["hyprctl", "dispatch", "focuswindow", "address:%s" % addr], capture_output=True, text=True, timeout=3)
         except Exception:
@@ -3082,6 +3412,8 @@ def _front_hyprland(job, win, old, obj):
                 text = str(job.get("text") or "")
                 clear = bool(job.get("clear"))
                 before = _type_before(obj)
+                if _abandoned(job):
+                    return given_up_out()
                 if not grab():
                     ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 elif not front():
@@ -3089,12 +3421,20 @@ def _front_hyprland(job, win, old, obj):
                 else:
                     ok = True
                     if clear:
+                        if _abandoned(job):
+                            return given_up_out()
+                        _may_have_sent(job)
                         subprocess.run(["wtype", "-M", "ctrl", "a", "-m", "ctrl"], capture_output=True, text=True, timeout=5)
                         time.sleep(0.06)
+                        if _abandoned(job):
+                            return given_up_out()
+                        _may_have_sent(job)
                         subprocess.run(["wtype", "-k", "BackSpace"], capture_output=True, text=True, timeout=5)
                         seen = None
                         end = time.monotonic() + see / 1000.0
                         while True:
+                            if _abandoned(job):
+                                return given_up_out()
                             cur = _resolve(old["id"])
                             seen = _raw_text_of(cur) if cur is not None else None
                             empty = _field_empty(cur, seen)
@@ -3111,6 +3451,9 @@ def _front_hyprland(job, win, old, obj):
                         if _stop(job) or not front():
                             ok = False
                             break
+                        if _abandoned(job):
+                            return given_up_out()
+                        _may_have_sent(job)
                         r = subprocess.run(["wtype", "--delay", "20", text[i:i + 40]], capture_output=True, text=True, timeout=10)
                         if r.returncode != 0:
                             ok = False
@@ -3118,6 +3461,8 @@ def _front_hyprland(job, win, old, obj):
                     end = time.monotonic() + see / 1000.0
                     seen = None
                     while time.monotonic() < end:
+                        if _abandoned(job):
+                            return given_up_out()
                         cur = _resolve(old["id"])
                         seen = _raw_text_of(cur) if cur is not None else None
                         if clear:
@@ -3131,9 +3476,12 @@ def _front_hyprland(job, win, old, obj):
                     left = None
                     entered = None
                     if job.get("enter") and did and not _stop(job):
+                        if _abandoned(job):
+                            return given_up_out()
                         if not front() or not focused_now():
                             ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The window or the field lost the focus; no Enter was sent."}
                         else:
+                            _may_have_sent(job)
                             r = subprocess.run(["wtype", "-k", "Return"], capture_output=True, text=True, timeout=5)
                             if r.returncode != 0:
                                 ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": _shown_of(cur, seen), "left": False, "entered": False}
@@ -3142,6 +3490,8 @@ def _front_hyprland(job, win, old, obj):
                                 lend = time.monotonic() + 1.5
                                 left = False
                                 while time.monotonic() < lend:
+                                    if _abandoned(job):
+                                        break
                                     cur = _resolve(old["id"])
                                     now_text = _raw_text_of(cur) if cur is not None else None
                                     if now_text is not None and text not in now_text:
@@ -3164,6 +3514,9 @@ def _front_hyprland(job, win, old, obj):
                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
             else:
                 before_val = _raw_text_of(obj) if is_field else None
+                if _abandoned(job):
+                    return given_up_out()
+                _may_have_sent(job)
                 if key.startswith("mod+") and len(key) == 5:
                     r = subprocess.run(["wtype", "-M", "ctrl", key[4], "-m", "ctrl"], capture_output=True, text=True, timeout=5)
                 elif key in names:
@@ -3207,6 +3560,12 @@ def _front_gnome(job, win, old, obj):
     window. Then GNOME's portal types the keys (keyboard only); the user's front
     is never changed. Otherwise a clean not_in_front answer."""
     base = {"way": "front", "flew": False, "at": None, "ms": 0}
+    if _abandoned(job):
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+
+    def given_up_out():
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+
     try:
         _app, wnode = _app_for_window(win)
     except Exception:
@@ -3249,6 +3608,8 @@ def _front_gnome(job, win, old, obj):
                 text = str(job.get("text") or "")
                 clear = bool(job.get("clear"))
                 before = _type_before(obj)
+                if _abandoned(job):
+                    return given_up_out()
                 if not grab():
                     ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 elif not active():
@@ -3256,6 +3617,9 @@ def _front_gnome(job, win, old, obj):
                 else:
                     ok = True
                     if clear:
+                        if _abandoned(job):
+                            return given_up_out()
+                        _may_have_sent(job)
                         rp = _portal_ask({"id": 1, "do": "clear"})
                         if not rp.get("ok"):
                             ans = {"ok": False, "reason": rp.get("reason") or "not_allowed", "did": False, "detail": rp.get("detail") or "GNOME's portal didn't allow typing.", "value": _shown_of(obj, before)}
@@ -3263,6 +3627,8 @@ def _front_gnome(job, win, old, obj):
                             seen = None
                             end = time.monotonic() + see / 1000.0
                             while True:
+                                if _abandoned(job):
+                                    return given_up_out()
                                 cur = _resolve(old["id"])
                                 seen = _raw_text_of(cur) if cur is not None else None
                                 empty = _field_empty(cur, seen)
@@ -3278,6 +3644,9 @@ def _front_gnome(job, win, old, obj):
                             if _stop(job) or not active():
                                 ok = False
                                 break
+                            if _abandoned(job):
+                                return given_up_out()
+                            _may_have_sent(job)
                             rp = _portal_ask({"id": 2, "do": "text", "text": text[i:i + 40]})
                             if not rp.get("ok"):
                                 ans = {"ok": False, "reason": rp.get("reason") or "not_allowed", "did": False, "detail": rp.get("detail") or "GNOME's portal didn't allow typing.", "value": _shown_of(obj, before)}
@@ -3286,6 +3655,8 @@ def _front_gnome(job, win, old, obj):
                             end = time.monotonic() + see / 1000.0
                             seen = None
                             while time.monotonic() < end:
+                                if _abandoned(job):
+                                    return given_up_out()
                                 cur = _resolve(old["id"])
                                 seen = _raw_text_of(cur) if cur is not None else None
                                 if clear:
@@ -3299,17 +3670,23 @@ def _front_gnome(job, win, old, obj):
                             left = None
                             entered = None
                             if job.get("enter") and did and not _stop(job):
+                                if _abandoned(job):
+                                    return given_up_out()
                                 if not active() or not focused_now():
                                     ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The window or the field lost the focus; no Enter was sent."}
                                 else:
+                                    _may_have_sent(job)
                                     rp = _portal_ask({"id": 3, "do": "key", "key": "enter"})
                                     if not rp.get("ok"):
                                         ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": _shown_of(cur, seen), "left": False, "entered": False}
                                     else:
                                         entered = True
+                                        _may_have_sent(job)
                                         lend = time.monotonic() + 1.5
                                         left = False
                                         while time.monotonic() < lend:
+                                            if _abandoned(job):
+                                                break
                                             cur = _resolve(old["id"])
                                             now_text = _raw_text_of(cur) if cur is not None else None
                                             if now_text is not None and text not in now_text:
@@ -3331,6 +3708,9 @@ def _front_gnome(job, win, old, obj):
                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
             else:
                 before_val = _raw_text_of(obj) if is_field else None
+                if _abandoned(job):
+                    return given_up_out()
+                _may_have_sent(job)
                 if key.startswith("mod+"):
                     rp = _portal_ask({"id": 4, "do": "key", "key": key[4:]})
                 else:
@@ -3450,7 +3830,52 @@ def _command_for(program):
     return [exe] if exe else None
 
 
+def _serve(job):
+    """Run one job, and never hold the helper past its budget.
+
+    The answer comes at the latest one second before `timeoutMs` (docs/skywake.md,
+    "How the core talks to a helper"). The job runs on a worker thread; when the
+    deadline passes, the helper answers at once and reads the next job, while
+    the abandoned worker may not send anything more: it checks `_abandoned`
+    before every key, click, scroll or pointer flight.
+    """
+    if not isinstance(job, dict):
+        return {"v": 2, "id": None, "ok": False, "reason": "failed", "detail": "That isn't a job."}
+    try:
+        timeout_ms = int(job.get("timeoutMs") or 12000)
+    except Exception:
+        timeout_ms = 12000
+    wait_s = max(0.25, (timeout_ms - 1000) / 1000.0)
+    job["_deadline"] = time.monotonic() + wait_s
+    box = {}
+    done = threading.Event()
+
+    def run():
+        try:
+            box["answer"] = handle(job)
+        except Exception as e:
+            box["answer"] = {"v": 2, "id": job.get("id") if isinstance(job, dict) else None, "ok": False, "reason": "failed", "detail": "SkyWake stumbled: %s" % str(e)[:160]}
+        finally:
+            d = getattr(_DPY, "conn", None)
+            if d is not None:
+                try:
+                    d.close()
+                except Exception:
+                    pass
+                _DPY.conn = None
+            done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    if done.wait(wait_s):
+        return box.get("answer") or {"v": 2, "id": job.get("id"), "ok": False, "reason": "failed", "detail": "SkyWake gave no answer."}
+    job["_abandoned"] = True
+    mode = job.get("mode")
+    detail = HUNG_SAY if mode in ("look", "step") else "SkyWake took too long to answer this job."
+    return {"v": 2, "id": job.get("id"), "ok": False, "reason": "failed", "detail": detail}
+
+
 def main():
+    _a11y_prepare()
     animations_on()
     for line in sys.stdin:
         line = line.strip()
@@ -3462,7 +3887,7 @@ def main():
             reply({"v": 2, "id": None, "ok": False, "reason": "failed", "detail": "That isn't a JSON line."})
             continue
         try:
-            reply(handle(job))
+            reply(_serve(job))
         except Exception as e:
             reply({"v": 2, "id": job.get("id") if isinstance(job, dict) else None, "ok": False, "reason": "failed", "detail": "SkyWake stumbled: %s" % str(e)[:160]})
     _a11y_restore()

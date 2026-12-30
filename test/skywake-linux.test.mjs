@@ -28,6 +28,7 @@ const HERE = join(ROOT, "lib", "skywake", "linux");
 const INDEX = join(HERE, "index.mjs");
 const LIVE = process.env.SKYWAKE_LIVE === "1";
 const mod = await import(pathToFileURL(INDEX).href);
+const HUNG_SAY = "This program doesn't respond. Close it and open it again.";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -265,6 +266,174 @@ print(json.dumps(out))
   assert.equal(got.nobody, true, "nobody answers: animations stay on");
 });
 
+test("linux: a pretend program that never answers is named at once, in look and step, with no pointer or key", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed to run the pretend program");
+  const script = `
+import importlib.util, json, sys, threading, time
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+win = {"window": "w:1:2", "program": "pretend", "title": "Hang", "place": [0, 0, 100, 100], "inFront": True, "minimised": False, "admin": False}
+out = {}
+mod._atspi_timeout = lambda ms: False
+mod.PROBE_S = 0.25
+def never(w):
+    time.sleep(30)
+mod._app_for_window = never
+mod.list_windows = lambda: [win]
+mod._a11y_set = lambda on: None
+mod._capture_png = lambda *a, **k: None
+mod._walk_controls = lambda *a, **k: ([], 0)
+
+t0 = time.monotonic()
+out["probe"] = mod._program_answers(win)
+out["probe_ms"] = int((time.monotonic() - t0) * 1000)
+
+t0 = time.monotonic()
+look = mod.look({"id": "l1", "mode": "look", "window": "w:1:2", "most": 50, "hidden": False, "picture": None})
+out["look_ms"] = int((time.monotonic() - t0) * 1000)
+out["look"] = [look.get("ok"), look.get("reason"), look.get("detail")]
+
+calls = {"pointer": 0, "user": 0, "direct": 0, "own": 0, "front": 0}
+def pointer(*a, **k):
+    calls["pointer"] += 1
+    return (True, [1, 1])
+def user(*a, **k):
+    calls["user"] += 1
+    return None
+def way(name):
+    def f(*a, **k):
+        calls[name] += 1
+        return {"ok": True, "did": True}
+    return f
+mod._show_pointer = pointer
+mod._user_active = user
+mod.step_direct = way("direct")
+mod.step_own = way("own")
+mod.step_front = way("front")
+t0 = time.monotonic()
+step = mod.handle_step({"id": "s1", "mode": "step", "window": "w:1:2", "do": "click", "control": {"id": "1:0.0", "role": "button", "name": "Freeze", "place": [0, 0, 10, 10]}, "ways": ["direct", "own", "front"], "quietMs": 50, "waitQuietMs": 0, "timeoutMs": 5000, "stop": None})
+out["step_ms"] = int((time.monotonic() - t0) * 1000)
+out["step"] = [step.get("ok"), step.get("reason"), step.get("detail"), step.get("did"), step.get("flew"), step.get("way")]
+out["step_calls"] = calls
+
+# windows lists the frozen window without asking it anything.
+out["windows_probe_calls"] = 0
+real_probe = mod._program_answers
+def probe_counted(w):
+    out["windows_probe_calls"] += 1
+    return "hung"
+mod._program_answers = probe_counted
+r = mod.handle({"id": "w1", "mode": "windows"})
+out["windows"] = [r.get("ok"), len(r.get("windows") or []), (r.get("windows") or [{}])[0].get("title")]
+out["windows_probe_calls_after"] = out["windows_probe_calls"]
+mod._program_answers = real_probe
+
+# A program that answers within the limit is alive; its look works.
+class Node:
+    def get_name(self): return "Slow"
+    def get_child_count(self): return 3
+mod._app_for_window = lambda w: (object(), Node())
+mod.PROBE_S = 0.35
+t0 = time.monotonic()
+out["alive"] = mod._program_answers(win)
+out["alive_ms"] = int((time.monotonic() - t0) * 1000)
+mod._walk_controls = lambda *a, **k: ([{"id": "1:0.0", "role": "button", "name": "Back", "place": [0, 0, 10, 10]}], 0)
+back = mod.look({"id": "l2", "mode": "look", "window": "w:1:2", "most": 50, "hidden": False, "picture": None})
+out["back"] = [back.get("ok"), [c.get("name") for c in (back.get("controls") or [])]]
+
+# After a way in which a key may have arrived, no second way tries.
+mod._user_active = lambda *a, **k: None
+mod._show_pointer = lambda *a, **k: (False, None)
+calls2 = {"direct": 0, "front": 0}
+def direct_sends(job, *a, **k):
+    calls2["direct"] += 1
+    job["_sent"] = True
+    return {"v": 2, "id": job.get("id"), "ok": True, "reason": None, "detail": "sent, not seen", "way": "direct", "did": False}
+def front_should_not(*a, **k):
+    calls2["front"] += 1
+    return {"ok": True, "did": True, "way": "front"}
+mod.step_direct = direct_sends
+mod.step_front = front_should_not
+step2 = mod.handle_step({"id": "s2", "mode": "step", "window": "w:1:2", "do": "press", "key": "enter", "ways": ["direct", "front"], "quietMs": 50, "waitQuietMs": 0, "timeoutMs": 5000, "stop": None})
+out["once"] = [step2.get("ok"), step2.get("way"), step2.get("did"), step2.get("detail")]
+out["once_calls"] = dict(calls2)
+
+# A way that sent nothing lets the next way try.
+calls3 = {"direct": 0, "front": 0}
+def direct_none(job, *a, **k):
+    calls3["direct"] += 1
+    return {"v": 2, "id": job.get("id"), "ok": False, "reason": "no_way", "detail": "nothing sent", "way": "direct", "did": False}
+def front_ok(job, *a, **k):
+    calls3["front"] += 1
+    return {"v": 2, "id": job.get("id"), "ok": True, "reason": None, "detail": "", "way": "front", "did": True}
+mod.step_direct = direct_none
+mod.step_front = front_ok
+step3 = mod.handle_step({"id": "s3", "mode": "step", "window": "w:1:2", "do": "press", "key": "enter", "ways": ["direct", "front"], "quietMs": 50, "waitQuietMs": 0, "timeoutMs": 5000, "stop": None})
+out["next"] = [step3.get("ok"), step3.get("way"), step3.get("did")]
+out["next_calls"] = dict(calls3)
+
+# The helper loop gives up a job that never comes back one second before
+# timeoutMs and answers the next job at once, while the old worker is stuck.
+first_job = {"id": "slow", "mode": "step", "timeoutMs": 1300}
+def stuck(job):
+    time.sleep(30)
+mod.handle = stuck
+t0 = time.monotonic()
+a1 = mod._serve(first_job)
+out["watchdog_ms"] = int((time.monotonic() - t0) * 1000)
+out["watchdog"] = [a1.get("ok"), a1.get("reason"), a1.get("detail"), a1.get("id")]
+out["watchdog_abandoned"] = bool(first_job.get("_abandoned"))
+second_job = {"id": "quick", "mode": "windows", "timeoutMs": 5000}
+def quick(job):
+    return {"v": 2, "id": job.get("id"), "ok": True, "reason": None, "detail": ""}
+mod.handle = quick
+t0 = time.monotonic()
+a2 = mod._serve(second_job)
+out["next_job_ms"] = int((time.monotonic() - t0) * 1000)
+out["next_job"] = [a2.get("ok"), a2.get("id")]
+
+out["abandoned"] = [bool(mod._abandoned({"_abandoned": True})), bool(mod._abandoned({"_deadline": time.monotonic() - 1})), bool(mod._abandoned({"_deadline": time.monotonic() + 60}))]
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `pretend hang: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.probe, "hung", "the never-answering program is hung");
+  assert.ok(got.probe_ms < 1500, `probe returned at its limit: ${got.probe_ms} ms`);
+  assert.deepEqual(got.look, [false, "failed", HUNG_SAY], "look names the hung program");
+  assert.ok(got.look_ms < 1500, `look answered at once: ${got.look_ms} ms`);
+  assert.deepEqual(got.step, [false, "failed", HUNG_SAY, false, false, null], "step names it, touched nothing, no pointer, no way");
+  assert.ok(got.step_ms < 1500, `step answered at once: ${got.step_ms} ms`);
+  assert.deepEqual(got.step_calls, { pointer: 0, user: 0, direct: 0, own: 0, front: 0 }, "no pointer, no user check, no way");
+  assert.deepEqual(got.windows, [true, 1, "Hang"], "windows lists the frozen window");
+  assert.equal(got.windows_probe_calls_after, 0, "windows never asks the program");
+  assert.equal(got.alive, "alive", "a program that answers in time is alive");
+  assert.ok(got.alive_ms < 1000, `alive took ${got.alive_ms} ms`);
+  assert.deepEqual(got.back, [true, ["Back"]], "after the program answers, the look works again");
+  assert.deepEqual(got.once, [true, "direct", false, "sent, not seen"], "a way that may have sent a key stands");
+  assert.deepEqual(got.once_calls, { direct: 1, front: 0 }, "no second way after a key may have arrived");
+  assert.deepEqual(got.next, [true, "front", true], "a way that sent nothing lets the next way try");
+  assert.deepEqual(got.next_calls, { direct: 1, front: 1 });
+  assert.ok(got.watchdog_ms >= 250 && got.watchdog_ms < 900, `given up one second before timeoutMs: ${got.watchdog_ms} ms`);
+  assert.deepEqual(got.watchdog, [false, "failed", HUNG_SAY, "slow"], "a step that never comes back gets the sentence");
+  assert.equal(got.watchdog_abandoned, true, "the old job is abandoned");
+  assert.ok(got.next_job_ms < 400, `the next job is taken at once: ${got.next_job_ms} ms`);
+  assert.deepEqual(got.next_job, [true, "quick"], "the next job is answered while the old worker is stuck");
+  assert.deepEqual(got.abandoned, [true, true, false], "abandoned or past its deadline means stop; a live job continues");
+});
+
+test("linux: the helper source names a hung program, probes with a timeout and caps every job", () => {
+  const py = readFileSync(join(HERE, "skywake.py"), "utf8");
+  assert.ok(py.includes('HUNG_SAY = "This program doesn\'t respond. Close it and open it again."'), "the same sentence as Windows");
+  assert.ok(py.includes("Atspi.set_timeout"), "the probe limits libatspi's own calls");
+  assert.ok(py.includes("PROBE_S = 5.0"), "the probe waits five seconds");
+  assert.ok(py.includes("def _program_answers") && py.includes("threading.Thread(target=ask, daemon=True)"), "the probe runs on a watching thread");
+  assert.ok(py.includes("def _serve") && py.includes("(timeout_ms - 1000) / 1000.0"), "every job is answered one second before timeoutMs");
+  assert.ok(py.includes("def _abandoned") && py.includes("def _may_have_sent"), "abandoned jobs stop and a sent step is not retried");
+});
+
 // ── live in Ubuntu on our own windows ────────────────────────────────────────
 
 const GTK_WINDOW = `import sys
@@ -289,6 +458,159 @@ win.show_all()
 win.present()
 dump()
 GLib.timeout_add(120, dump)
+Gtk.main()
+`;
+
+const GTK_SLEEPER = `import sys
+import time
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+name, out, status, x, y = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+open(out, "w").write("")
+open(status, "w").write("")
+win = Gtk.Window(title=name)
+win.set_default_size(420, 150)
+win.set_position(Gtk.WindowPosition.NONE)
+win.move(x, y)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+box.set_border_width(12)
+entry = Gtk.Entry()
+entry.set_placeholder_text("type here")
+box.pack_start(entry, False, False, 0)
+button = Gtk.Button(label="Freeze for 20 seconds")
+box.pack_start(button, False, False, 0)
+win.add(box)
+frozen = {"busy": False}
+def dump(*_):
+    open(out, "w").write(entry.get_text())
+def freeze(*_):
+    if frozen["busy"]:
+        return True
+    frozen["busy"] = True
+    dump()
+    open(status, "w").write("sleeping")
+    time.sleep(20)
+    open(status, "w").write("awake")
+    frozen["busy"] = False
+    return True
+button.connect("clicked", freeze)
+win.connect("destroy", Gtk.main_quit)
+entry.connect("changed", dump)
+win.show_all()
+win.present()
+dump()
+open(status, "w").write("ready")
+GLib.timeout_add(150, lambda *_: (dump(), True)[1])
+Gtk.main()
+`;
+
+const GTK_MIDSTEP = `import sys
+import time
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+name, out, status, x, y = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+open(out, "w").write("")
+open(status, "w").write("")
+win = Gtk.Window(title=name)
+win.set_default_size(420, 120)
+win.set_position(Gtk.WindowPosition.NONE)
+win.move(x, y)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+box.set_border_width(12)
+entry = Gtk.Entry()
+entry.set_placeholder_text("type here")
+box.pack_start(entry, False, False, 0)
+win.add(box)
+frozen = {"busy": False}
+def dump(*_):
+    open(out, "w").write(entry.get_text())
+entry.connect("changed", dump)
+def on_changed(*_):
+    if frozen["busy"]:
+        return
+    frozen["busy"] = True
+    dump()
+    open(status, "w").write("sleeping")
+    time.sleep(20)
+    open(status, "w").write("awake")
+    frozen["busy"] = False
+entry.connect("changed", on_changed)
+win.connect("destroy", Gtk.main_quit)
+win.show_all()
+win.present()
+dump()
+open(status, "w").write("ready")
+GLib.timeout_add(150, lambda *_: (dump(), True)[1])
+Gtk.main()
+`;
+
+const GTK_COUNTER = `import sys
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+name, out, x, y = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+open(out, "w").write("0")
+win = Gtk.Window(title=name)
+win.set_default_size(420, 120)
+win.set_position(Gtk.WindowPosition.NONE)
+win.move(x, y)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+box.set_border_width(12)
+button = Gtk.Button(label="Count once")
+box.pack_start(button, False, False, 0)
+win.add(box)
+def clicked(*_):
+    n = int(open(out).read() or "0")
+    open(out, "w").write(str(n + 1))
+button.connect("clicked", clicked)
+win.connect("destroy", Gtk.main_quit)
+win.show_all()
+win.present()
+Gtk.main()
+`;
+
+const GTK_SLOW = `import sys
+import time
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+name, out, status, x, y = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+open(out, "w").write("")
+open(status, "w").write("")
+win = Gtk.Window(title=name)
+win.set_default_size(420, 150)
+win.set_position(Gtk.WindowPosition.NONE)
+win.move(x, y)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+box.set_border_width(12)
+entry = Gtk.Entry()
+entry.set_placeholder_text("type here")
+box.pack_start(entry, False, False, 0)
+button = Gtk.Button(label="Pause 2 seconds")
+box.pack_start(button, False, False, 0)
+win.add(box)
+busy = {"on": False}
+def dump(*_):
+    open(out, "w").write(entry.get_text())
+def pause(*_):
+    if busy["on"]:
+        return True
+    busy["on"] = True
+    dump()
+    open(status, "w").write("sleeping")
+    time.sleep(2)
+    open(status, "w").write("awake")
+    busy["on"] = False
+    return True
+button.connect("clicked", pause)
+entry.connect("changed", dump)
+win.connect("destroy", Gtk.main_quit)
+win.show_all()
+win.present()
+dump()
+open(status, "w").write("ready")
 Gtk.main()
 `;
 
@@ -1096,6 +1418,498 @@ test("live: animations off in a HOME of our own, the pointer stands and flew is 
       try { helper.kill(); } catch {}
     }
     await sleep(150);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test("live: a program that doesn't respond is named at once, and never holds the helper", { skip: !LIVE, timeout: 120000 }, async (t) => {
+  const tools = liveTools();
+  if (!tools.py || !tools.xdotool || !tools.display) {
+    t.skip(`needs python3+gi, xdotool and an X11 DISPLAY (${JSON.stringify(tools)})`);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "skywake-hang-"));
+  const sleeperPy = join(dir, "sleeper.py");
+  const otherPy = join(dir, "other.py");
+  writeFileSync(sleeperPy, GTK_SLEEPER);
+  writeFileSync(otherPy, GTK_WINDOW);
+  const sleepOut = join(dir, "sleeper.txt");
+  const sleepState = join(dir, "sleeper.state");
+  const otherOut = join(dir, "other.txt");
+  const env = { ...process.env, GDK_BACKEND: "x11" };
+  delete env.WAYLAND_DISPLAY;
+  const procs = [];
+  let helper = null;
+  const read = (f) => {
+    try {
+      return readFileSync(f, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  try {
+    procs.push(spawn("python3", [sleeperPy, "SW20-Sleeper", sleepOut, sleepState, "40", "60"], { env, stdio: "ignore" }));
+    procs.push(spawn("python3", [otherPy, "SW20-Other", otherOut], { env, stdio: "ignore" }));
+    helper = spawn(mod.helper().command, mod.helper().args, { env: { ...process.env, ...mod.helper().env }, stdio: ["pipe", "pipe", "pipe"] });
+    const queue = [];
+    createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
+    let seq = 0;
+    const ask = async (job, waitMs = 12000) => {
+      const t0 = Date.now();
+      helper.stdin.write(`${JSON.stringify({ v: 2, id: `h${++seq}`, ...job })}\n`);
+      const end = Date.now() + waitMs;
+      while (Date.now() < end) {
+        if (queue.length) return { ...JSON.parse(queue.shift()), ms: Date.now() - t0 };
+        await sleep(20);
+      }
+      throw new Error("helper gave no answer");
+    };
+    const find = async (title) => {
+      const end = Date.now() + 20000;
+      while (Date.now() < end) {
+        const r = await ask({ mode: "windows", timeoutMs: 5000 }, 6000);
+        const w = (r.windows ?? []).find((x) => x.title === title);
+        if (w) return w;
+        await sleep(250);
+      }
+      throw new Error(`GTK window did not appear: ${title}`);
+    };
+    const waitFor = async (fn, ms, label) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        if (fn()) return;
+        await sleep(50);
+      }
+      throw new Error(`timed out waiting for ${label}`);
+    };
+    let sleeper = await find("SW20-Sleeper");
+    const other = await find("SW20-Other");
+    // Keep the two windows apart so the user's click lands on the sleeper's button.
+    const wid = sleeper.window.split(":").pop();
+    spawnSync("xdotool", ["windowmove", wid, "40", "70"], { encoding: "utf8" });
+    await sleep(350);
+    sleeper = await find("SW20-Sleeper");
+    assert.ok(sleeper.place[0] < 300, `the sleeper is on the left: ${JSON.stringify(sleeper.place)}`);
+
+    const stop = join(dir, "no-stop");
+    let field = null;
+    let button = null;
+    let healthy = null;
+    for (let i = 0; i < 20 && !(field && button); i++) {
+      healthy = await ask({ mode: "look", window: sleeper.window, most: 50, hidden: false, picture: null });
+      field = (healthy.controls ?? []).find((c) => c.role === "field" && c.name === "type here") ?? null;
+      button = (healthy.controls ?? []).find((c) => c.role === "button" && /Freeze/.test(c.name)) ?? null;
+      if (!(field && button)) await sleep(300);
+    }
+    assert.equal(healthy.ok, true, `healthy look: ${JSON.stringify(healthy)}`);
+    assert.ok(field && button, `controls: ${JSON.stringify(healthy.controls)}`);
+
+    // The user clicks Freeze: the window's main loop sleeps for 20 seconds.
+    const x = Math.round(sleeper.place[0] + button.place[0] + button.place[2] / 2);
+    const y = Math.round(sleeper.place[1] + button.place[1] + button.place[3] / 2);
+    const click = spawnSync("xdotool", ["mousemove", String(x), String(y), "click", "1"], { encoding: "utf8" });
+    assert.equal(click.status, 0, `xdotool click: ${click.stderr}`);
+    await waitFor(() => read(sleepState) === "sleeping", 3000, "the sleeper to sleep");
+    const frozenAt = Date.now();
+
+    // windows lists it from X11, without waiting for the program.
+    const w = await ask({ mode: "windows", timeoutMs: 5000 }, 6000);
+    assert.equal(w.ok, true, `windows while frozen: ${JSON.stringify(w)}`);
+    assert.ok((w.windows ?? []).some((win) => win.window === sleeper.window && win.title === "SW20-Sleeper"), "windows lists the frozen window with its X11 title");
+    assert.ok(w.ms < 1500, `windows while frozen took ${w.ms} ms`);
+
+    const look = await ask({ mode: "look", window: sleeper.window, most: 50, hidden: false, picture: null, timeoutMs: 12000 }, 12000);
+    assert.equal(look.ok, false, `frozen look: ${JSON.stringify(look)}`);
+    assert.equal(look.reason, "failed");
+    assert.equal(look.detail, HUNG_SAY);
+    assert.ok(look.ms < 7000, `frozen look took ${look.ms} ms`);
+    assert.ok(Date.now() - frozenAt < 14000, "the sleeper is still frozen for the step");
+
+    const step = await ask({
+      mode: "step", do: "type", window: sleeper.window,
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      text: "never typed", clear: false, enter: false, ways: ["direct", "own", "front"],
+      quietMs: 100, waitQuietMs: 0, stop, timeoutMs: 10000, seeMs: 2500,
+    }, 12000);
+    assert.equal(step.ok, false, `frozen step: ${JSON.stringify(step)}`);
+    assert.equal(step.reason, "failed");
+    assert.equal(step.detail, HUNG_SAY);
+    assert.equal(step.flew, false, "no pointer flew to the frozen program");
+    assert.equal(step.did, false, "nothing was done");
+    assert.ok(step.ms < 7000, `frozen step took ${step.ms} ms`);
+    assert.equal(read(sleepOut), "", "nothing was typed into the frozen window");
+
+    // Another window works in the meantime, on the same helper.
+    const otherLook = await ask({ mode: "look", window: other.window, most: 50, hidden: false, picture: null }, 8000);
+    assert.equal(otherLook.ok, true, `other look while the sleeper is frozen: ${JSON.stringify(otherLook)}`);
+    assert.ok(otherLook.ms < 3000, `other look took ${otherLook.ms} ms`);
+    const otherField = (otherLook.controls ?? []).find((c) => c.role === "field" && c.name === "type here");
+    assert.ok(otherField, "the other window's entry is found");
+    const otherStep = await ask({
+      mode: "step", do: "type", window: other.window,
+      control: { id: otherField.id, role: otherField.role, name: otherField.name, place: otherField.place },
+      text: "meantime", clear: false, enter: false, ways: ["direct", "own", "front"],
+      quietMs: 100, waitQuietMs: 0, stop, timeoutMs: 10000, seeMs: 2500,
+    }, 12000);
+    assert.equal(otherStep.ok, true, `other step while the sleeper is frozen: ${JSON.stringify(otherStep)}`);
+    assert.equal(otherStep.did, true, "the other window's text arrived");
+    await sleep(300);
+    assert.equal(read(otherOut), "meantime", "the other window received its text while the first was frozen");
+    assert.equal(read(sleepOut), "", "still nothing was typed into the frozen window");
+    assert.equal(helper.exitCode, null, "the same helper is still running");
+
+    // When the program is back, the next look works without a new helper.
+    await waitFor(() => read(sleepState) === "awake", 25000, "the sleeper to wake");
+    await sleep(300);
+    const back = await ask({ mode: "look", window: sleeper.window, most: 50, hidden: false, picture: null }, 8000);
+    assert.equal(back.ok, true, `look after waking: ${JSON.stringify(back)}`);
+    assert.ok((back.controls ?? []).some((c) => c.role === "field" && c.name === "type here"), "the controls are back after waking");
+    assert.ok(back.ms < 3000, `look after waking took ${back.ms} ms`);
+    assert.equal(helper.exitCode, null, "no new helper was needed");
+
+    const helperDone = new Promise((done) => helper.on("exit", done));
+    helper.stdin.end();
+    const rc = await helperDone;
+    helper = null;
+    assert.equal(rc, 0, "the helper ended cleanly when its input closed");
+  } finally {
+    for (const p of procs) {
+      try { p.kill(); } catch {}
+    }
+    if (helper) {
+      try { helper.kill(); } catch {}
+    }
+    await sleep(200);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test("live: a program that freezes in the middle of a step is given up at the deadline and the next job works", { skip: !LIVE, timeout: 90000 }, async (t) => {
+  const tools = liveTools();
+  if (!tools.py || !tools.xdotool || !tools.display) {
+    t.skip(`needs python3+gi, xdotool and an X11 DISPLAY (${JSON.stringify(tools)})`);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "skywake-midstep-"));
+  const appPy = join(dir, "app.py");
+  const otherPy = join(dir, "other.py");
+  writeFileSync(appPy, GTK_MIDSTEP);
+  writeFileSync(otherPy, GTK_WINDOW);
+  const out = join(dir, "mid.txt");
+  const state = join(dir, "mid.state");
+  const otherOut = join(dir, "other.txt");
+  const stop = join(dir, "no-stop");
+  const env = { ...process.env, GDK_BACKEND: "x11" };
+  delete env.WAYLAND_DISPLAY;
+  const procs = [];
+  let helper = null;
+  const read = (f) => {
+    try {
+      return readFileSync(f, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  try {
+    procs.push(spawn("python3", [appPy, "SW20-MidStep", out, state, "40", "70"], { env, stdio: "ignore" }));
+    procs.push(spawn("python3", [otherPy, "SW20-Other3", otherOut], { env, stdio: "ignore" }));
+    helper = spawn(mod.helper().command, mod.helper().args, { env: { ...process.env, ...mod.helper().env }, stdio: ["pipe", "pipe", "pipe"] });
+    const queue = [];
+    createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
+    let seq = 0;
+    const ask = async (job, waitMs = 12000) => {
+      const t0 = Date.now();
+      helper.stdin.write(`${JSON.stringify({ v: 2, id: `m${++seq}`, ...job })}\n`);
+      const end = Date.now() + waitMs;
+      while (Date.now() < end) {
+        if (queue.length) return { ...JSON.parse(queue.shift()), ms: Date.now() - t0 };
+        await sleep(20);
+      }
+      throw new Error("helper gave no answer");
+    };
+    const find = async (title) => {
+      const end = Date.now() + 20000;
+      while (Date.now() < end) {
+        const r = await ask({ mode: "windows", timeoutMs: 5000 }, 6000);
+        const w = (r.windows ?? []).find((x) => x.title === title);
+        if (w) return w;
+        await sleep(250);
+      }
+      throw new Error(`GTK window did not appear: ${title}`);
+    };
+    const waitFor = async (fn, ms, label) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        if (fn()) return;
+        await sleep(50);
+      }
+      throw new Error(`timed out waiting for ${label}`);
+    };
+    const win = await find("SW20-MidStep");
+    const other = await find("SW20-Other3");
+    let field = null;
+    let look = null;
+    for (let i = 0; i < 20 && !field; i++) {
+      look = await ask({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
+      field = (look.controls ?? []).find((c) => c.role === "field" && c.name === "type here") ?? null;
+      if (!field) await sleep(300);
+    }
+    assert.ok(field, `the field is found: ${JSON.stringify(look)}`);
+    await sleep(300);
+
+    // Sending the text freezes the program's main loop in the middle of the step:
+    // the probe had already answered alive, then the AT-SPI call never comes back.
+    const step = await ask({
+      mode: "step", do: "type", window: win.window,
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      text: "freeze", clear: false, enter: false, ways: ["direct", "own", "front"],
+      quietMs: 100, waitQuietMs: 0, stop, timeoutMs: 6000, seeMs: 2500,
+    }, 12000);
+    assert.equal(step.ok, false, `mid-step reply: ${JSON.stringify(step)}`);
+    assert.equal(step.reason, "failed");
+    assert.equal(step.detail, HUNG_SAY);
+    assert.ok(step.ms >= 3500 && step.ms < 7000, `answered at its deadline (timeoutMs 6000), not at a probe: ${step.ms} ms`);
+    await sleep(150);
+    assert.equal(read(state), "sleeping", "the program is frozen in the middle of that step");
+    assert.equal(read(out), "freeze", "the text reached the field once");
+
+    // The helper is free at once while the old worker is stuck in the call.
+    const w = await ask({ mode: "windows", timeoutMs: 5000 }, 6000);
+    assert.equal(w.ok, true, `windows while the worker is stuck: ${JSON.stringify(w)}`);
+    assert.ok(w.ms < 1500, `the next job is answered at once: ${w.ms} ms`);
+    assert.ok(w.windows.some((x) => x.title === "SW20-MidStep"), "windows still lists the frozen window");
+    const otherLook = await ask({ mode: "look", window: other.window, most: 50, hidden: false, picture: null }, 8000);
+    assert.equal(otherLook.ok, true, `other look while the worker is stuck: ${JSON.stringify(otherLook)}`);
+    assert.ok(otherLook.ms < 3000, `another window works in the meantime: ${otherLook.ms} ms`);
+
+    // After the program is back, the next look works and the text was typed once.
+    await waitFor(() => read(state) === "awake", 26000, "the program to wake");
+    await sleep(600);
+    assert.equal(read(out), "freeze", "the text was typed once, not again after the wake");
+    const back = await ask({ mode: "look", window: win.window, most: 50, hidden: false, picture: null }, 8000);
+    assert.equal(back.ok, true, `look after waking: ${JSON.stringify(back)}`);
+    assert.ok((back.controls ?? []).some((c) => c.role === "field" && c.name === "type here"), "the control is back");
+    assert.ok(back.ms < 3000, `look after waking took ${back.ms} ms`);
+    assert.equal(helper.exitCode, null, "no new helper was needed");
+
+    const helperDone = new Promise((done) => helper.on("exit", done));
+    helper.stdin.end();
+    const rc = await helperDone;
+    helper = null;
+    assert.equal(rc, 0, "the helper ended cleanly when its input closed");
+  } finally {
+    for (const p of procs) {
+      try { p.kill(); } catch {}
+    }
+    if (helper) {
+      try { helper.kill(); } catch {}
+    }
+    await sleep(200);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test("live: a click that went in through own is never sent again by the front way", { skip: !LIVE, timeout: 45000 }, async (t) => {
+  const tools = liveTools();
+  if (!tools.py || !tools.xdotool || !tools.display) {
+    t.skip(`needs python3+gi, xdotool and an X11 DISPLAY (${JSON.stringify(tools)})`);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "skywake-once-"));
+  const appPy = join(dir, "app.py");
+  writeFileSync(appPy, GTK_COUNTER);
+  const out = join(dir, "count.txt");
+  const stop = join(dir, "no-stop");
+  const env = { ...process.env, GDK_BACKEND: "x11" };
+  delete env.WAYLAND_DISPLAY;
+  const procs = [];
+  let helper = null;
+  const read = (f) => {
+    try {
+      return readFileSync(f, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  try {
+    procs.push(spawn("python3", [appPy, "SW20-Count", out, "40", "70"], { env, stdio: "ignore" }));
+    await sleep(700);
+    helper = spawn(mod.helper().command, mod.helper().args, { env: { ...process.env, ...mod.helper().env }, stdio: ["pipe", "pipe", "pipe"] });
+    const queue = [];
+    createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
+    let seq = 0;
+    const ask = async (job, waitMs = 12000) => {
+      const t0 = Date.now();
+      helper.stdin.write(`${JSON.stringify({ v: 2, id: `c${++seq}`, ...job })}\n`);
+      const end = Date.now() + waitMs;
+      while (Date.now() < end) {
+        if (queue.length) return { ...JSON.parse(queue.shift()), ms: Date.now() - t0 };
+        await sleep(20);
+      }
+      throw new Error("helper gave no answer");
+    };
+    let win = null;
+    const findEnd = Date.now() + 20000;
+    while (Date.now() < findEnd && !win) {
+      const r = await ask({ mode: "windows", timeoutMs: 5000 }, 6000);
+      win = (r.windows ?? []).find((x) => x.title === "SW20-Count") ?? null;
+      if (!win) await sleep(250);
+    }
+    assert.ok(win, "the counter window appeared");
+    let button = null;
+    let look = null;
+    for (let i = 0; i < 20 && !button; i++) {
+      look = await ask({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
+      button = (look.controls ?? []).find((c) => c.role === "button") ?? null;
+      if (!button) await sleep(300);
+    }
+    assert.ok(button, `the button is found: ${JSON.stringify(look)}`);
+    await sleep(300);
+    // The own click lands (the button counts it), but nothing visible changes, so
+    // the own answer is did:false. The front way must not press a second time.
+    const step = await ask({
+      mode: "step", do: "click", window: win.window,
+      control: { id: button.id, role: button.role, name: button.name, place: button.place },
+      ways: ["own", "front"], quietMs: 100, waitQuietMs: 0, stop, timeoutMs: 10000, seeMs: 2500,
+    }, 12000);
+    assert.equal(step.ok, true, `own click: ${JSON.stringify(step)}`);
+    assert.equal(step.way, "own", "the own way did the click");
+    assert.equal(step.did, false, "nothing visibly changed; before this rule the front way would have tried too");
+    await sleep(450);
+    assert.equal(read(out), "1", "the button was pressed exactly once");
+    assert.equal(helper.exitCode, null, "the same helper is still running");
+
+    const helperDone = new Promise((done) => helper.on("exit", done));
+    helper.stdin.end();
+    const rc = await helperDone;
+    helper = null;
+    assert.equal(rc, 0, "the helper ended cleanly when its input closed");
+  } finally {
+    for (const p of procs) {
+      try { p.kill(); } catch {}
+    }
+    if (helper) {
+      try { helper.kill(); } catch {}
+    }
+    await sleep(200);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test("live: a program that pauses for two seconds is still alive for look and step", { skip: !LIVE, timeout: 60000 }, async (t) => {
+  const tools = liveTools();
+  if (!tools.py || !tools.xdotool || !tools.display) {
+    t.skip(`needs python3+gi, xdotool and an X11 DISPLAY (${JSON.stringify(tools)})`);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "skywake-slow-"));
+  const appPy = join(dir, "app.py");
+  writeFileSync(appPy, GTK_SLOW);
+  const out = join(dir, "slow.txt");
+  const state = join(dir, "slow.state");
+  const stop = join(dir, "no-stop");
+  const env = { ...process.env, GDK_BACKEND: "x11" };
+  delete env.WAYLAND_DISPLAY;
+  const procs = [];
+  let helper = null;
+  const read = (f) => {
+    try {
+      return readFileSync(f, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  try {
+    procs.push(spawn("python3", [appPy, "SW20-Slow", out, state, "40", "70"], { env, stdio: "ignore" }));
+    await sleep(700);
+    helper = spawn(mod.helper().command, mod.helper().args, { env: { ...process.env, ...mod.helper().env }, stdio: ["pipe", "pipe", "pipe"] });
+    const queue = [];
+    createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
+    let seq = 0;
+    const ask = async (job, waitMs = 12000) => {
+      const t0 = Date.now();
+      helper.stdin.write(`${JSON.stringify({ v: 2, id: `s${++seq}`, ...job })}\n`);
+      const end = Date.now() + waitMs;
+      while (Date.now() < end) {
+        if (queue.length) return { ...JSON.parse(queue.shift()), ms: Date.now() - t0 };
+        await sleep(20);
+      }
+      throw new Error("helper gave no answer");
+    };
+    const waitFor = async (fn, ms, label) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        if (fn()) return;
+        await sleep(40);
+      }
+      throw new Error(`timed out waiting for ${label}`);
+    };
+    let win = null;
+    const findEnd = Date.now() + 20000;
+    while (Date.now() < findEnd && !win) {
+      const r = await ask({ mode: "windows", timeoutMs: 5000 }, 6000);
+      win = (r.windows ?? []).find((x) => x.title === "SW20-Slow") ?? null;
+      if (!win) await sleep(250);
+    }
+    assert.ok(win, "the slow window appeared");
+    let field = null;
+    let button = null;
+    let look = null;
+    for (let i = 0; i < 20 && !(field && button); i++) {
+      look = await ask({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
+      field = (look.controls ?? []).find((c) => c.role === "field" && c.name === "type here") ?? null;
+      button = (look.controls ?? []).find((c) => c.role === "button" && /Pause/.test(c.name)) ?? null;
+      if (!(field && button)) await sleep(300);
+    }
+    assert.ok(field && button, `controls: ${JSON.stringify(look)}`);
+    await sleep(300);
+    const x = Math.round(win.place[0] + button.place[0] + button.place[2] / 2);
+    const y = Math.round(win.place[1] + button.place[1] + button.place[3] / 2);
+    const press = () => spawnSync("xdotool", ["mousemove", String(x), String(y), "click", "1"], { encoding: "utf8" });
+
+    // The program is slow (2 s), not dead: any answer within five seconds is alive.
+    assert.equal(press().status, 0, "the pause button is clicked");
+    await waitFor(() => read(state) === "sleeping", 3000, "the slow window to sleep");
+    const t0 = Date.now();
+    const slowLook = await ask({ mode: "look", window: win.window, most: 50, hidden: false, picture: null, timeoutMs: 12000 }, 12000);
+    const lookMs = Date.now() - t0;
+    assert.equal(slowLook.ok, true, `look during a 2 s pause is not called dead: ${JSON.stringify(slowLook)}`);
+    assert.equal(slowLook.detail, "", "no refusal detail");
+    assert.ok(lookMs >= 500 && lookMs < 7000, `the look waited for the slow answer: ${lookMs} ms`);
+    await waitFor(() => read(state) === "awake", 5000, "the slow window to wake");
+    await sleep(350);
+
+    // The same for a step: wait for the slow program, then it is done.
+    assert.equal(press().status, 0, "the pause button is clicked again");
+    await waitFor(() => read(state) === "sleeping", 3000, "the slow window to sleep again");
+    const t1 = Date.now();
+    const slowStep = await ask({
+      mode: "step", do: "type", window: win.window,
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      text: "slow is fine", clear: false, enter: false, ways: ["direct", "own", "front"],
+      quietMs: 100, waitQuietMs: 3000, stop, timeoutMs: 10000, seeMs: 2500,
+    }, 12000);
+    const stepMs = Date.now() - t1;
+    assert.equal(slowStep.ok, true, `step during a 2 s pause: ${JSON.stringify(slowStep)}`);
+    assert.equal(slowStep.did, true, "the text arrived after the slow program answered");
+    assert.ok(stepMs < 7000, `the step during the pause took ${stepMs} ms`);
+    await sleep(350);
+    assert.equal(read(out), "slow is fine", "the entry holds the text once");
+    assert.equal(helper.exitCode, null, "the same helper is still running");
+
+    const helperDone = new Promise((done) => helper.on("exit", done));
+    helper.stdin.end();
+    const rc = await helperDone;
+    helper = null;
+    assert.equal(rc, 0, "the helper ended cleanly when its input closed");
+  } finally {
+    for (const p of procs) {
+      try { p.kill(); } catch {}
+    }
+    if (helper) {
+      try { helper.kill(); } catch {}
+    }
+    await sleep(200);
     try { rmSync(dir, { recursive: true, force: true }); } catch {}
   }
 });
