@@ -474,3 +474,81 @@ test("SW20-08: the user's shell stops any flight, an IDE's shell stops only its 
   assert.equal(unnamed.status, 2, "look without a name is refused with a clear message");
   assert.match(unnamed.stderr, /Say which IDE with --from=<name> or --agent=<name>/);
 });
+
+test("SW20-08: SkyWake look and act refuse an unsure caller, and DELEGATOR_AGENT lets Grok, OpenCode and StepCode fly as themselves", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "delegator-skywake-who-"));
+  t.after(() => removeDir(dir));
+  const manifest = {
+    project: "SkyWho",
+    defaultBranch: "main",
+    agents: {
+      claude: { role: "architect", branch: "main", owns: ["docs/**"], ide: "claude_code" },
+      codex: { role: "builder", branch: "main", owns: ["src/**"], ide: "codex" },
+      opencode: { role: "builder", branch: "feat/opencode", owns: ["oc/**"], ide: "opencode" },
+      stepcode: { role: "builder", branch: "feat/stepcode", owns: ["sc/**"], ide: "stepcode" },
+      grok: { role: "builder", branch: "feat/grok", owns: ["gk/**"], ide: null },
+    },
+  };
+  writeFileSync(join(dir, "agents.manifest.json"), JSON.stringify(manifest));
+  const storageDir = join(dir, ".delegator", "messages");
+  let asked = 0;
+  const helper = {
+    alive: () => true,
+    close: async () => {},
+    ask: async (job) => {
+      asked++;
+      if (job.mode === "windows") return { ok: true, reason: null, detail: "", windows: [{ window: "w:1:2", program: "msedge", title: "Test form - Edge", place: [0, 0, 800, 600], inFront: true, minimised: false, admin: false }] };
+      return { ok: false, reason: "failed", detail: "unexpected job" };
+    },
+  };
+  const makeHandler = (agent = null) => createMcpStdioHandler({ repoRoot: dir, manifest, storageDir, helper, seen: { env: {} }, ...(agent ? { agent } : {}) });
+  const look = (handler, agent, window) => handler.handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "delegator_skywake_look", arguments: { agent, ...(window ? { window } : {}) } } });
+  const act = (handler, agent) => handler.handleJsonRpc({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "delegator_skywake_act", arguments: { agent, why: "fill a test form", steps: [{ do: "click", on: 1 }] } } });
+
+  // OpenCode, StepCode and Grok clients cannot look or act as Claude; the helper is never reached.
+  for (const clientName of ["opencode", "stepcode", "grok"]) {
+    const handler = makeHandler();
+    await handler.handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", clientInfo: { name: clientName } } });
+    const before = asked;
+    const seen = await look(handler, "claude", "w:1:2");
+    assert.equal(seen.result.isError, true, `${clientName} as Claude is refused`);
+    assert.match(seen.result.content[0].text, /can't (?:tell for certain that you are claude|sign as Claude Code)/);
+    const acted = await act(handler, "claude");
+    assert.equal(acted.result.isError, true, `${clientName} cannot act as Claude`);
+    assert.equal(asked, before, `${clientName} as Claude never reaches the SkyWake helper`);
+    await handler.cancelAll();
+  }
+
+  // A nameless caller can't look or act at all, even as a member that exists.
+  {
+    const handler = makeHandler();
+    const before = asked;
+    const seen = await look(handler, "claude", "w:1:2");
+    assert.equal(seen.result.isError, true, "a nameless caller is refused");
+    assert.match(seen.result.content[0].text, /I can't tell for certain that you are claude/);
+    assert.match(seen.result.content[0].text, /DELEGATOR_AGENT=claude/);
+    const acted = await act(handler, "claude");
+    assert.equal(acted.result.isError, true, "a nameless caller cannot act");
+    assert.equal(asked, before, "a nameless caller never reaches the SkyWake helper");
+    await handler.cancelAll();
+  }
+
+  // DELEGATOR_AGENT=<name> in the IDE's own settings is a sure identity: Grok,
+  // OpenCode and StepCode look as themselves and cannot look or act as Claude.
+  for (const name of ["grok", "opencode", "stepcode"]) {
+    const handler = makeHandler(name);
+    const res = await look(handler, name);
+    assert.equal(res.result.isError, false, `${name} with DELEGATOR_AGENT looks as itself: ${res.result.content?.[0]?.text}`);
+    assert.equal(res.result.structuredContent.ok, true);
+    assert.equal(res.result.structuredContent.windows.length, 1);
+    assert.ok(asked > 0, `the helper was asked for ${name}`);
+    const before = asked;
+    const spoof = await look(handler, "claude", "w:1:2");
+    assert.equal(spoof.result.isError, true, `${name} with DELEGATOR_AGENT cannot look as Claude`);
+    assert.match(spoof.result.content[0].text, /can't sign as Claude Code/);
+    const spoofAct = await act(handler, "claude");
+    assert.equal(spoofAct.result.isError, true, `${name} with DELEGATOR_AGENT cannot act as Claude`);
+    assert.equal(asked, before, `${name} as Claude never reaches the helper`);
+    await handler.cancelAll();
+  }
+});
