@@ -1594,6 +1594,91 @@ test("SW20-04: non-counting reasons try at the next look; screen_locked retries 
   assert.equal((await run(Date.now() + 20 * 60_000)).woken.length, 0);
 });
 
+test("SW20-04: a non-counting reason that blocks one task for half an hour tells the user once, with say and help from REASONS", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "Blocked wake task" });
+  let result = { ok: false, sent: false, reason: "draft_waiting", detail: "Half-written text is in its chat box", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true };
+  const engine = pretendEngine({ skywakeFly: async () => ({ ...result }) });
+  const t0 = Date.now() + 60_000;
+  const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 15_000, engine });
+
+  // The first deferral starts the clock; it is not a failure and nobody is told yet.
+  await run(t0);
+  let rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "deferred");
+  assert.equal(rec.reason, "draft_waiting");
+  assert.equal(rec.failedTries, 0);
+  assert.equal(rec.blockedSince, new Date(t0).toISOString(), "the clock starts with the first deferral for this duty");
+  assert.equal(rec.blockedWarnedAt, null);
+  assert.equal(p.said("warning").length, 0);
+
+  // The same reason for the same task: the clock lives in the wake record.
+  await run(t0 + 10 * 60_000);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.blockedSince, new Date(t0).toISOString());
+  assert.equal(p.said("warning").length, 0);
+  await run(t0 + 30 * 60_000 - 1);
+  assert.equal(p.said("warning").length, 0, "just under half an hour is still quiet");
+
+  // At half an hour: ONE message to the user, with the reason and what helps.
+  await run(t0 + 30 * 60_000);
+  let warnings = p.said("warning");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].content, /W1/);
+  assert.ok(warnings[0].content.includes(REASONS.draft_waiting.say), "the user reads the reason in plain words");
+  assert.ok(warnings[0].content.includes(REASONS.draft_waiting.help), "and what helps");
+  assert.equal(warnings[0].metadata.kind, "warning");
+  assert.equal(warnings[0].metadata.agent, "ada");
+  assert.equal(warnings[0].metadata.reason, "draft_waiting");
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.blockedWarnedAt, new Date(t0 + 30 * 60_000).toISOString());
+  assert.equal(rec.failedTries, 0, "still not counted as a failed try");
+
+  // Still the same reason: never a second message.
+  await run(t0 + 35 * 60_000);
+  await run(t0 + 50 * 60_000);
+  assert.equal(p.said("warning").length, 1, "once per blocked task and reason, not every look");
+
+  // A different non-counting reason starts its own clock and may tell once.
+  result = { ...result, reason: "busy", detail: "It is working right now" };
+  const busyAt = t0 + 51 * 60_000;
+  await run(busyAt);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.blockedSince, new Date(busyAt).toISOString(), "a new reason starts a new clock");
+  assert.equal(rec.blockedWarnedAt, null);
+  assert.equal(rec.failedTries, 0, "busy is still not a failure");
+  assert.equal(p.said("warning").length, 1);
+  await run(busyAt + 30 * 60_000);
+  warnings = p.said("warning");
+  assert.equal(warnings.length, 2);
+  assert.ok(warnings[1].content.includes(REASONS.busy.say));
+  assert.ok(warnings[1].content.includes(REASONS.busy.help));
+
+  // A sent wake ends the block: the clock is cleared and a later block starts fresh.
+  result = { ok: true, sent: true, flew: true, pointerFlown: true, reason: null, detail: "Wake line left the box", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
+  const sentAt = busyAt + 30 * 60_000 + 60_000;
+  await run(sentAt);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "sent");
+  assert.equal(rec.blockedSince, null, "a sent wake clears the block clock");
+  assert.equal(rec.blockedWarnedAt, null);
+  result = { ...result, ok: false, sent: false, reason: "user_active", detail: "You are working in that window" };
+  // The next look waits for the sent wake's own retry time (the 5th+ try is 15 minutes).
+  const againAt = sentAt + WAKE_SCHEDULE_MS[4];
+  await run(againAt);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "deferred");
+  assert.equal(rec.reason, "user_active");
+  assert.equal(rec.blockedSince, new Date(againAt).toISOString());
+  assert.equal(rec.blockedWarnedAt, null);
+  assert.equal(p.said("warning").length, 2);
+  await run(againAt + 30 * 60_000);
+  warnings = p.said("warning");
+  assert.equal(warnings.length, 3);
+  assert.ok(warnings[2].content.includes(REASONS.user_active.say));
+});
+
 test("SW20-04: awake only when the IDE saw, confirmed or answered that task; silent again for 10 minutes, wake it again", async (t) => {
   const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
   noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
