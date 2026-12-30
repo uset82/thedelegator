@@ -425,6 +425,34 @@ describe("working in a window", { concurrency: true }, () => {
     assert.match(r.controls.at(-1), /“Delete all”, asks the user/);
   });
 
+  test("a refusal that touched nothing keeps the look's name, a step gives a new one", async () => {
+    const window = form();
+    const { world, ctx, first } = await flying([window]);
+    const older = () => {
+      const file = lookFile(ctx, "opencode");
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), at: new Date(Date.now() - 5000).toISOString() }));
+    };
+    older();
+    // An IDE sends two calls at once, both from its last look. The first is refused after a new look.
+    const [refused, saved] = await Promise.all([[{ do: "type", on: PASSWORD, text: "x" }], [{ do: "click", on: SAVE }]].map((steps) => act(ctx, steps, { look: first.look })));
+    assert.deepEqual([refused.reason, refused.look, saved.ok, world.steps().length], ["forbidden", first.look, true, 1]);
+    // The same call arrives once more: nothing is pressed a second time.
+    const again = await act(ctx, [{ do: "click", on: SAVE }], { look: first.look });
+    assert.deepEqual([again.reason, saved.look === first.look, world.steps().length], ["changed", false, 1]);
+    // Something new stands above now, so the numbers mean something else.
+    older();
+    window.controls.unshift(control("button", "Back"));
+    const moved = await act(ctx, [{ do: "type", on: PASSWORD, text: "x" }], { look: saved.look });
+    assert.deepEqual([moved.reason, moved.look === saved.look, moved.controls[0]], ["forbidden", false, "1 button “Back”"]);
+  });
+
+  test("a scroll at the end is an answer, not a fault", async () => {
+    const end = "Nothing moved. It is at its end already, or it can't scroll.";
+    const { ctx } = await flying([form()], { answer: (job) => (job.do === "scroll" ? { ok: true, did: false, way: "own", detail: end } : null) });
+    const r = await act(ctx, [{ do: "scroll" }, { do: "click", on: SAVE }]);
+    assert.deepEqual([r.ok, r.steps.map((s) => [s.ok, s.detail])], [true, [[true, end], [true, undefined]]]);
+  });
+
   test("when the window turns risky on the way, the rest waits", async () => {
     const window = form();
     window.controls = window.controls.filter((c) => ["Email", "Save"].includes(c.name));
@@ -473,7 +501,7 @@ describe("working in a window", { concurrency: true }, () => {
     assert.equal((await act(ctx, [{ do: "open", program: "msedge", target: "http://127.0.0.1:8123/" }])).reason, "forbidden");
     let r = await act(ctx, [{ do: "type", on: 1, text: "localhost:8123", clear: true, enter: true }], { look: first.look });
     assert.equal(r.reason, "forbidden");
-    assert.deepEqual([r.look === first.look, r.controls.length], [false, 2], "it looked again, so the answer has the new numbers");
+    assert.deepEqual([r.look === first.look, r.controls.length], [true, 2], "it looked again, and the numbers are still the same");
     // Somebody wrote it there after the look: what stands in the field now decides.
     bar.value = "localhost:8123";
     r = await act(ctx, [{ do: "press", on: 1, key: "enter" }], { look: r.look });

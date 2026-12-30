@@ -74,7 +74,7 @@ export function helper({ env = process.env } = {}) {}
 ```
 
 - `display` is `windows`, `mac`, `x11`, `gnome`, `hyprland`, `wayland` or `none`. `none` means that there is no screen at all, for example over SSH, and `missing` then has the id `display`. The core believes it only with that id, because then waking by code is allowed.
-- **A helper that failed or was too slow** doesn't know whether there is a screen. Its answer has the id `helper_failed`, and the core doesn't believe a `none` beside it. The core waits up to 25 seconds for this answer: on a full PC the helper needs that long to start.
+- **A helper that failed or was too slow** doesn't know whether there is a screen. Its answer has the id `helper_failed`, and the core doesn't believe a `none` beside it. The core waits up to 40 seconds for this answer: on a full PC the helper needed 25 to start.
 - `ways` in the order from above.
 - `missing[].say` is one plain sentence for the user. `fix` is the command to run or the switch to turn on. When it isn't ready, there is always something in `missing`.
 - **A locked screen** keeps its `display`, and `missing` has the id `screen_locked`. `windows` still answers then: the IDE's window is there, so nobody starts a hidden copy of it.
@@ -85,6 +85,7 @@ export function helper({ env = process.env } = {}) {}
 - The helper reads **one line of JSON per job** from standard input and answers each with **one line of JSON** on standard output, in the same order. It ends by itself when standard input closes, and the pointer fades out.
 - Both directions are plain ASCII. Everything else is written as `\uXXXX`, so no system can break an accent.
 - Every job has `v: 2`, `id` and `mode`. The answer repeats `v` and `id` and always has `ok`, `reason` and `detail`.
+- **A program that doesn't respond** must not hold the helper. Before each look and each step ask the system whether its window still answers (Windows: `IsHungAppWindow`). If not: at once `failed`, with the detail "This program doesn't respond. Close it and open it again." A call that never comes back is given up one second before `timeoutMs`, and the helper takes the next job.
 - Something the helper can't understand gets `ok: false, reason: "failed"`. It never crashes and never prints anything else to standard output. Notes for the builder go to standard error.
 - `stop` in a job is the path of a file. If that file exists, stop at once with `stopped`. Look for it between pieces of text and before each press.
 - After `timeoutMs` the core ends the helper. Without waiting for the user, no step takes longer than 10 seconds, plus what `seeMs` is above 2500.
@@ -151,7 +152,7 @@ export function helper({ env = process.env } = {}) {}
 | `click` | Press a button, link, tab, check box or item | `control`, `times` 1 or 2 |
 | `type` | Write into a field | `control`, `text`, `clear` (replace what is in it), `enter` (press Enter afterwards) |
 | `press` | One key | `key`, and `control` to say where |
-| `scroll` | Show more | `control` or none for the window, `amount` in lines, down is positive |
+| `scroll` | Show more | `control` or none for the window: then the biggest thing in it that can scroll. `amount` in lines, down is positive |
 
 - Keys: `enter`, `escape`, `tab`, `shift+tab`, `up`, `down`, `left`, `right`, `pageup`, `pagedown`, `home`, `end`, `backspace`, `delete`, `space`, `mod+a`, `mod+l`. `mod` is Ctrl, on Mac Cmd.
 - **Order of a step:** find the window, find the control and compare `id`, `role`, `name` and `place` (8 pixels are allowed), look whether the user is in this window, fly, act, check, answer.
@@ -165,6 +166,8 @@ export function helper({ env = process.env } = {}) {}
 - **Take back only our own letters**, and only when the field shows them. Never select everything to "clean up": in an editor that empties the user's file. What can't be taken back stays there, and `detail` says so.
 - `clear: true` replaces what is in the field. With `text: ""` it empties it, and empty afterwards is `did: true`. A field that isn't empty and can't be selected gets nothing written, and `did` is false: two texts in a row are worse than none. So with keys: select all, delete, and see that the field is empty before the first letter. (Reading the selected text back is no way on Windows: .NET's `GetSelection()[0].GetText()` crashed the helper on a web page.)
 - **With `clear: true` the field holds exactly that text afterwards**, else `did` is false. Only white space and signs without a width at its two ends don't count. That it contains the text is not enough: the old one may still stand before it. Without `clear` the text is in the field, and the field looks different than before.
+- **A check box and a radio button are pressed once.** Read the value before, press, then read again and again up to `seeMs`. Different: `did` is true. The same: `failed`, and no other way, because a second press takes the tick away again. On 30 December a box was ticked, read too early and pressed back by the next way. A radio button that is on already needs no press.
+- `scroll`: `did` is true when something in the window moved. Nothing moved: `ok` true, `did` false, and `detail` says that it is at its end or can't scroll. That is an answer, not a fault.
 - `press`: a key that changes text did something when the field's text changed. For any other key it is enough that the program took it, and `detail` says "sent, not seen".
 - **With `enter: true` the text is read back first.** Not seen: take out what was typed, no Enter, `did` is false. Seen: `did` is true, then Enter. Otherwise the next way would send the same line twice.
 - `left`: only with `enter: true`. True when that same field was read again within 1.5 seconds and the text isn't in it, else false. A field that can't be found any more is no proof.
@@ -188,6 +191,7 @@ export function helper({ env = process.env } = {}) {}
 - `window` is the new window of that program, **whoever owns its process**. A browser that runs already, or the new Notepad, hands the job on to another process, so the number of the started one proves nothing. Compare the windows before and after, by the program's name.
 - No new window within `waitMs`, but the program has one: name that one, with `started: false`.
 - The program starts without taking the front. If it does anyway, give the front back.
+- **The page has to be there.** A Chromium window that is covered from its first moment never draws its page, and then a look finds only the browser's own buttons. So let the new window be seen for a moment, without the focus, until its page is there (at most three seconds), and put it behind the user's window then. Afterwards it works covered as well.
 
 ## The reasons
 
@@ -302,6 +306,7 @@ One IDE per window and one flight per IDE, also between the hub, the tools and t
 
 **`delegator_skywake_act`** does up to five steps and stops at the first surprise. `on` is the number from the last look.
 
+- The name of a look stays while nothing was done and its numbers mean the same: a call that was refused doesn't spoil the next one. After a step the name is always a new one, so a call that arrives twice presses once.
 - All steps are judged before the first one is done. Before each further step the window is looked at again and judged again.
 - `open` is a call of its own: what comes up has to be looked at first. A browser opens a page in a window of its own, and the answer comes when the page is there, a few seconds later at most.
 - The answer has `ok`, `reason`, `detail`, the result of each step in `steps`, then in `news` what wasn't in the window at the last look, a fresh look at all of it, and `newWindows` when something new came up. "Done" means that the press arrived. What it led to stands in `news` and in the fresh look. An empty `news` doesn't prove that nothing happened: a page can need a moment.
