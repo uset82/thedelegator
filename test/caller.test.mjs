@@ -103,6 +103,8 @@ const SIGNED = (messageId) => ({
   delegator_rea: { agent: "ada", action: "status" },
   delegator_bootstrap: { sender: "ada", projectName: "Demo", idea: "Test app", members: { ada: { folders: ["pages"] } } },
   delegator_swarm: { sender: "ada", action: "inspect" },
+  delegator_skywake_look: { agent: "ada" },
+  delegator_skywake_act: { agent: "ada", why: "fill in the test form", steps: [{ do: "click", on: 1 }] },
 });
 /** These sign nothing. A name in them says who the question is about. */
 const ABOUT = ["delegator_whoami", "delegator_board", "delegator_assignments", "delegator_check_lane", "delegator_diff", "delegator_usage", "delegator_recover_inspect", "delegator_task_update", "delegator_plans"];
@@ -148,6 +150,7 @@ test("no command in an IDE's shell does either", async (t) => {
     ["correct", "grace", "--from=ada", "--text=Stop"],
     ["withdraw", "ada", "--from=ada", "--task=T1"],
     ["allow", "linus", "pages/**", "--from=ada"],
+    ["skywake", "look", "--from=ada"],
   ];
   for (const { args, code, out, err } of await commands(project.root, lines, SHELL.linus)) {
     assert.equal(code, 2, `${args.join(" ")}\n${out}${err}`);

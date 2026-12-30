@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { MessageBus } from "../lib/bus.mjs";
+import { setOwnSkywake } from "../lib/consent.mjs";
+import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
+import { beginFlight, endFlight } from "../lib/skywake/flights.mjs";
 import { childEnv } from "./helpers.mjs";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "delegator.mjs");
@@ -301,4 +304,173 @@ test("built-in CLI say, inbox, and telemetry report work without per-repo wrappe
   assert.equal(parsed.agents.deepseek.liveTokPerSec, 60);
   assert.equal(parsed.agents.deepseek.presence.state, "testing");
   assert.equal(parsed.agents.claude.hasTokenData, false);
+});
+
+test("SW20-08: SkyWake tools are listed, a picture comes back as an image and never in structuredContent, and nobody flies as somebody else", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "delegator-skywake-mcp-"));
+  t.after(() => removeDir(dir));
+  const manifest = {
+    project: "SkyDemo",
+    defaultBranch: "main",
+    agents: {
+      claude: { role: "architect", branch: "main", owns: ["**"], ide: "claude_code" },
+      codex: { role: "builder", branch: "main", owns: ["src/**"], ide: "codex" },
+    },
+  };
+  writeFileSync(join(dir, "agents.manifest.json"), JSON.stringify(manifest));
+  const storageDir = join(dir, ".delegator", "messages");
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6]);
+  const b64 = png.toString("base64");
+  let asked = 0;
+  const helper = {
+    alive: () => true,
+    close: async () => {},
+    ask: async (job) => {
+      asked++;
+      if (job.mode === "windows") {
+        return { ok: true, reason: null, detail: "", windows: [{ window: "w:1:2", program: "msedge", title: "Test form - Edge", place: [0, 0, 800, 600], inFront: true, minimised: false, admin: false }] };
+      }
+      if (job.mode === "look") {
+        if (job.picture) writeFileSync(job.picture, png);
+        return {
+          ok: true,
+          reason: null,
+          detail: "",
+          window: { window: "w:1:2", program: "msedge", title: "Test form - Edge" },
+          more: 0,
+          picture: job.picture ? { path: job.picture, width: 2, height: 2 } : null,
+          controls: [{ n: 1, id: "c1", role: "field", name: "Email", hint: "", key: "email", value: "", place: [10, 10, 100, 20], on: true, focused: false, secret: false, can: ["press", "fill"] }],
+        };
+      }
+      return { ok: false, reason: "failed", detail: "unexpected job" };
+    },
+  };
+  const handler = createMcpStdioHandler({ repoRoot: dir, manifest, storageDir, helper, seen: { env: {} } });
+
+  const listed = await handler.handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  const names = listed.result.tools.map((x) => x.name);
+  assert.ok(names.includes("delegator_skywake_look"));
+  assert.ok(names.includes("delegator_skywake_act"));
+
+  // The connection says it is Codex: it cannot fly as Claude.
+  await handler.handleJsonRpc({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2024-11-05", clientInfo: { name: "codex" } } });
+  const before = asked;
+  const spoof = await handler.handleJsonRpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "delegator_skywake_look", arguments: { agent: "claude", window: "w:1:2" } } });
+  assert.equal(spoof.result.isError, true);
+  assert.match(spoof.result.content[0].text, /can't sign as Claude Code/i);
+  assert.equal(asked, before, "a spoofed name never reaches the SkyWake helper");
+
+  // Its own name works; a picture comes back as an image block, not as text or structured data.
+  const res = await handler.handleJsonRpc({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "delegator_skywake_look", arguments: { agent: "codex", window: "w:1:2", picture: true } } });
+  const out = res.result;
+  assert.equal(out.isError, false);
+  assert.equal(out.content.length, 2, "text + one image block");
+  assert.equal(out.content[0].type, "text");
+  assert.equal(out.content[1].type, "image");
+  assert.equal(out.content[1].mimeType, "image/png");
+  assert.equal(out.content[1].data, b64);
+  assert.equal(out.structuredContent.picture, "attached");
+  assert.equal(String(out.structuredContent.picture).includes(b64), false);
+  assert.equal(JSON.stringify(out.structuredContent).includes(b64), false, "the picture is never in structuredContent");
+  assert.equal(out.content[0].text.includes(b64), false, "the picture is never in the text block");
+  assert.equal(JSON.stringify(out.structuredContent).includes(png.toString("latin1")), false);
+
+  // Switched off for this IDE: a clear no, and no helper is started for it.
+  setOwnSkywake({ repoRoot: dir, storageDir, agent: "codex", on: false });
+  const beforeDenied = asked;
+  const denied = await handler.handleJsonRpc({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "delegator_skywake_look", arguments: { agent: "codex" } } });
+  assert.equal(denied.result.structuredContent.ok, false);
+  assert.equal(denied.result.structuredContent.reason, "denied");
+  assert.match(denied.result.content[0].text, /switched your SkyWake off/i);
+  assert.equal(denied.result.content.length, 1, "no picture when refused");
+  assert.equal(asked, beforeDenied, "a switched-off IDE does not reach the helper");
+
+  await handler.cancelAll();
+});
+
+test("SW20-08: delegator skywake status, stop and a switched-off act work from a shell with --json", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "delegator-skywake-cli-"));
+  t.after(() => removeDir(dir));
+  const manifest = {
+    project: "SkyCli",
+    defaultBranch: "main",
+    agents: { claude: { role: "architect", branch: "main", owns: ["**"], ide: "claude_code" } },
+  };
+  writeFileSync(join(dir, "agents.manifest.json"), JSON.stringify(manifest));
+  const env = { ...childEnv(), CLAUDECODE: "1" };
+  const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: dir, env, encoding: "utf8", timeout: 20000 });
+
+  const status = run("skywake", "status", "--json");
+  assert.equal(status.status, 0, status.stderr);
+  const statusJson = JSON.parse(status.stdout);
+  assert.equal(statusJson.ok, true);
+  assert.equal(statusJson.status.version, "2.0");
+  assert.ok(Array.isArray(statusJson.now));
+  assert.equal(typeof statusJson.status.ready, "boolean");
+
+  const stop = run("skywake", "stop", "--json");
+  assert.equal(stop.status, 0, stop.stderr);
+  assert.equal(JSON.parse(stop.stdout).stopped, 0, "nobody is flying in a fresh project");
+
+  // Switched off: act is refused plainly before any window is touched.
+  setOwnSkywake({ repoRoot: dir, storageDir: join(dir, ".delegator", "messages"), agent: "claude", on: false });
+  const act = run("skywake", "act", "click", "1", "--why=test", "--json");
+  assert.equal(act.status, 0, act.stderr);
+  const denied = JSON.parse(act.stdout);
+  assert.equal(denied.ok, false);
+  assert.equal(denied.reason, "denied");
+  assert.match(denied.detail, /switched your SkyWake off/i);
+});
+
+test("SW20-08: the user's shell stops any flight, an IDE's shell stops only its own, and look/act need a name", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "delegator-skywake-stop-"));
+  t.after(() => removeDir(dir));
+  const manifest = {
+    project: "SkyStop",
+    defaultBranch: "main",
+    agents: {
+      claude: { role: "architect", branch: "main", owns: ["docs/**"], ide: "claude_code" },
+      codex: { role: "builder", branch: "main", owns: ["src/**"], ide: "codex" },
+    },
+  };
+  writeFileSync(join(dir, "agents.manifest.json"), JSON.stringify(manifest));
+  const ctx = { repoRoot: dir, storageDir: join(dir, ".delegator", "messages") };
+  const userEnv = childEnv();
+  const ideEnv = { ...childEnv(), CODEX_THREAD_ID: "thread-stop-1" };
+  const run = (env, ...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: dir, env, encoding: "utf8", timeout: 20000 });
+  const flying = (agent) => beginFlight(ctx, { key: agent, agent, label: `${agent} → Edge`, colour: "#123456", program: "msedge", title: "Test form — Edge", why: "fill in a form", system: "windows" });
+  const stopFile = (flight) => join(dir, ".delegator", "supervision", "skywake", "stop", flight.flight);
+
+  // The user in a terminal may stop one named flight or all of them.
+  const f1 = flying("claude");
+  const f2 = flying("codex");
+  assert.ok(f1?.flight && f2?.flight);
+  const one = run(userEnv, "skywake", "stop", f1.flight, "--json");
+  assert.equal(one.status, 0, one.stderr);
+  assert.equal(JSON.parse(one.stdout).stopped, 1, "the user stops the named flight");
+  assert.equal(existsSync(stopFile(f1)), true, "the named flight is told to stop");
+  assert.equal(existsSync(stopFile(f2)), false, "the other flight is not touched");
+  endFlight(ctx, f1, { record: false });
+  const rest = run(userEnv, "skywake", "stop", "--json");
+  assert.equal(rest.status, 0, rest.stderr);
+  assert.equal(JSON.parse(rest.stdout).stopped, 1, "the user's stop with no name stops the rest");
+  assert.equal(existsSync(stopFile(f2)), true);
+  endFlight(ctx, f2, { record: false });
+
+  // An IDE in its own shell (Codex here) may only stop its own flights.
+  const mine = flying("codex");
+  const theirs = flying("claude");
+  assert.ok(mine?.flight && theirs?.flight);
+  const own = run(ideEnv, "skywake", "stop", "--json");
+  assert.equal(own.status, 0, own.stderr);
+  assert.equal(JSON.parse(own.stdout).stopped, 1, "an IDE stops its own flight");
+  assert.equal(existsSync(stopFile(mine)), true, "the IDE's own flight is told to stop");
+  assert.equal(existsSync(stopFile(theirs)), false, "somebody else's flight is not touched");
+  endFlight(ctx, mine, { record: false });
+  endFlight(ctx, theirs, { record: false });
+
+  // The user without a name is told which name to give for look/act.
+  const unnamed = run(userEnv, "skywake", "look", "--json");
+  assert.equal(unnamed.status, 2, "look without a name is refused with a clear message");
+  assert.match(unnamed.stderr, /Say which IDE with --from=<name> or --agent=<name>/);
 });

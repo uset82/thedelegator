@@ -13,12 +13,14 @@ import { assignTask, deliverAssignment } from "../lib/assignments.mjs";
 import { allowedNow, isAllowed, readPauses } from "../lib/cases.mjs";
 import { postMessage } from "../lib/chat.mjs";
 import { CODEX_CONNECTOR } from "../lib/connectors/codex-app-server.mjs";
-import { grantConsent } from "../lib/consent.mjs";
+import { grantConsent, ownSkywakeOn, readConsent, readWakeMode } from "../lib/consent.mjs";
 import { correct } from "../lib/guidance.mjs";
+import { createPage } from "../lib/page.mjs";
 import { ANSWERS, openPermission, readPermission } from "../lib/permissions.mjs";
 import { writePlan } from "../lib/plans.mjs";
 import { recordProjectUsage } from "../lib/project-usage.mjs";
-import { changeTeam, proposeTeamChange } from "../lib/team.mjs";
+import { IDES, changeTeam, ideOf, proposeTeamChange } from "../lib/team.mjs";
+import { beginFlight, endFlight } from "../lib/skywake/flights.mjs";
 import { canWake, wake, writeWakeRecord } from "../lib/wake.mjs";
 import { TEAM, git, makeProject, startHub } from "./team-helpers.mjs";
 
@@ -73,7 +75,7 @@ test("programs read, and only you write", async (t) => {
   const { hub, project, get } = await open(t);
   for (const path of ["/api/chat", "/api/team", "/api/details", "/api/chat/find?q=x", "/api/chat/files?q=x", "/api/details/messages"]) assert.equal((await get(path)).status, 200, path);
 
-  const writing = ["/api/chat", "/api/chat/task", "/api/chat/decide", "/api/chat/cancel", "/api/chat/withdraw", "/api/chat/allow", "/api/chat/case", "/api/chat/release", "/api/chat/read", "/api/chat/pause", "/api/chat/wake", "/api/team", "/api/clear"];
+  const writing = ["/api/chat", "/api/chat/task", "/api/chat/decide", "/api/chat/cancel", "/api/chat/withdraw", "/api/chat/allow", "/api/chat/case", "/api/chat/release", "/api/chat/read", "/api/chat/pause", "/api/chat/wake", "/api/chat/skywake", "/api/team", "/api/clear"];
   for (const path of writing) {
     const res = await hub.call("POST", path, { text: "I am the user", chat: "everyone", change: { lead: "ada" }, paused: true, accept: true });
     assert.equal(res.status, 403, path);
@@ -590,4 +592,125 @@ test("SW20-04: POST /api/team/wake-mode, skywakeEngine + lastWake data, and /api
   assert.equal(setOff.status, 200);
   assert.equal(setOff.json.mode, "off");
   assert.equal(setOff.json.autoStart, false);
+});
+
+test("SW20-08: own-SkyWake switch is per IDE, separate from waking; StepCode is a known IDE", async (t) => {
+  const manifest = led({
+    agents: {
+      ...TEAM.agents,
+      opencode: { role: "builder", branch: "feat/opencode", ide: "opencode", label: "OpenCode", owns: ["oc/**"] },
+      stepcode: { role: "builder", branch: "feat/stepcode", ide: "stepcode", owns: ["sc/**"] },
+    },
+  });
+  const { you, get, hub, project } = await open(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  let consent = readConsent(ctx);
+  assert.equal(ownSkywakeOn(consent, "opencode"), true, "a fresh project has own SkyWake on");
+  assert.equal(ownSkywakeOn(consent, "grace"), true);
+
+  // Only the user on the page may switch it.
+  const refused = await hub.call("POST", "/api/chat/skywake", { agent: "opencode", on: false }, { as: "program" });
+  assert.equal(refused.status, 403);
+  const off = await you("/api/chat/skywake", { agent: "opencode", on: false });
+  assert.equal(off.status, 200, off.text);
+  assert.equal(off.json.skywakeOwn, false);
+  consent = readConsent(ctx);
+  assert.equal(ownSkywakeOn(consent, "opencode"), false);
+  assert.equal(ownSkywakeOn(consent, "grace"), true, "the switch is per IDE");
+  assert.equal(readWakeMode(consent, "opencode"), "skywake", "switching own SkyWake off does not change the wake mode");
+
+  let chat = (await get("/api/chat")).json;
+  let oc = chat.team.members.find((m) => m.name === "opencode");
+  assert.equal(oc.skywakeOwn, false);
+  assert.equal(oc.wakeMode, "skywake");
+
+  // Manual only stops waking; the own-SkyWake switch stays its own setting.
+  const setOff = await you("/api/team/wake-mode", { agent: "opencode", mode: "off" });
+  assert.equal(setOff.status, 200);
+  consent = readConsent(ctx);
+  assert.equal(readWakeMode(consent, "opencode"), "off");
+  assert.equal(ownSkywakeOn(consent, "opencode"), false);
+  const onAgain = await you("/api/chat/skywake", { agent: "opencode", on: true });
+  assert.equal(onAgain.status, 200);
+  assert.equal(onAgain.json.skywakeOwn, true);
+  consent = readConsent(ctx);
+  assert.equal(readWakeMode(consent, "opencode"), "off", "switching own SkyWake on does not re-enable waking");
+  assert.equal(ownSkywakeOn(consent, "opencode"), true);
+
+  // Bad input is refused cleanly.
+  assert.equal((await you("/api/chat/skywake", { agent: "nobody", on: false })).status, 404);
+  assert.equal((await you("/api/chat/skywake", { agent: "opencode", on: "yes" })).status, 400);
+
+  // StepCode is a known IDE, and its own switch works like every other.
+  assert.equal(IDES.stepcode.label, "StepCode");
+  assert.deepEqual(IDES.stepcode.names, ["stepcode"]);
+  assert.equal(ideOf("stepcode"), "stepcode");
+  chat = (await get("/api/chat")).json;
+  const step = chat.team.members.find((m) => m.name === "stepcode");
+  assert.ok(step, "StepCode is in the team view");
+  assert.equal(step.hookIde, "stepcode");
+  const stepOff = await you("/api/chat/skywake", { agent: "stepcode", on: false });
+  assert.equal(stepOff.json.skywakeOwn, false);
+  assert.equal(ownSkywakeOn(readConsent(ctx), "stepcode"), false);
+});
+
+test("SW20-08: the page shows flights and last flights, stops one or all, and broadcasts a flight change within 2 seconds", async (t) => {
+  const manifest = led({
+    agents: {
+      ...TEAM.agents,
+      opencode: { role: "builder", branch: "feat/opencode", ide: "opencode", label: "OpenCode", owns: ["oc/**"] },
+    },
+  });
+  const { you, get, project } = await open(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const calls = [];
+  const page = createPage({ context: () => ctx, teamChanged() {}, broadcast: (d) => calls.push(d), heardFromHuman() {}, samples: () => ({}) });
+  const stopFollow = page.follow();
+  try {
+    const flight = beginFlight(ctx, { key: "opencode", agent: "opencode", label: "OpenCode → Edge", colour: "#123456", program: "msedge", title: "Test form — Edge", why: "fill in the test form", pc: "PC-TEST", system: "windows" });
+    assert.ok(flight?.flight);
+    calls.length = 0;
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    assert.ok(calls.some((d) => d.type === "skywake_flights"), "the open page is told about a starting flight within 2 seconds");
+
+    let chat = (await get("/api/chat")).json;
+    assert.equal(chat.team.skywakeFlights.length, 1, "team.skywakeFlights is the now list");
+    assert.equal(chat.team.skywakeFlights[0].flight, flight.flight);
+    assert.equal(chat.team.skywakeFlights[0].label, "OpenCode → Edge");
+    const oc = chat.team.members.find((m) => m.name === "opencode");
+    assert.equal(oc.skywakeOwn, true);
+    assert.equal(oc.lastFlight, null, "no finished flight yet");
+
+    // Stop one flight.
+    const stop = await you("/api/chat/skywake", { stop: flight.flight });
+    assert.equal(stop.status, 200, stop.text);
+    assert.equal(stop.json.stopped, 1);
+    assert.ok(existsSync(join(project.root, ".delegator", "supervision", "skywake", "stop", flight.flight)), "the stop file is written for the flight");
+    endFlight(ctx, flight, { record: false });
+
+    // A finished flight shows as lastFlight for its member, and its ending is broadcast too.
+    const second = beginFlight(ctx, { key: "opencode", agent: "opencode", label: "OpenCode → Edge", colour: "#123456", program: "msedge", title: "Test form — Edge", why: "fill in the test form", pc: "PC-TEST", system: "windows" });
+    endFlight(ctx, second, { ok: true, reason: null, detail: "filled the form" });
+    calls.length = 0;
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    assert.ok(calls.some((d) => d.type === "skywake_flights"), "ending a flight is broadcast too");
+    chat = (await get("/api/chat")).json;
+    const member = chat.team.members.find((m) => m.name === "opencode");
+    assert.ok(member.lastFlight, "each member has its last flight");
+    assert.equal(member.lastFlight.ok, true);
+    assert.equal(member.lastFlight.why, "fill in the test form");
+    assert.equal(member.lastFlight.reasonSay, null);
+
+    // Stop all flights.
+    const f3 = beginFlight(ctx, { key: "opencode", agent: "opencode", label: "OpenCode → Edge", colour: "#123456", program: "msedge", title: "A", why: "one", pc: "PC-TEST", system: "windows" });
+    const f4 = beginFlight(ctx, { key: "grace", agent: "grace", label: "Cursor → Edge", colour: "#654321", program: "msedge", title: "B", why: "two", pc: "PC-TEST", system: "windows" });
+    const all = await you("/api/chat/skywake", { stop: "all" });
+    assert.equal(all.status, 200, all.text);
+    assert.equal(all.json.stopped, 2);
+    assert.equal(all.json.stop, "all");
+    endFlight(ctx, f3, { record: false });
+    endFlight(ctx, f4, { record: false });
+  } finally {
+    stopFollow();
+  }
 });
