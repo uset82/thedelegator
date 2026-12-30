@@ -434,6 +434,176 @@ test("linux: the helper source names a hung program, probes with a timeout and c
   assert.ok(py.includes("def _abandoned") && py.includes("def _may_have_sent"), "abandoned jobs stop and a sent step is not retried");
 });
 
+test("linux: look lists plain text once, cuts a long name at 200, keeps private names and gives a tab no value", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend nodes");
+  const script = `
+import importlib.util, json, sys, time
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+out = {}
+class Node:
+    def __init__(self, role, name="", kids=None, states=None, attrs=None, ext=(10, 10, 120, 24), hint="", text="", tick=None):
+        self.role = role
+        self.name = name
+        self.kids = list(kids or [])
+        self.states = set(states or {"SHOWING", "VISIBLE", "ENABLED"})
+        self.attrs = dict(attrs or {})
+        self.ext = list(ext)
+        self.hint = hint
+        self.text = text
+        self.tick = tick
+    def get_name(self): return self.name
+    def get_index_in_parent(self): return 0
+    def get_child_count(self): return len(self.kids)
+    def get_child_at_index(self, i): return self.kids[i]
+mod._role_name = lambda o: o.role
+mod._state = lambda o, name: name in o.states
+mod._attrs = lambda o: o.attrs
+mod._ext = lambda o: o.ext
+mod._hint_of = lambda o: o.hint
+mod._text_of = lambda o: o.text
+mod._tick_of = lambda o: o.tick
+mod._id_of = lambda pid, indices: "%d:%s" % (pid, ".".join(str(i) for i in indices))
+mod.atspi_desktop = lambda: (None, None)
+win = Node("frame", "SkyWake test form", kids=[
+    Node("heading", "SkyWake test form", kids=[Node("static", "SkyWake test form", ext=(10, 10, 300, 24))]),
+    Node("paragraph", "A page for trying SkyWake. It sends nothing anywhere.", kids=[Node("static", "A page for trying SkyWake. It sends nothing anywhere.", ext=(10, 40, 400, 24))]),
+    Node("label", "Name of the IDE", kids=[Node("static", "Name of the IDE", ext=(10, 70, 200, 20))]),
+    Node("entry", "Name of the IDE", ext=(20, 90, 200, 24), text=""),
+    Node("label", "Note", kids=[Node("static", "Note", ext=(10, 120, 100, 20))]),
+    Node("entry", "Note", ext=(20, 140, 300, 60), text=""),
+    Node("check box", "I was here", ext=(20, 210, 20, 20), tick="off"),
+    Node("password text", "Password", ext=(20, 240, 200, 24), text="secret"),
+    Node("push button", "Save note", ext=(20, 280, 100, 30)),
+    Node("push button", "Reply to a@b.c", ext=(140, 280, 100, 30)),
+    Node("push button", "L" * 250, ext=(260, 280, 100, 30)),
+    Node("push button", "Password", ext=(380, 280, 100, 30)),
+    Node("page tab", "Notes", ext=(20, 320, 80, 30), states={"SHOWING", "VISIBLE", "ENABLED", "SELECTED"}),
+    Node("static", "Saved 1: nobody wrote 0 letters", ext=(20, 360, 300, 24)),
+    Node("static", "Saved 1: nobody wrote 0 letters", ext=(20, 390, 300, 24)),
+    Node("label", "Saved 1: nobody wrote 0 letters", kids=[Node("static", "Saved 1: nobody wrote 0 letters", ext=(20, 420, 300, 24))]),
+    Node("text", "Editable text thing", ext=(20, 450, 200, 24), states={"SHOWING", "VISIBLE", "ENABLED", "EDITABLE"}, text="typed"),
+    Node("text", "Plain text node", ext=(20, 480, 200, 24)),
+    Node("text", "Text with a child", kids=[Node("static", "Text with a child", ext=(20, 510, 200, 24))], ext=(20, 510, 200, 24)),
+    Node("label", "Hidden label", states={"SHOWING"}, ext=(20, 540, 200, 24)),
+    Node("static", "R" * 260, ext=(20, 570, 200, 24)),
+])
+controls, more = mod._walk_controls(win, 777, [0, 0], 200, time.monotonic() + 5, False)
+limited, more_l = mod._walk_controls(win, 777, [0, 0], 6, time.monotonic() + 5, False)
+out["controls"] = [{"role": c["role"], "name": c["name"], "value": c["value"], "can": c["can"], "secret": c["secret"]} for c in controls]
+out["more"] = more
+out["limited"] = [c["role"] for c in limited]
+out["more_l"] = more_l
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 10000 });
+  assert.equal(r.status, 0, `pretend nodes: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  const c = got.controls;
+  assert.deepEqual(c.map((x) => x.role), ["field", "field", "field", "field", "button", "button", "button", "button", "check", "tab", "text", "text", "text", "text", "text", "text", "text", "text"], "fields, buttons, check and tab first; plain text last");
+  assert.deepEqual(c.slice(0, 4).map((x) => x.name), ["Name of the IDE", "Note", "Password", "Editable text thing"], "fields come first; an editable text is a field");
+  assert.equal(c[2].secret, true);
+  assert.equal(c[2].value, null, "a password field has value null, always");
+  assert.equal(c[3].value, "typed", "an editable text keeps its value");
+  assert.deepEqual(c.slice(4, 8).map((x) => x.name).slice(0, 3), ["Save note", "Reply to a@b.c", "L".repeat(200)], "a private-looking name stays; a long name is cut at 200, never left out");
+  assert.equal(c[6].name.length, 200, "the long name is exactly 200 characters");
+  assert.equal(c[7].name, "Password", "a button whose name looks private stays");
+  assert.equal(c[8].value, "off", "a check box keeps on/off/mixed");
+  assert.equal(c[9].value, null, "a tab's value is null, even when selected");
+  assert.deepEqual(c[9].can, ["press"]);
+  const texts = c.filter((x) => x.role === "text");
+  assert.deepEqual(texts.map((x) => x.name), ["SkyWake test form", "A page for trying SkyWake. It sends nothing anywhere.", "Name of the IDE", "Note", "Saved 1: nobody wrote 0 letters", "Plain text node", "Text with a child", "R".repeat(200)], "plain text leaves once, in order; a heading/label with children is not repeated; a label naming a field may stay; long text is cut at 200");
+  assert.equal(new Set(texts.map((x) => x.name)).size, texts.length, "each text once");
+  for (const x of texts) {
+    assert.deepEqual(x.can, [], `text ${x.name}: cannot be pressed or filled`);
+    assert.equal(x.value, null, `text ${x.name}: no value`);
+    assert.equal(x.secret, false);
+  }
+  assert.equal(got.more, 0);
+  assert.deepEqual(got.limited, ["field", "field", "field", "field", "button", "button"], "text comes last and never pushes fields or buttons out");
+  assert.equal(got.more_l, 12, "what doesn't fit is counted in more");
+});
+
+test("linux: open finds the window by the program's other command name or by the started process's session", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend windows");
+  const script = `
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+out = {}
+opens = []
+class FakeProc:
+    def __init__(self, pid):
+        self.pid = pid
+real_popen = mod.subprocess.Popen
+had_getsid = hasattr(os, "getsid")
+real_getsid = getattr(os, "getsid", None)
+os.getsid = lambda pid: 9001 if pid == 9001 else 0
+state = {"windows": [], "after": [], "pid": 9001}
+mod.subprocess.Popen = lambda args, **kw: (opens.append({"args": list(args), "start_new_session": kw.get("start_new_session")}), state.__setitem__("windows", state["after"]), FakeProc(state["pid"]))[2]
+mod.status = lambda: {"display": "none", "ready": True, "missing": [], "ways": []}
+mod._command_for = lambda p: ["/usr/bin/" + p]
+mod.list_windows = lambda: state["windows"]
+def w(pid, program, title="Win"):
+    return {"window": "w:%d:%d" % (pid, 40), "program": program, "title": title, "place": [0, 0, 800, 600], "inFront": True, "minimised": False, "admin": False}
+def run_open(program, before, after, waitMs=600):
+    state["windows"] = list(before)
+    state["after"] = list(after)
+    r = mod.open_program({"program": program, "args": [], "target": None, "waitMs": waitMs})
+    return [r.get("ok"), r.get("started"), r.get("window"), r.get("reason")]
+out["aliases"] = {
+    "google-chrome": run_open("google-chrome", [], [w(5555, "chrome")]),
+    "google-chrome-stable": run_open("google-chrome-stable", [], [w(5556, "chrome")]),
+    "chromium": run_open("chromium", [], [w(5557, "chrome")]),
+    "chromium-browser": run_open("chromium-browser", [], [w(5558, "chrome")]),
+    "microsoft-edge": run_open("microsoft-edge", [], [w(5559, "msedge")]),
+    "libreoffice": run_open("libreoffice", [], [w(5560, "soffice.bin")]),
+}
+out["session"] = run_open("mybrowser", [], [w(9001, "somehelper")])
+out["other_session"] = run_open("otherprog", [], [w(9002, "somethingelse")], waitMs=500)
+out["running"] = run_open("google-chrome", [w(4444, "chrome")], [w(4444, "chrome")])
+out["by_name"] = run_open("gedit", [], [w(6001, "gedit")])
+out["starts_new_session"] = all(o["start_new_session"] is True for o in opens)
+out["popen_count"] = len(opens)
+mod.subprocess.Popen = real_popen
+if had_getsid:
+    os.getsid = real_getsid
+else:
+    del os.getsid
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `pretend open: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  for (const [program, target] of [["google-chrome", "chrome"], ["google-chrome-stable", "chrome"], ["chromium", "chrome"], ["chromium-browser", "chrome"], ["microsoft-edge", "msedge"], ["libreoffice", "soffice.bin"]]) {
+    assert.equal(got.aliases[program][0], true, `${program} finds the ${target} window`);
+    assert.equal(got.aliases[program][1], true, `${program}: a new window`);
+    assert.match(got.aliases[program][2], /^w:\d+:40$/, `${program}: window token`);
+  }
+  assert.deepEqual(got.session, [true, true, "w:9001:40", null], "a new window whose process is in the started session counts, even under another program name");
+  assert.deepEqual(got.other_session, [false, null, null, "window_closed"], "a window in another session does not count");
+  assert.deepEqual(got.running, [true, false, "w:4444:40", null], "a browser already running is found by its program's name, started false");
+  assert.deepEqual(got.by_name, [true, true, "w:6001:40", null], "a new window with the program's own name counts");
+  assert.equal(got.starts_new_session, true, "the program is started as the leader of its own session");
+  assert.ok(got.popen_count >= 9);
+});
+
+test("linux: SW20-15 rules are in the helper source", () => {
+  const py = readFileSync(join(HERE, "skywake.py"), "utf8");
+  assert.ok(py.includes('elif role_name in ("label", "static"):') && py.includes("o.get_child_count() > 0"), "label/static/text leaves become plain text; containers with children do not");
+  assert.ok(py.includes("seen_text") && py.includes("if c[\"name\"] in seen_text"), "each text is listed once");
+  assert.ok(py.includes("if len(name) > 200:") && py.includes("name = name[:200]"), "a name is cut at 200 characters");
+  assert.equal(py.includes("len(name) > 96") || py.includes("PRIVATE.search(name)"), false, "a long or private-looking name no longer makes a control vanish");
+  assert.ok(py.includes("_OPEN_ALIASES") && py.includes('"google-chrome": ("chrome",)') && py.includes('"microsoft-edge": ("msedge",)') && py.includes('"libreoffice": ("soffice.bin",)'), "command aliases for browsers and libreoffice");
+  assert.ok(py.includes("_window_in_session") && py.includes("os.getsid(pid) == sid") && py.includes("start_new_session=True"), "a new window counts when its process is in the started session");
+  assert.equal(py.includes('value = _state(o, "SELECTED")'), false, "a tab no longer gets true/false as its value");
+  assert.ok(py.includes("rr + 2.0") && py.includes("max(0.5, rrad) + 2.0") && py.includes("ew + 4.0"), "dots, ring and arrow are painted larger than the whole-pixel mask");
+});
+
 // ── live in Ubuntu on our own windows ────────────────────────────────────────
 
 const GTK_WINDOW = `import sys
@@ -612,6 +782,149 @@ win.present()
 dump()
 open(status, "w").write("ready")
 Gtk.main()
+`;
+
+const GTK_LABEL = `import sys
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+name, out, x, y = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+open(out, "w").write("")
+win = Gtk.Window(title=name)
+win.set_default_size(420, 140)
+win.set_position(Gtk.WindowPosition.NONE)
+win.move(x, y)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+box.set_border_width(12)
+label = Gtk.Label(label="Nothing saved yet.")
+label.set_xalign(0)
+box.pack_start(label, False, False, 0)
+button = Gtk.Button(label="Save note")
+box.pack_start(button, False, False, 0)
+win.add(box)
+def save(*_):
+    label.set_text("Saved 1: gtk form wrote 2 letters.")
+    open(out, "w").write("saved")
+button.connect("clicked", save)
+win.connect("destroy", Gtk.main_quit)
+win.show_all()
+win.present()
+Gtk.main()
+`;
+
+// Counts pixels in the pointer overlay's shape mask that are darker than the
+// darkest colour the pointer uses (its fill or its edge).
+const OVERLAY_MASK = `import json
+import sys
+import time
+from Xlib import X, display
+from Xlib.ext import shape
+def hexrgb(h):
+    h = h.lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+def lum(r, g, b):
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+mode = sys.argv[1] if len(sys.argv) > 1 else "once"
+target_wid = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] != "-" else 0
+fill = sys.argv[3] if len(sys.argv) > 3 else "#9333EA"
+edge = sys.argv[4] if len(sys.argv) > 4 else "#FFFFFF"
+seconds = float(sys.argv[5]) if len(sys.argv) > 5 else 1.2
+darkest = min(lum(*hexrgb(fill)), lum(*hexrgb(edge)))
+d = display.Display()
+root = d.screen().root
+tg = None
+if target_wid:
+    tw = d.create_resource_object("window", target_wid)
+    g0 = tw.get_geometry()
+    t0 = root.translate_coords(tw, 0, 0)
+    tg = (int(t0.x), int(t0.y), int(g0.width), int(g0.height))
+def pixels_of(w):
+    r = shape.get_rectangles(w, shape.SK.Bounding)
+    px = set()
+    for q in r.rectangles:
+        for y in range(int(q.y), int(q.y) + int(q.height)):
+            for x in range(int(q.x), int(q.x) + int(q.width)):
+                px.add((x, y))
+    return px
+def overlays():
+    out = []
+    for w in root.query_tree().children:
+        try:
+            a = w.get_attributes()
+            if not (a.override_redirect and a.map_state == X.IsViewable):
+                continue
+            g = w.get_geometry()
+            if tg is not None and (int(g.x), int(g.y), int(g.width), int(g.height)) != tg:
+                continue
+            if int(g.width) < 30 or int(g.height) < 30:
+                continue
+            px = pixels_of(w)
+            if px:
+                out.append((w, g, px))
+        except Exception:
+            continue
+    return out
+def check(ov):
+    w, g, before = ov
+    ox, oy, ow, oh = int(g.x), int(g.y), int(g.width), int(g.height)
+    img = root.get_image(ox, oy, ow, oh, X.ZPixmap, 0xFFFFFFFF)
+    pixels = before & pixels_of(w)
+    if not pixels:
+        return None
+    data = img.data
+    bpl = ow * 4
+    bad = 0
+    min_l = 999.0
+    samples = []
+    for (x, y) in pixels:
+        o = y * bpl + x * 4
+        b = data[o]
+        gg = data[o + 1]
+        rr = data[o + 2]
+        l = lum(rr, gg, b)
+        if l < min_l:
+            min_l = l
+        if l < darkest - 2.0:
+            bad += 1
+            if len(samples) < 4:
+                samples.append([ox + x, oy + y, rr, gg, b])
+    return {"mask_pixels": len(pixels), "bad": bad, "min_lum": round(min_l, 1), "bad_samples": samples, "geom": [ox, oy, ow, oh]}
+out = {"mode": mode, "darkest": round(darkest, 1), "fill": fill, "edge": edge}
+if mode == "once":
+    ovs = overlays()
+    out["overlays"] = len(ovs)
+    if ovs:
+        c = check(ovs[0])
+        if c is None:
+            out["changed_during_capture"] = True
+        else:
+            out.update(c)
+else:
+    end = time.monotonic() + seconds
+    frames = 0
+    seen = 0
+    max_bad = 0
+    min_lum = 999.0
+    max_mask = 0
+    sample_bad = []
+    while time.monotonic() < end:
+        ovs = overlays()
+        frames += 1
+        for ov in ovs[:1]:
+            seen += 1
+            c = check(ov)
+            if c is None:
+                continue
+            if c["bad"] > max_bad:
+                max_bad = c["bad"]
+                sample_bad = c["bad_samples"]
+            if c["min_lum"] < min_lum:
+                min_lum = c["min_lum"]
+            if c["mask_pixels"] > max_mask:
+                max_mask = c["mask_pixels"]
+        time.sleep(0.012)
+    out.update({"frames": frames, "seen": seen, "max_bad": max_bad, "min_lum": round(min_lum, 1) if min_lum < 999 else None, "max_mask": max_mask, "bad_samples": sample_bad})
+print(json.dumps(out))
 `;
 
 function liveTools() {
@@ -1910,6 +2223,388 @@ test("live: a program that pauses for two seconds is still alive for look and st
       try { helper.kill(); } catch {}
     }
     await sleep(200);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test("live: look lists plain text once, and after Save note it holds the sentence that begins with Saved", { skip: !LIVE, timeout: 90000 }, async (t) => {
+  const tools = liveTools();
+  const chrome = chromiumBinary();
+  if (!tools.py || !tools.xdotool || !tools.display) {
+    t.skip(`needs python3+gi, xdotool and an X11 DISPLAY (${JSON.stringify(tools)})`);
+    return;
+  }
+  if (!chrome) {
+    t.skip("needs Chromium for the Save note check (set SKYWAKE_CHROMIUM to its path)");
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "skywake-text-"));
+  const labelPy = join(dir, "label.py");
+  writeFileSync(labelPy, GTK_LABEL);
+  const gtkOut = join(dir, "gtk.txt");
+  const stop = join(dir, "no-stop");
+  const profile = join(dir, "chrome-profile");
+  const env = { ...process.env, GDK_BACKEND: "x11" };
+  delete env.WAYLAND_DISPLAY;
+  const procs = [];
+  let helper = null;
+  try {
+    helper = spawn(mod.helper().command, mod.helper().args, { env: { ...process.env, ...mod.helper().env }, stdio: ["pipe", "pipe", "pipe"] });
+    await sleep(400);
+    procs.push(spawn("python3", [labelPy, "SW20-TextG", gtkOut, "40", "70"], { env, stdio: "ignore" }));
+    procs.push(
+      spawn(
+        chrome,
+        [
+          "--no-sandbox",
+          "--force-renderer-accessibility",
+          "--enable-features=Accessibility",
+          `--user-data-dir=${profile}`,
+          "--no-first-run",
+          "--no-default-browser-check",
+          "--disable-gpu",
+          "--disable-dev-shm-usage",
+          "--window-size=1180,760",
+          "--window-position=40,5",
+          "--force-device-scale-factor=0.65",
+          `file://${ROOT}/.delegator/skywake-test/form.html`,
+        ],
+        { env, stdio: "ignore" },
+      ),
+    );
+    const queue = [];
+    createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
+    let seq = 0;
+    const ask = async (job, waitMs = 15000) => {
+      const t0 = Date.now();
+      helper.stdin.write(`${JSON.stringify({ v: 2, id: `x${++seq}`, ...job })}\n`);
+      const end = Date.now() + waitMs;
+      while (Date.now() < end) {
+        if (queue.length) return { ...JSON.parse(queue.shift()), ms: Date.now() - t0 };
+        await sleep(20);
+      }
+      throw new Error("helper gave no answer");
+    };
+    const look = (win) => ask({ mode: "look", window: win.window, most: 120, hidden: false, picture: null });
+    const find = async (match, label) => {
+      const end = Date.now() + 25000;
+      while (Date.now() < end) {
+        const r = await ask({ mode: "windows", timeoutMs: 5000 }, 6000);
+        const w = (r.windows ?? []).find(match);
+        if (w) return w;
+        await sleep(250);
+      }
+      throw new Error(`${label} did not appear`);
+    };
+
+    // GTK: a label is plain text; it changes after Save note.
+    const g = await find((w) => w.title === "SW20-TextG", "GTK window");
+    let gl = null;
+    for (let i = 0; i < 20; i++) {
+      gl = await look(g);
+      if (gl.ok && (gl.controls ?? []).some((c) => c.role === "text" && c.name === "Nothing saved yet.")) break;
+      await sleep(250);
+    }
+    assert.equal(gl.ok, true, `GTK look: ${JSON.stringify(gl)}`);
+    const gTexts0 = (gl.controls ?? []).filter((c) => c.role === "text").map((c) => c.name);
+    assert.ok(gTexts0.includes("Nothing saved yet."), `the GTK label is listed as text: ${JSON.stringify(gl.controls)}`);
+    assert.ok((gl.controls ?? []).findIndex((c) => c.role === "button") < (gl.controls ?? []).findIndex((c) => c.role === "text"), "buttons come before plain text");
+    const gSave = (gl.controls ?? []).find((c) => c.role === "button" && c.name === "Save note");
+    assert.ok(gSave, "the GTK Save note button is listed");
+    await sleep(300);
+    const gStep = await ask({ mode: "step", do: "click", window: g.window, control: { id: gSave.id, role: gSave.role, name: gSave.name, place: gSave.place }, ways: ["direct"], quietMs: 100, waitQuietMs: 0, stop, timeoutMs: 8000, seeMs: 2500 });
+    assert.equal(gStep.ok, true, `GTK Save note: ${JSON.stringify(gStep)}`);
+    assert.equal(gStep.did, true, "the GTK button was pressed");
+    let gAfter = null;
+    for (let i = 0; i < 12; i++) {
+      gAfter = await look(g);
+      if ((gAfter.controls ?? []).some((c) => c.role === "text" && c.name === "Saved 1: gtk form wrote 2 letters.")) break;
+      await sleep(250);
+    }
+    const gTexts1 = (gAfter.controls ?? []).filter((c) => c.role === "text").map((c) => c.name);
+    assert.ok(gTexts1.includes("Saved 1: gtk form wrote 2 letters."), `the GTK label's new words are listed: ${JSON.stringify(gTexts1)}`);
+    assert.equal(gTexts1.filter((n) => n === "Saved 1: gtk form wrote 2 letters.").length, 1, "the GTK text once");
+    assert.equal(gTexts1.includes("Nothing saved yet."), false, "the old GTK text is gone");
+
+    // Chromium: heading, paragraph and labels are text; a password field stays secret with value null.
+    const c = await find((w) => /chrom/i.test(w.program ?? "") && (w.title ?? "").includes("SkyWake test form"), "Chromium window");
+    let cl = null;
+    for (let i = 0; i < 30; i++) {
+      cl = await look(c);
+      if (cl.ok && (cl.controls ?? []).some((x) => x.role === "field" && x.name === "Note") && (cl.controls ?? []).some((x) => x.role === "text" && x.name === "SkyWake test form")) break;
+      await sleep(300);
+    }
+    assert.equal(cl.ok, true, `Chromium look: ${JSON.stringify({ ok: cl?.ok, reason: cl?.reason, detail: cl?.detail })}`);
+    const cTexts0 = (cl.controls ?? []).filter((x) => x.role === "text").map((x) => x.name);
+    assert.ok(cTexts0.includes("SkyWake test form"), `the heading's text is listed: ${JSON.stringify(cTexts0)}`);
+    assert.ok(cTexts0.includes("A page for trying SkyWake. It sends nothing anywhere."), "the paragraph's text is listed");
+    assert.equal(new Set(cTexts0).size, cTexts0.length, `each text once: ${JSON.stringify(cTexts0)}`);
+    const cRoles = (cl.controls ?? []).map((x) => x.role);
+    assert.ok(cRoles.lastIndexOf("text") > cRoles.lastIndexOf("button") && cRoles.indexOf("text") > cRoles.indexOf("field"), "fields and buttons come before plain text");
+    const cPw = (cl.controls ?? []).find((x) => x.role === "field" && x.secret);
+    assert.ok(cPw, `the password field is listed: ${JSON.stringify(cl.controls.filter((x) => x.role === "field").map((x) => [x.name, x.secret]))}`);
+    assert.equal(cPw.value, null, "a password field's value is null, always");
+    assert.ok(cTexts0.includes("Name of the IDE") && cTexts0.includes("Note"), "labels that name fields may stay as text");
+
+    // Scroll to the status line (Chromium marks off-screen text as not showing), then press Save note.
+    const cwid = c.window.split(":").pop();
+    const act = spawnSync("xdotool", ["windowactivate", "--sync", cwid], { encoding: "utf8", env });
+    assert.equal(act.status, 0, `Chromium window can be activated: ${act.stderr}`);
+    await sleep(300);
+    spawnSync("xdotool", ["key", "End"], { encoding: "utf8", env });
+    let cSave = null;
+    let scrolled = null;
+    let cTextsScrolled = [];
+    for (let i = 0; i < 10; i++) {
+      await sleep(400);
+      scrolled = await look(c);
+      cTextsScrolled = (scrolled.controls ?? []).filter((x) => x.role === "text").map((x) => x.name);
+      cSave = (scrolled.controls ?? []).find((x) => x.role === "button" && x.name === "Save note") ?? null;
+      if (cSave && cTextsScrolled.includes("Nothing saved yet.")) break;
+      spawnSync("xdotool", ["key", "End"], { encoding: "utf8", env });
+    }
+    assert.ok(cSave, `the Save note button is visible after scrolling: ${JSON.stringify(scrolled?.controls?.map((x) => [x.role, x.name]))}`);
+    assert.ok(cTextsScrolled.includes("Nothing saved yet."), `the status text is listed before Save: ${JSON.stringify(cTextsScrolled)}`);
+    await sleep(300);
+    const cStep = await ask({ mode: "step", do: "click", window: c.window, control: { id: cSave.id, role: cSave.role, name: cSave.name, place: cSave.place }, ways: ["direct"], quietMs: 200, waitQuietMs: 0, stop, timeoutMs: 8000, seeMs: 2500 });
+    assert.equal(cStep.ok, true, `Chromium Save note: ${JSON.stringify(cStep)}`);
+    assert.equal(cStep.did, true, "the Chromium button was pressed");
+    let saved = [];
+    let after = null;
+    for (let i = 0; i < 12; i++) {
+      await sleep(400);
+      after = await look(c);
+      saved = (after.controls ?? []).filter((x) => x.role === "text").map((x) => x.name).filter((n) => n.startsWith("Saved "));
+      if (saved.length) break;
+    }
+    assert.equal(saved.length, 1, `the new look holds the saved sentence once: ${JSON.stringify(saved)}`);
+    assert.ok(saved[0].startsWith("Saved 1:"), `the sentence begins with Saved 1: ${JSON.stringify(saved[0])}`);
+    const afterTexts = (after.controls ?? []).filter((x) => x.role === "text").map((x) => x.name);
+    assert.equal(new Set(afterTexts).size, afterTexts.length, `each text once after Save: ${JSON.stringify(afterTexts)}`);
+    assert.ok(afterTexts.includes("Name of the IDE") && afterTexts.includes("Note"), "labels that name fields stay after Save");
+    assert.ok((after.controls ?? []).some((x) => x.role === "button" && x.name === "Save note"), "buttons are still listed after Save");
+    assert.equal(afterTexts.includes("Nothing saved yet."), false, "the old status text is gone");
+
+    const helperDone = new Promise((done) => helper.on("exit", done));
+    helper.stdin.end();
+    const rc = await helperDone;
+    helper = null;
+    assert.equal(rc, 0, "the helper ended cleanly when its input closed");
+  } finally {
+    for (const p of procs) {
+      try { p.kill(); } catch {}
+    }
+    if (helper) {
+      try { helper.kill(); } catch {}
+    }
+    await sleep(400);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test("live: open finds a browser window under another command name and for a browser already running", { skip: !LIVE, timeout: 60000 }, async (t) => {
+  const tools = liveTools();
+  const chrome = chromiumBinary();
+  if (!tools.py || !tools.xdotool || !tools.display) {
+    t.skip(`needs python3+gi, xdotool and an X11 DISPLAY (${JSON.stringify(tools)})`);
+    return;
+  }
+  if (!chrome) {
+    t.skip("needs Chromium (set SKYWAKE_CHROMIUM to its path)");
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "skywake-open-"));
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  // The command has another name than the program that owns the window (chrome).
+  writeFileSync(join(bin, "mybrowser"), `#!/bin/sh\nexec "${chrome}" "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "google-chrome"), `#!/bin/sh\nexec "${chrome}" "$@"\n`, { mode: 0o755 });
+  const env = { ...process.env, GDK_BACKEND: "x11", PATH: `${bin}:${process.env.PATH || ""}` };
+  delete env.WAYLAND_DISPLAY;
+  const url = `file://${ROOT}/.delegator/skywake-test/form.html`;
+  const switches = ["--no-sandbox", "--force-renderer-accessibility", "--enable-features=Accessibility", "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-dev-shm-usage", "--window-size=900,600"];
+  const procs = [];
+  const pids = [];
+  let helper = null;
+  try {
+    helper = spawn(mod.helper().command, mod.helper().args, { env: { ...process.env, ...mod.helper().env, PATH: env.PATH }, stdio: ["pipe", "pipe", "pipe"] });
+    const queue = [];
+    createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
+    let seq = 0;
+    const ask = async (job, waitMs = 25000) => {
+      const t0 = Date.now();
+      helper.stdin.write(`${JSON.stringify({ v: 2, id: `q${++seq}`, ...job })}\n`);
+      const end = Date.now() + waitMs;
+      while (Date.now() < end) {
+        if (queue.length) return { ...JSON.parse(queue.shift()), ms: Date.now() - t0 };
+        await sleep(20);
+      }
+      throw new Error("helper gave no answer");
+    };
+    await sleep(500);
+
+    // A program whose command name is not the window's program: the window's
+    // process comes from the started one (same session).
+    const a = await ask({ mode: "open", program: "mybrowser", args: [...switches, `--user-data-dir=${join(dir, "profileA")}`, "--window-position=40,30"], target: url, waitMs: 15000 });
+    assert.equal(a.ok, true, `open mybrowser (session): ${JSON.stringify(a)}`);
+    assert.equal(a.reason, null);
+    assert.equal(a.started, true, "a new window counts when its process is in the started session");
+    const aPid = Number(String(a.window).split(":")[1]);
+    assert.ok(aPid > 0, `window token: ${a.window}`);
+    pids.push(aPid);
+    const listA = await ask({ mode: "windows" });
+    const winA = (listA.windows ?? []).find((w) => w.window === a.window);
+    assert.ok(winA && /^chrome/.test(winA.program), `the window's program is chrome: ${JSON.stringify(winA)}`);
+    await sleep(700);
+
+    // A browser that already runs: start it by hand, then open google-chrome;
+    // the launched process only hands the page on, so the alias table finds the chrome window.
+    const profileB = join(dir, "profileB");
+    const running = spawn(chrome, [...switches, `--user-data-dir=${profileB}`, "--window-position=120,60", url], { env, stdio: "ignore" });
+    procs.push(running);
+    pids.push(running.pid);
+    await sleep(2500);
+    const before = await ask({ mode: "windows" });
+    assert.ok((before.windows ?? []).some((w) => /chrom/i.test(w.program)), "the browser runs already");
+    const b = await ask({ mode: "open", program: "google-chrome", args: ["--new-window", ...switches, `--user-data-dir=${profileB}`, "--window-position=60,90"], target: url, waitMs: 15000 });
+    assert.equal(b.ok, true, `open google-chrome (already running): ${JSON.stringify(b)}`);
+    assert.equal(b.reason, null);
+    assert.equal(b.started, true, "the new window of the running chrome counts as new");
+    const bPid = Number(String(b.window).split(":")[1]);
+    assert.ok(bPid > 0, `window token: ${b.window}`);
+    pids.push(bPid);
+    const listB = await ask({ mode: "windows" });
+    const winB = (listB.windows ?? []).find((w) => w.window === b.window);
+    assert.ok(winB && /^chrome/.test(winB.program), `the window's program is chrome: ${JSON.stringify(winB)}`);
+
+    const helperDone = new Promise((done) => helper.on("exit", done));
+    helper.stdin.end();
+    const rc = await helperDone;
+    helper = null;
+    assert.equal(rc, 0, "the helper ended cleanly when its input closed");
+  } finally {
+    // End only the browser processes we started, by their process numbers.
+    for (const pid of pids) {
+      if (Number.isFinite(pid) && pid > 0) {
+        try { process.kill(pid, "SIGTERM"); } catch {}
+      }
+    }
+    for (const p of procs) {
+      try { p.kill(); } catch {}
+    }
+    if (helper) {
+      try { helper.kill(); } catch {}
+    }
+    await sleep(800);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test("live: the pointer's mask has no pixel darker than the darkest colour used, for arrow, tail and press ring", { skip: !LIVE, timeout: 60000 }, async (t) => {
+  const tools = liveTools();
+  if (!tools.py || !tools.xdotool || !tools.display) {
+    t.skip(`needs python3+gi, xdotool and an X11 DISPLAY (${JSON.stringify(tools)})`);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "skywake-mask-"));
+  const checker = join(dir, "mask.py");
+  writeFileSync(checker, OVERLAY_MASK);
+  const appPy = join(dir, "app.py");
+  writeFileSync(appPy, GTK_COUNTER);
+  const out = join(dir, "count.txt");
+  const stop = join(dir, "no-stop");
+  const env = { ...process.env, GDK_BACKEND: "x11" };
+  delete env.WAYLAND_DISPLAY;
+  const procs = [];
+  let helper = null;
+  const read = (f) => {
+    try {
+      return readFileSync(f, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  try {
+    helper = spawn(mod.helper().command, mod.helper().args, { env: { ...process.env, ...mod.helper().env }, stdio: ["pipe", "pipe", "pipe"] });
+    await sleep(350);
+    procs.push(spawn("python3", [appPy, "SW20-Ptr", out, "40", "70"], { env, stdio: "ignore" }));
+    const queue = [];
+    createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
+    let seq = 0;
+    const ask = async (job, waitMs = 15000) => {
+      const t0 = Date.now();
+      helper.stdin.write(`${JSON.stringify({ v: 2, id: `m${++seq}`, ...job })}\n`);
+      const end = Date.now() + waitMs;
+      while (Date.now() < end) {
+        if (queue.length) return { ...JSON.parse(queue.shift()), ms: Date.now() - t0 };
+        await sleep(15);
+      }
+      throw new Error("helper gave no answer");
+    };
+    let win = null;
+    const findEnd = Date.now() + 15000;
+    while (Date.now() < findEnd && !win) {
+      const r = await ask({ mode: "windows", timeoutMs: 5000 }, 6000);
+      win = (r.windows ?? []).find((w) => w.title === "SW20-Ptr");
+      if (!win) await sleep(200);
+    }
+    assert.ok(win, "the counter window appeared");
+    let button = null;
+    let look = null;
+    for (let i = 0; i < 20 && !button; i++) {
+      look = await ask({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
+      button = (look.controls ?? []).find((c) => c.role === "button");
+      if (!button) await sleep(200);
+    }
+    assert.ok(button, `the button is found: ${JSON.stringify(look)}`);
+    await sleep(300);
+    const p = pointerFor({ ide: "grok", label: "Tail check" });
+    const ctl = { id: button.id, role: button.role, name: button.name, place: button.place };
+    const wid = win.window.split(":").pop();
+
+    const fly = await ask({ mode: "step", do: "fly", window: win.window, control: ctl, pointer: p, from: null, quietMs: 100, waitQuietMs: 0, stop, timeoutMs: 8000 });
+    assert.equal(fly.ok, true, `fly: ${JSON.stringify(fly)}`);
+    assert.equal(fly.flew, true, "the pointer flew");
+    const once = spawnSync("python3", [checker, "once", wid, p.fill, p.edge], { encoding: "utf8" });
+    assert.equal(once.status, 0, `mask check: ${once.stderr || once.stdout}`);
+    const o1 = JSON.parse(once.stdout.trim().split("\n").pop());
+    assert.equal(o1.overlays, 1, `one pointer overlay on its window: ${JSON.stringify(o1)}`);
+    assert.ok(o1.mask_pixels > 500, `the shape mask has pixels: ${o1.mask_pixels}`);
+    assert.equal(o1.bad, 0, `no mask pixel darker than the darkest colour used (${o1.darkest}) for the landed arrow, tail dots and label: ${JSON.stringify(o1.bad_samples)}`);
+    assert.ok(o1.min_lum >= o1.darkest - 2.0, `the darkest pixel in the mask is at least the darkest colour: ${o1.min_lum} vs ${o1.darkest}`);
+
+    // Watch while a click makes the press ring (and the arrow shrinks for a moment).
+    const watcher = spawn("python3", [checker, "watch", wid, p.fill, p.edge, "2.4"], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    let wout = "";
+    let werr = "";
+    watcher.stdout.on("data", (d) => (wout += d));
+    watcher.stderr.on("data", (d) => (werr += d));
+    await sleep(400);
+    const click = await ask({ mode: "step", do: "click", window: win.window, control: ctl, pointer: p, from: null, ways: ["direct"], quietMs: 100, waitQuietMs: 0, stop, timeoutMs: 10000, seeMs: 2500 });
+    assert.equal(click.ok, true, `click with pointer: ${JSON.stringify(click)}`);
+    await new Promise((done) => watcher.on("exit", done));
+    assert.equal(werr.trim(), "", `watcher stderr: ${werr}`);
+    const w2 = JSON.parse(wout.trim().split("\n").pop());
+    assert.ok(w2.seen >= 40, `frames with the overlay: ${w2.seen}/${w2.frames}`);
+    assert.equal(w2.max_bad, 0, `no frame while flying, pressing or landed had a mask pixel darker than ${w2.darkest}: ${JSON.stringify(w2.bad_samples)}`);
+    assert.ok(w2.min_lum >= w2.darkest - 2.0, `the darkest pixel in any frame is at least the darkest colour: ${w2.min_lum} vs ${w2.darkest}`);
+    assert.ok(w2.max_mask > o1.mask_pixels + 20, `the press ring was seen and checked in the mask: ${w2.max_mask} px vs landed ${o1.mask_pixels} px`);
+    await sleep(300);
+    assert.equal(read(out), "1", "the click on the button went in once");
+
+    const helperDone = new Promise((done) => helper.on("exit", done));
+    helper.stdin.end();
+    const rc = await helperDone;
+    helper = null;
+    assert.equal(rc, 0, "the helper ended cleanly when its input closed");
+  } finally {
+    for (const p of procs) {
+      try { p.kill(); } catch {}
+    }
+    if (helper) {
+      try { helper.kill(); } catch {}
+    }
+    await sleep(300);
     try { rmSync(dir, { recursive: true, force: true }); } catch {}
   }
 });

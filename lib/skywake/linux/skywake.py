@@ -73,7 +73,15 @@ ROLES = {
     "document web": "document", "document frame": "document", "document": "document",
     "icon": "picture", "image": "picture",
 }
-SKIP_ROLES = {"frame", "window", "dialog", "filler", "panel", "grouping", "label", "separator", "scroll pane", "viewport", "list", "menu", "menu bar", "tool bar", "page tab list", "table", "tree table", "tree", "redundant object", "root pane", "layered pane"}
+SKIP_ROLES = {"frame", "window", "dialog", "filler", "panel", "grouping", "separator", "scroll pane", "viewport", "list", "menu", "menu bar", "tool bar", "page tab list", "table", "tree table", "tree", "redundant object", "root pane", "layered pane"}
+_OPEN_ALIASES = {
+    "google-chrome": ("chrome",),
+    "google-chrome-stable": ("chrome",),
+    "chromium": ("chrome",),
+    "chromium-browser": ("chrome",),
+    "microsoft-edge": ("msedge",),
+    "libreoffice": ("soffice.bin",),
+}
 
 
 def clean(v):
@@ -717,6 +725,7 @@ def _control(o, pid, indices, frame):
     role_name = _role_name(o)
     if not _state(o, "SHOWING") or not _state(o, "VISIBLE"):
         return None
+    plain = False
     if role_name in ("password text",):
         role = "field"
         secret = True
@@ -727,18 +736,35 @@ def _control(o, pid, indices, frame):
         editable = _state(o, "EDITABLE")
         role = "field" if editable else "text"
         secret = False
+        plain = not editable
+    elif role_name in ("label", "static"):
+        # Words on the window: a GTK label or a static text in a page. Only a
+        # leaf counts; the heading/paragraph/label around the same words has
+        # children and would say it twice (docs/skywake.md: each text once).
+        role = "text"
+        secret = False
+        plain = True
     elif role_name in ROLES:
         role = ROLES[role_name]
         secret = False
     else:
         return None
-    if role == "text":
-        return None
+    if plain:
+        try:
+            if o.get_child_count() > 0:
+                return None
+        except Exception:
+            pass
     name = str(o.get_name() or "")
+    if plain:
+        name = name.strip()
+        if not name:
+            return None
     # A password field is shown as such, with no value. Its name may well be
-    # "Password"; only other controls' names are hidden when they look secret.
-    if len(name) > 96 or (not secret and PRIVATE.search(name)):
-        return None
+    # "Password". A long name or one that looks private never makes a control
+    # vanish: Windows cuts a name after 200 characters and leaves nothing out.
+    if len(name) > 200:
+        name = name[:200]
     attrs = _attrs(o)
     ext = _ext(o)
     rel = [ext[0] - frame[0], ext[1] - frame[1], ext[2], ext[3]]
@@ -757,8 +783,7 @@ def _control(o, pid, indices, frame):
         value = _tick_of(o)
     if role == "radio":
         value = _tick_of(o)
-    if role == "tab":
-        value = _state(o, "SELECTED")
+    # A tab has no value: docs/skywake.md gives a value only to field, check and radio.
     return {
         "id": _id_of(pid, indices), "role": role, "name": name if role != "field" else (name or attrs.get("placeholder-text", "") or ""),
         "hint": _hint_of(o),
@@ -770,6 +795,7 @@ def _control(o, pid, indices, frame):
 def _walk_controls(win_node, pid, frame, most, deadline, hidden):
     Atspi, desk = atspi_desktop()
     found = []
+    seen_text = set()
     more_count = 0
     nodes = 0
     truncated = False
@@ -792,6 +818,11 @@ def _walk_controls(win_node, pid, frame, most, deadline, hidden):
             break
         if o is not win_node:
             c = _control(o, pid, indices, frame)
+            if c is not None and c["role"] == "text":
+                if c["name"] in seen_text:
+                    c = None
+                else:
+                    seen_text.add(c["name"])
             if c is not None:
                 found.append(c)
         # descend (DFS, children reversed so document order)
@@ -2655,19 +2686,24 @@ class _Overlay:
             X.XSetForeground(dpy, self.gc, 1)
         XS.XShapeCombineMask(dpy, self.ow, 0, 0, 0, self.pm, 0)
         # ── cairo drawing (only inside the mask) ──
+        # The shape mask is whole pixels (XFillArc/XFillPolygon round outward)
+        # while cairo paints with soft edges. So paint every dot, the ring and
+        # the arrow a little larger than the mask: the mask then cuts them out
+        # with their full colour, and no black pixel shows at an edge.
         cr = self.cr
         for tx, ty, rr, f in tail_pts:
             C.cairo_new_path(cr)
             C.cairo_set_source_rgba(cr, fill[0] + (1 - fill[0]) * f, fill[1] + (1 - fill[1]) * f, fill[2] + (1 - fill[2]) * f, 1.0)
-            C.cairo_arc(cr, tx, ty, rr, 0.0, 2 * math.pi)
+            C.cairo_arc(cr, tx, ty, rr + 2.0, 0.0, 2 * math.pi)
             C.cairo_fill(cr)
         if ripple:
             rrad, frac, rx, ry = ripple
             C.cairo_new_path(cr)
             C.cairo_set_source_rgba(cr, fill[0] + (1 - fill[0]) * frac, fill[1] + (1 - fill[1]) * frac, fill[2] + (1 - fill[2]) * frac, 1.0)
-            C.cairo_set_line_width(cr, 2.0)
-            C.cairo_arc(cr, rx, ry, max(0.5, rrad), 0.0, 2 * math.pi)
-            C.cairo_stroke(cr)
+            # The mask is a whole-pixel ring; paint a larger filled disk (the
+            # mask hides its middle), so the ring has its full colour everywhere.
+            C.cairo_arc(cr, rx, ry, max(0.5, rrad) + 2.0, 0.0, 2 * math.pi)
+            C.cairo_fill(cr)
         C.cairo_new_path(cr)
         C.cairo_move_to(cr, poly[0][0], poly[0][1])
         for px, py in poly[1:]:
@@ -2675,13 +2711,22 @@ class _Overlay:
         C.cairo_close_path(cr)
         C.cairo_set_source_rgba(cr, fill[0], fill[1], fill[2], 1.0)
         C.cairo_fill_preserve(cr)
+        # A halo in the fill colour around the whole-pixel arrow polygon: the
+        # mask reaches outside the polygon by up to a pixel at the rounded edges.
+        C.cairo_set_line_width(cr, ew + 4.0)
+        C.cairo_stroke(cr)
+        C.cairo_new_path(cr)
+        C.cairo_move_to(cr, poly[0][0], poly[0][1])
+        for px, py in poly[1:]:
+            C.cairo_line_to(cr, px, py)
+        C.cairo_close_path(cr)
         C.cairo_set_source_rgba(cr, edge[0], edge[1], edge[2], 1.0)
         C.cairo_set_line_width(cr, ew)
         C.cairo_stroke(cr)
         if label:
             C.cairo_new_path(cr)
             C.cairo_set_source_rgba(cr, fill[0], fill[1], fill[2], 1.0)
-            C.cairo_rectangle(cr, bx, by, bw, bh)
+            C.cairo_rectangle(cr, bx - 1, by - 1, bw + 2, bh + 2)
             C.cairo_fill(cr)
             C.cairo_set_source_rgba(cr, 1, 1, 1, 1.0)
             C.cairo_select_font_face(cr, b"sans", 0, 0)
@@ -3752,6 +3797,37 @@ def _key_of(key):
     return "+".join(table.get(n, n) for n in names)
 
 
+def _window_pid(w):
+    tok = str(w.get("window") or "")
+    parts = tok.split(":")
+    if len(parts) >= 3 and parts[1].isdigit():
+        return int(parts[1])
+    return 0
+
+
+def _window_program_matches(w, names):
+    prog = clean(w.get("program") or "")
+    return any(prog == n or prog.startswith(n) for n in names)
+
+
+def _window_in_session(w, sid):
+    """A window whose process belongs to the started program's session.
+
+    open starts the program with start_new_session=True, so it leads its own
+    session; a child it forks (a browser's window process, a launcher's real
+    program) still has os.getsid(pid) == the started process's pid.
+    """
+    if not sid:
+        return False
+    pid = _window_pid(w)
+    if not pid:
+        return False
+    try:
+        return os.getsid(pid) == sid
+    except Exception:
+        return False
+
+
 def open_program(job):
     program = str(job.get("program") or "").strip()
     if not program:
@@ -3776,18 +3852,23 @@ def open_program(job):
     wait_ms = max(500, min(int(job.get("waitMs") or 15000), 30000))
     end = time.monotonic() + wait_ms / 1000.0
     name = clean(os.path.basename(program))
+    # The command often has another name than the program: google-chrome runs
+    # chrome, microsoft-edge runs msedge, libreoffice runs soffice.bin.
+    names = {name} | set(_OPEN_ALIASES.get(name, ()))
+    sid = proc.pid
     found = None
     while time.monotonic() < end:
         now = list_windows()
-        cand = [w for w in now if clean(w["program"]) == name or clean(w["program"]).startswith(name)]
-        new = [w for w in cand if w["window"] not in before_ids]
+        # A window that wasn't there before counts when it carries the
+        # program's name, or when its process comes from the started one.
+        new = [w for w in now if w["window"] not in before_ids and (_window_program_matches(w, names) or _window_in_session(w, sid))]
         if new:
             found = (new[0], True)
             break
         time.sleep(0.25)
     if found is None:
         now = list_windows()
-        cand = [w for w in now if clean(w["program"]) == name or clean(w["program"]).startswith(name)]
+        cand = [w for w in now if _window_program_matches(w, names)]
         if cand:
             found = (cand[0], False)
     front_after = (_window_of(_core_focus_id()) or 0) if status()["display"] == "x11" else 0
