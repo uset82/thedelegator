@@ -125,12 +125,14 @@ export function helper({ env = process.env } = {}) {}
 ```json
 { "v": 2, "id": 2, "ok": true, "reason": null, "detail": "", "window": { "...": "as above" }, "more": 0, "picture": null,
   "controls": [
-    { "n": 1, "id": "42.132456.4.17", "role": "field", "name": "Email", "hint": "", "key": "email", "value": "",
+    { "id": "42.132456.4.17", "role": "field", "name": "Email", "hint": "", "key": "email", "value": "",
       "place": [24, 120, 300, 32], "on": true, "focused": false, "secret": false, "can": ["press", "fill"] } ] }
 ```
 
 - `id` is a name the helper finds again in a later job, also from another process.
+- The numbers that an IDE sees are the core's: the place in this list, from 1. The hands don't need to count.
 - `role` is one of `field`, `button`, `link`, `check`, `radio`, `combo`, `list`, `item`, `tab`, `menu`, `slider`, `text`, `picture`, `document`, `group`. A `field` is anything one can write in.
+- **Plain text belongs to it too**, with the role `text`: it is often the only sign that a step worked ("Saved 1: …"). Each text once, so a heading with a text in it gives only the text.
 - `name` is what a screen reader would say, `hint` the grey text of an empty field, `key` the program's own id for it (AutomationId, DOM id) or `""`.
 - `place` is relative to the window. `on` is false for a switched-off control. `can` holds `press`, `fill`, `scroll`.
 - An empty field has the value `""`, also when the program hands out its grey hint as if it were text (StepCode does). A text that is exactly the field's `hint` counts as empty, in a look and in a step. Only the hint counts, not the name: in doubt it is the user's text.
@@ -197,7 +199,7 @@ export function helper({ env = process.env } = {}) {}
 - `program` is looked up among the installed programs by its name. Not there: `failed`, and `detail` says so.
 - `target` is a web address, a file or null. The core has checked it.
 - `args` are the program's own switches, from the core, and stand before the target. A browser gets `--new-window`: so the user's tabs stay as they are, and two IDEs don't share a window.
-- `window` is the new window of that program, **whoever owns its process**. A browser that runs already, or the new Notepad, hands the job on to another process, so the number of the started one proves nothing. Compare the windows before and after, by the program's name.
+- `window` is the new window of that program, **whoever owns its process**. A browser that runs already, or the new Notepad, hands the job on to another process, so the number of the started one proves nothing. Compare the windows before and after, by the program's name. On Linux the command often has another name than the program (`google-chrome` runs `chrome`), so there a new window also counts when its process comes from the started one.
 - No new window within `waitMs`, but the program has one: name that one, with `started: false`.
 - The program starts without taking the front. If it does anyway, give the front back.
 - **The page has to be there.** A Chromium window that is covered from its first moment never draws its page, and then a look finds only the browser's own buttons. So let the new window be seen for a moment, without the focus, until its page is there (at most three seconds), and put it behind the user's window then. Afterwards it works covered as well.
@@ -254,7 +256,7 @@ export function helper({ env = process.env } = {}) {}
 
 1. Find the IDE's window by its program. None: `window_closed`.
 2. Look, and find the chat box with the words of `targets.mjs`. None: `no_chat_box`, and **nothing is typed**. ZCode and StepCode always name the open project in their head line. If that isn't this project, the chat belongs to another one: also `no_chat_box`, and `detail` says which project to open. OpenCode shows it only in its sidebar and DeepSeek Harness not at all, so there the line goes into the chat that is open.
-3. A Stop button beside it: the IDE is working already. `busy`, and nothing is typed. After 15 minutes without a sign of life the caller says `evenBusy`, because a window can look busy when the turn has long ended. If it does work, the line waits in its queue, and one line there is enough: as long as nothing was heard from it since, the next try writes nothing and ends with `not_sent`. So after three tries the user learns that it may be asking something. Text in the box that isn't its own hint: `draft_waiting`. Lines of our own don't count as that. The core remembers them before they are typed, because a covered window may show one only later, and Stop may leave only the beginning of one. The beginning of a line that was never typed is the user's. In doubt it is the user's text.
+3. A Stop button beside it: the IDE is working already. `busy`, and nothing is typed. After 15 minutes without a sign of life the caller says `evenBusy`, because a window can look busy when the turn has long ended. If it does work, the line waits in its queue, and one line there is enough: as long as nothing was heard from it since, the next try writes nothing. For the first 15 minutes that is `busy`, because an IDE may work that long without a word. After that it is `not_sent`, so after three tries the user learns that it may be asking something. Text in the box that isn't its own hint: `draft_waiting`. Lines of our own don't count as that. The core remembers them before they are typed, because a covered window may show one only later, and Stop may leave only the beginning of one. The beginning of a line that was never typed is the user's. In doubt it is the user's text.
 4. Does a line of ours from an earlier try still stand in the box? Then its Send button, and nothing is typed.
    `type` with `enter: true`, one way after the other. Then the core looks itself, whatever the helper saw: while more letters come it waits, and if exactly our line stands there it presses the Send button. It waits up to 15 seconds until the line has left. If the line still stays: take our own text out again and try the next way.
 5. Reserve: `front`, only when the user pauses.
@@ -387,6 +389,7 @@ The switch is separate from the wake mode: "Manual only" stops waking, this swit
 - Real flights in tests run only with `SKYWAKE_LIVE=1`, and only to a test window. The core sees to it: in a test, and in a program with `SKYWAKE_LIVE=0` as `childEnv()` of `test/helpers.mjs` starts it, it has no hands. `look` at a real IDE is fine, it touches nothing. Flights to the real IDEs are Claude Code's, after telling the user.
 - A pretend helper for the core: `ctx.helper = { ask(job, { timeoutMs, signal }), close(), alive() }`. Then the core starts none and doesn't ask the system for its status. `ctx.helper.status` can say otherwise, for example `{ ready: false, missing: [...] }`.
 - No test may start a real IDE, push, or use port 4151 or 4141.
+- End only the programs that you started, by their process number. Never by a name, as `pkill -f skywake.py` does: several IDEs try things on one PC at the same time, and the user works there.
 
 ## Whose code we adapt
 

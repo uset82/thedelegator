@@ -68,7 +68,7 @@ export function desktop(windows, { answer = () => null } = {}) {
       if (job.mode === "open") return { ok: true, window: windows.at(-1).window, started: true, frontStayed: true };
       if (!win) return bad("window_closed");
       if (job.picture) writeFileSync(job.picture, "a pretend PNG");
-      if (job.mode === "look") return { ok: true, window: win, more: 0, picture: job.picture ? { path: job.picture, width: 9, height: 9 } : null, controls: win.controls.map((c, i) => ({ ...c, n: i + 1, value: c.secret ? null : c.value })) };
+      if (job.mode === "look") return { ok: true, window: win, more: 0, picture: job.picture ? { path: job.picture, width: 9, height: 9 } : null, controls: win.controls.map((c) => ({ ...c, value: c.secret ? null : c.value })) };
       return step(job, win);
     },
   };

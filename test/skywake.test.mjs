@@ -12,6 +12,7 @@ import { hostname } from "node:os";
 import { basename, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { REASONS, buildSafeWakeText, openHands, skywakeFlights, skywakeFly, stopFlight } from "../lib/skywake/engine.mjs";
+import { lineFile } from "../lib/skywake/flights.mjs";
 import { COLOURS, colourOf, flightMs, pointAt, pointerFor } from "../lib/skywake/pointer.mjs";
 import { asciiJson, openHelper, runProgram } from "../lib/skywake/run.mjs";
 import { TARGETS, draftIn, findChatBox, isElsewhere, isIde, programIs, targetFor, windowOf } from "../lib/skywake/targets.mjs";
@@ -89,7 +90,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
   test("a helper that dies, hangs, is stopped or doesn't exist comes back as a reason", async () => {
     const dies = open();
-    assert.equal((await dies.ask({ mode: "die" })).reason, "failed");
+    const dead = await dies.ask({ mode: "die" });
+    assert.equal(dead.reason, "failed");
+    assert.match(dead.detail, /^The helper ended \(code 1\)/, "how it ended helps to find out why");
     assert.equal(dies.alive(), false);
 
     const hangs = open({ startMs: 200 });
@@ -365,6 +368,11 @@ describe("waking an IDE", { concurrency: true }, () => {
     let r = await again();
     assert.deepEqual([r.ok, r.sent, world.sent.length], [true, true, 1]);
     assert.match(r.detail, /so the line waits in its queue/);
+    for (let i = 0; i < 3; i++) r = await again();
+    assert.deepEqual([r.ok, r.reason, world.sent.length, REASONS.busy.counts], [false, "busy", 1, false], "working for some minutes without a word is no failure");
+    assert.match(r.detail, /^It is still at work: its button says “Stop”\. The line of \d\d:\d\d waits in its queue\.$/);
+    const line = lineFile(ctx, "opencode");
+    writeFileSync(line, JSON.stringify({ queued: new Date(Date.now() - 16 * 60_000).toISOString() }));
     for (let i = 0; i < 3; i++) r = await again();
     assert.deepEqual([r.ok, r.sent, r.reason, r.windowOpen, world.sent.length], [false, false, "not_sent", true, 1], "a whole night doesn't fill its queue");
     assert.match(r.detail, /The line of \d\d:\d\d still waits in its queue.*may be asking you something/);

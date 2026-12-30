@@ -260,12 +260,20 @@ describe("looking", { concurrency: true }, () => {
     assert.deepEqual(first.controls, ["1 check “I was here”, ticked", "2 check “Newsletter”, not ticked", "3 check “All files”, partly ticked", "4 radio “Blue”, ticked", "5 check “Old hands”"]);
   });
 
-  test("a box without a name isn't listed, and the numbers stay the ones of the hands", async () => {
+  test("a box without a name isn't listed, but it is counted", async () => {
     const [box, field, named] = [control("group", "", { key: "view_25" }), control("field", "Email"), control("group", "Favorites bar")];
     const { ctx, world, first } = await flying([windowWith("msedge", "Test form - Edge", [box, field, named])]);
     assert.deepEqual(first.controls, ["2 field “Email”", "3 group “Favorites bar”"]);
     assert.equal((await act(ctx, [{ do: "type", on: 2, text: "a@example.com" }])).ok, true);
     assert.equal(world.steps().at(-1).control.id, field.id);
+  });
+
+  test("the core counts by itself, whatever the hands send", async () => {
+    const { n, ...email } = control("field", "Email");
+    const { ctx, world, first } = await flying([windowWith("gedit", "Test form", [email, { ...control("button", "Save"), n: 1 }, { ...control("button", "Next"), n: 1 }])]);
+    assert.deepEqual(first.controls, ["1 field “Email”", "2 button “Save”", "3 button “Next”"]);
+    assert.equal((await act(ctx, [{ do: "click", on: 3 }])).ok, true);
+    assert.equal(world.steps().at(-1).control.name, "Next");
   });
 
   test("a closed window isn't even looked at, and its number leads nowhere", async () => {
