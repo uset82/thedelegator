@@ -781,6 +781,7 @@ namespace SkyWake
       bool chromium = LooksChromium(hwnd);
       DateTime lookDeadline = DateTime.UtcNow.AddMilliseconds(8000);
       if (hidden) AskReader(hwnd);
+      if (IsWebWindow(hwnd)) KickControl(hwnd, null, 300);
       int leftMs = Math.Max(1, (int)(lookDeadline - DateTime.UtcNow).TotalMilliseconds);
       List<UiRow> rows = Snap(hwnd, leftMs);
       if (rows == null) return Fail(id, "failed", "look timed out after 8 seconds: the window did not answer UI Automation.");
@@ -922,9 +923,77 @@ namespace SkyWake
       public object left;
     }
 
+    static bool IsEmptyText(string v)
+    {
+      if (string.IsNullOrEmpty(v)) return true;
+      foreach (char c in v)
+      {
+        if (!char.IsWhiteSpace(c) && c != '\u200B' && c != '\u200C' && c != '\u200D' && c != '\uFEFF') return false;
+      }
+      return true;
+    }
+
+    static bool IsWebWindow(IntPtr hwnd)
+    {
+      return Native.ClassOf(hwnd).IndexOf("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    bool KickControl(IntPtr hwnd, string id, int waitMs = 300)
+    {
+      bool kicked = false;
+      Mta(delegate()
+      {
+        try
+        {
+          AutomationElement root = AutomationElement.FromHandle(hwnd);
+          CacheRequest cr = MakeCache();
+          using (cr.Activate())
+          {
+            AutomationElementCollection all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+            foreach (AutomationElement el in all)
+            {
+              try
+              {
+                if (id != null && id.Length > 0 && IdOf(el) != id) continue;
+                object sp;
+                if (!el.TryGetCurrentPattern(ScrollItemPattern.Pattern, out sp)) continue;
+                ((ScrollItemPattern)sp).ScrollIntoView();
+                kicked = true;
+                break;
+              }
+              catch {}
+            }
+          }
+        }
+        catch {}
+        return 0;
+      });
+      if (kicked && waitMs > 0) Thread.Sleep(waitMs);
+      return kicked;
+    }
+
+    UiRow FindFreshLoose(IntPtr hwnd, string id, UiRow template)
+    {
+      return Mta(delegate()
+      {
+        List<UiRow> list = Snap(hwnd);
+        foreach (UiRow x in list) if (x.id == id) return x;
+        if (template == null) return null;
+        UiRow best = null;
+        int bestD = int.MaxValue;
+        foreach (UiRow x in list)
+        {
+          if (x.role != template.role || x.secret) continue;
+          int d = Math.Abs(x.sx - template.sx) + Math.Abs(x.sy - template.sy);
+          if (d <= 16 && d < bestD) { best = x; bestD = d; }
+        }
+        return best;
+      });
+    }
+
     UiRow FindFresh(IntPtr hwnd, string id)
     {
-      return Mta(delegate() { foreach (UiRow x in Snap(hwnd)) if (x.id == id) return x; return null; });
+      return FindFreshLoose(hwnd, id, null);
     }
 
     bool FieldFocused(IntPtr hwnd, string id)
@@ -975,16 +1044,18 @@ namespace SkyWake
       bool everFound = false;
       while (DateTime.UtcNow < until)
       {
+        KickControl(hwnd, controlId, 300);
         UiRow r = Mta(delegate()
         {
-          foreach (UiRow x in Snap(hwnd)) if (x.id == controlId) return x;
-          foreach (UiRow x in Snap(hwnd)) if (x.role == role && x.name == name && !x.secret) return x;
+          List<UiRow> list = Snap(hwnd);
+          foreach (UiRow x in list) if (x.id == controlId) return x;
+          foreach (UiRow x in list) if (x.role == role && !x.secret && (x.name == name || IsEmptyText(name))) return x;
           return null;
         });
-        if (r == null) { Thread.Sleep(120); continue; }
+        if (r == null || r.value == null) { Thread.Sleep(120); continue; }
         everFound = true;
-        string v = r.value ?? "";
-        if (v.Length == 0 || (text != null && text.Length > 0 && !v.Contains(text))) return true;
+        string v = r.value;
+        if (IsEmptyText(v) || (text != null && text.Length > 0 && !v.Contains(text))) return true;
         Thread.Sleep(120);
       }
       why = everFound ? "Text stayed in the field after Enter." : "The field could not be found again after Enter.";
@@ -1044,10 +1115,10 @@ namespace SkyWake
             {
               Thread.Sleep(80);
               try { after = vp.Current.Value ?? ""; } catch {}
-              if (after == want || (text.Length > 0 && after.Contains(text)) || (text.Length == 0 && clear && after.Length == 0)) break;
+              if (after == want || (text.Length > 0 && after.Contains(text)) || (text.Length == 0 && clear && IsEmptyText(after))) break;
             }
             res.value = after;
-            res.did = after == want || (text.Length > 0 ? after.Contains(text) : clear && after.Length == 0);
+            res.did = after == want || (text.Length > 0 ? after.Contains(text) : clear && IsEmptyText(after));
             if (!res.did) { res.detail = "Text not seen in field"; return 0; }
             if (enterKey)
             {
@@ -1230,7 +1301,7 @@ namespace SkyWake
             Thread.Sleep(40);
             string after = ClassicText(t);
             res.value = after;
-            res.did = text.Length == 0 ? (clear && after.Length == 0) : after.Contains(text);
+            res.did = text.Length == 0 ? (clear && IsEmptyText(after)) : after.Contains(text);
             if (!res.did && text.Length > 0)
             {
               Native.Send(t, 0x00B1, IntPtr.Zero, new IntPtr(-1), 500);
@@ -1271,30 +1342,31 @@ namespace SkyWake
               bool selected = SelectAllUia(hwnd, wanted);
               if (!selected)
               {
-                UiRow cur = FindFresh(hwnd, wanted);
+                KickControl(hwnd, wanted, 300);
+                UiRow cur = FindFreshLoose(hwnd, wanted, row);
                 string existing = cur == null ? "" : (cur.value ?? "");
-                if (existing.Length > 0)
+                if (!IsEmptyText(existing))
                 {
                   res.did = false;
                   res.detail = "clear: could not select the existing text; nothing typed";
                   return res;
                 }
               }
-              if (text.Length == 0)
-              {
-                Native.Send(hwnd, 0x0100, new IntPtr(0x08), new IntPtr(1), 400);
-                Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 400);
-              }
+              else { KickControl(hwnd, wanted, 200); Thread.Sleep(100); }
+              if (text.Length == 0) Native.Send(hwnd, 0x0100, new IntPtr(0x08), new IntPtr(1), 400);
+              if (text.Length == 0) Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 400);
             }
             OwnType(hwnd, text, stopPath);
             DateTime until = DateTime.UtcNow.AddMilliseconds(2500);
+            int kicks = 0;
             while (DateTime.UtcNow < until)
             {
-              UiRow fresh = Mta(delegate() { foreach (UiRow x in Snap(hwnd)) if (x.id == wanted) return x; return null; });
-              if (fresh != null)
+              if (kicks < 6) { KickControl(hwnd, wanted, 300); kicks++; }
+              UiRow fresh = FindFreshLoose(hwnd, wanted, row);
+              if (fresh != null && fresh.value != null)
               {
-                val = fresh.value ?? "";
-                if (text.Length == 0 ? val.Length == 0 : val.Contains(text)) { seen = true; break; }
+                val = fresh.value;
+                if (text.Length == 0 ? IsEmptyText(val) : val.Contains(text)) { seen = true; break; }
               }
               Thread.Sleep(80);
             }
@@ -1536,7 +1608,8 @@ namespace SkyWake
         finally { if (att) Native.AttachThreadInput(ct, ft, false); }
       }
       if (!front) { res.reason = "not_in_front"; res.detail = "Windows kept the window in the background."; res.hardStop = true; return res; }
-      string ctrlId = control != null ? Str(control, "id") : "";
+        string ctrlId = control != null ? Str(control, "id") : "";
+        UiRow frontTemplate = ctrlId.Length > 0 ? FindFresh(hwnd, ctrlId) : null;
       try
       {
         if (ctrlId.Length > 0)
@@ -1578,6 +1651,7 @@ namespace SkyWake
               finally { OwnCleanup(hwnd); }
             }
           }
+          KickControl(hwnd, ctrlId, 300);
           if (!FieldFocused(hwnd, ctrlId))
           {
             res.did = false;
@@ -1590,15 +1664,17 @@ namespace SkyWake
           bool selected = ctrlId.Length > 0 && SelectAllUia(hwnd, ctrlId);
           if (!selected)
           {
-            UiRow cur = ctrlId.Length > 0 ? FindFresh(hwnd, ctrlId) : null;
+            KickControl(hwnd, ctrlId, 300);
+            UiRow cur = ctrlId.Length > 0 ? FindFreshLoose(hwnd, ctrlId, frontTemplate) : null;
             string existing = cur == null ? "" : (cur.value ?? "");
-            if (existing.Length > 0)
+            if (!IsEmptyText(existing))
             {
               res.did = false;
               res.detail = "clear: could not select the existing text; nothing typed";
               return res;
             }
           }
+          else { KickControl(hwnd, ctrlId, 200); Thread.Sleep(100); }
         }
         if (Native.GetForegroundWindow() != target)
         {
@@ -1616,20 +1692,22 @@ namespace SkyWake
         string afterVal = null;
         bool seen = false;
         DateTime readUntil = DateTime.UtcNow.AddMilliseconds(2500);
+        int kicks = 0;
         while (DateTime.UtcNow < readUntil)
         {
           if (ctrlId.Length > 0)
           {
-            UiRow fresh = Mta(delegate() { foreach (UiRow x in Snap(hwnd)) if (x.id == ctrlId) return x; return null; });
-            if (fresh != null)
+            if (kicks < 6) { KickControl(hwnd, ctrlId, 300); kicks++; }
+            UiRow fresh = FindFreshLoose(hwnd, ctrlId, frontTemplate);
+            if (fresh != null && fresh.value != null)
             {
-              afterVal = fresh.value ?? "";
-              if (text.Length == 0 ? afterVal.Length == 0 : afterVal.Contains(text)) { seen = true; break; }
+              afterVal = fresh.value;
+              if (text.Length == 0 ? IsEmptyText(afterVal) : afterVal.Contains(text)) { seen = true; break; }
             }
           }
           Thread.Sleep(80);
         }
-        if (text.Length == 0) seen = clear && afterVal != null && afterVal.Length == 0;
+        if (text.Length == 0) seen = clear && afterVal != null && IsEmptyText(afterVal);
         res.value = afterVal;
         res.did = typed && seen;
         if (enterKey)
