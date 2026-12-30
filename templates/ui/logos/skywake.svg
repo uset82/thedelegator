@@ -1,8 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="SkyWake">
   <title>SkyWake</title>
-  <rect x="1" y="1" width="22" height="22" rx="6" fill="#14395C"/>
-  <path d="M7.6 14.9a4.4 4.4 0 0 1 8.8 0Z" fill="#F7B844"/>
-  <path d="M12 8.6V6.4M8 10.1L6.5 8.7M16 10.1l1.5-1.4" fill="none" stroke="#BFE6FF" stroke-width="1.8" stroke-linecap="round"/>
-  <path d="M5 14.9h14" fill="none" stroke="#BFE6FF" stroke-width="1.9" stroke-linecap="round"/>
-  <path d="M7.2 18.2c1.6-1.2 3.2-1.2 4.8 0s3.2 1.2 4.8 0" fill="none" stroke="#7FC8F5" stroke-width="1.6" stroke-linecap="round"/>
+  <rect width="24" height="24" rx="6" fill="#14395C"/>
+  <path d="M18 7.4H24V13.4L17.3 11ZM7.4 18V24H13.4L11 17.3ZM14.9 12.7 23.9 19.2A6 6 0 0 1 19.2 23.9L12.7 14.9Z" fill="#F7B844"/>
+  <path d="M3.6 3.6 15.3 7.6 9.5 9.5 7.6 15.3Z" fill="#fff" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>
 </svg>
