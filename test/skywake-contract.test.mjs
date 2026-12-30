@@ -427,6 +427,9 @@ async function withFlight(t, setup) {
     controlsFor: () => [chatBox(), control(2, { name: "Send", key: "Send" })],
     ...setup,
   };
+  if (state.stayInBox && setup.controlsFor == null) {
+    state.controlsFor = () => [chatBox(state.typed.at(-1) ?? ""), control(2, { name: "Send", key: "Send" })];
+  }
   const script = makeScript(state);
   const spawnPretend = () => pretendChild(script);
   const run = async (_command, _args, options = {}) => {
@@ -749,6 +752,24 @@ test("core: the stop file ends a flight between two steps, and the record says w
     windows: [ideWindow("notepad", "Test form", "w:31:41")],
     controlsFor: () => [control(1, { name: "Save" }), control(2, { name: "Next" })],
   });
+  let release;
+  let entered;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const firstStep = new Promise((resolve) => {
+    entered = resolve;
+  });
+  const original = flight.script;
+  let heldOnce = false;
+  flight.ctx.helper.ask = async (job) => {
+    if (job.mode === "step" && !heldOnce) {
+      heldOnce = true;
+      entered();
+      await held;
+    }
+    return original(job);
+  };
   const seen = resultOf(await look(flight.core, flight.ctx, "opencode", "w:31:41"));
   const flying = act(flight.core, flight.ctx, {
     agent: "opencode",
@@ -756,8 +777,9 @@ test("core: the stop file ends a flight between two steps, and the record says w
     look: seen?.look ?? seen?.id,
     steps: [{ do: "click", on: 1 }, { do: "click", on: 2 }],
   });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await firstStep;
   const stopped = flight.core.engine.stopFlight(flight.ctx, { all: true, by: "human" });
+  release();
   assert.ok((stopped?.stopped ?? 0) >= 0);
   const answer = await flying;
   assert.equal(reasonOf(answer), "stopped");
