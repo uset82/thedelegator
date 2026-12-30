@@ -399,8 +399,8 @@ reasons".
   in the tree.
 - **VS Code and Cursor show "Screen Reader Optimized"** while SkyWake looks at
   them. That is harmless.
-- On Linux the pointer flies even when animations are switched off in the
-  system. On Windows it does not fly then and reports `flew` false. **Show me**
+- When animations are switched off in the system, the pointer does not fly on
+  Windows or on Linux, and the step reports `flew` false. **Show me**
   follows `flew` and `pointerFlown`, so it says what really happened.
 - What an IDE sees through SkyWake goes to that IDE's AI provider. The Team
   page says so, and you can switch SkyWake off for each IDE.

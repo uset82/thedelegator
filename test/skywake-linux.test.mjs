@@ -15,7 +15,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -226,11 +226,43 @@ test("linux: helper sources exist and never write a fixed true for flew, did, le
   assert.ok(py.includes("_exact_text"), "clear:true needs exactly the text afterwards (edges and line endings aside)");
   assert.ok(py.includes("def _hint_of") && py.includes('"hint": _hint_of(o)'), "the look's hint and the text-equals-hint rule use the same text");
   assert.ok(py.includes("hint and text == hint"), "a text that is exactly the field's hint counts as empty");
+  assert.ok(py.includes("def _raw_text_of") && py.includes("def _type_before"), "did, before and clear read the raw field text");
+  assert.equal(py.includes("The pointer isn't drawn on Linux yet."), false, "no sentence says the pointer isn't drawn on Linux");
   assert.equal(py.includes("pointer overlay is not drawn yet"), false, "the header no longer says the pointer isn't drawn");
+  assert.ok(py.includes("org.gnome.desktop.interface") && py.includes("enable-animations"), "the helper asks GNOME's animation switch");
+  assert.ok(py.includes("gtk-enable-animations"), "if GNOME gives no answer, GTK's animation setting is read");
+  assert.ok(py.includes("timeout=1"), "the animation question waits at most one second");
   const portal = readFileSync(join(HERE, "portal.py"), "utf8");
   for (const needle of ["org.freedesktop.portal.RemoteDesktop", "persist_mode", "restore_token", "NotifyKeyboardKeysym", "wake-meta"]) {
     assert.ok(portal.includes(needle), `portal.py is missing ${needle}`);
   }
+});
+
+test("linux: animations follow gsettings, then GTK, else stay on", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed to ask the pretend animation sources");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+out = {
+  "gsettings_off": mod.ask_animations(gsettings=False, gtk=True),
+  "gsettings_on": mod.ask_animations(gsettings=True, gtk=False),
+  "gtk_off": mod.ask_animations(gsettings=None, gtk=False),
+  "gtk_on": mod.ask_animations(gsettings=None, gtk=True),
+  "nobody": mod.ask_animations(gsettings=None, gtk=None),
+}
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 8000 });
+  assert.equal(r.status, 0, `pretend animations: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.gsettings_off, false, "gsettings false wins, even if GTK says on");
+  assert.equal(got.gsettings_on, true, "gsettings true wins, even if GTK says off");
+  assert.equal(got.gtk_off, false, "with no gsettings answer, GTK off means off");
+  assert.equal(got.gtk_on, true, "with no gsettings answer, GTK on means on");
+  assert.equal(got.nobody, true, "nobody answers: animations stay on");
 });
 
 // ── live in Ubuntu on our own windows ────────────────────────────────────────
@@ -802,12 +834,14 @@ test("live: a field's hint text reads empty (GTK); Chromium's placeholder is its
     const gt = await ask({
       mode: "step", do: "type", window: g.window,
       control: { id: gf.id, role: gf.role, name: gf.name, place: gf.place },
-      text: "type here", clear: false, enter: false, ways: ["own"], quietMs: 100,
+      text: "type here", clear: false, enter: false, ways: ["direct", "own", "front"], quietMs: 100,
       waitQuietMs: 0, stop: join(dir, "no-stop"), timeoutMs: 8000,
     });
     assert.equal(gt.ok, true, `GTK type answer: ${JSON.stringify(gt)}`);
+    assert.equal(gt.did, true, `a typed hint counts as arrived: ${JSON.stringify(gt)}`);
+    assert.equal(gt.value, "", "the handed-out value is empty when the field holds only its hint");
     await sleep(350);
-    assert.equal(readFileSync(out, "utf8"), "type here", "the GTK entry really holds its hint text");
+    assert.equal(readFileSync(out, "utf8"), "type here", "the GTK entry really holds its hint text once");
     const gl = await ask({ mode: "look", window: g.window, most: 50, hidden: false, picture: null });
     const gf2 = fieldNamed(gl, "type here");
     assert.ok(gf2, "the GTK entry is found after typing");
@@ -868,5 +902,200 @@ test("live: a field's hint text reads empty (GTK); Chromium's placeholder is its
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {}
+  }
+});
+
+test("live: typing the hint once is not written twice", { skip: !LIVE, timeout: 90000 }, async (t) => {
+  const tools = liveTools();
+  if (!tools.py || !tools.xdotool || !tools.display) {
+    t.skip(`needs python3+gi, xdotool and an X11 DISPLAY (${JSON.stringify(tools)})`);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "skywake-hint-once-"));
+  const winPy = join(dir, "win.py");
+  writeFileSync(winPy, GTK_WINDOW);
+  const out = join(dir, "gtk.txt");
+  const env = { ...process.env, GDK_BACKEND: "x11" };
+  delete env.WAYLAND_DISPLAY;
+  const procs = [];
+  let helper = null;
+  const held = () => readFileSync(out, "utf8");
+  try {
+    procs.push(spawn("python3", [winPy, "SW20-HintOnce", out], { env, stdio: "ignore" }));
+    await sleep(700);
+    helper = spawn(mod.helper().command, mod.helper().args, { env: { ...process.env, ...mod.helper().env }, stdio: ["pipe", "pipe", "pipe"] });
+    const queue = [];
+    createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
+    let seq = 0;
+    const ask = async (job, waitMs = 12000) => {
+      helper.stdin.write(`${JSON.stringify({ v: 2, id: `o${++seq}`, ...job })}\n`);
+      const end = Date.now() + waitMs;
+      while (Date.now() < end) {
+        if (queue.length) return JSON.parse(queue.shift());
+        await sleep(20);
+      }
+      throw new Error("helper gave no answer");
+    };
+    const find = async () => {
+      const end = Date.now() + 20000;
+      while (Date.now() < end) {
+        const r = await ask({ mode: "windows" });
+        const w = (r.windows ?? []).find((x) => x.title === "SW20-HintOnce");
+        if (w) return w;
+        await sleep(250);
+      }
+      throw new Error("GTK hint window did not appear");
+    };
+    const fieldOf = async (win) => {
+      const look = await ask({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
+      assert.equal(look.ok, true, `look: ${JSON.stringify(look)}`);
+      const f = (look.controls ?? []).find((c) => c.role === "field" && c.name === "type here");
+      assert.ok(f, "the GTK entry is found");
+      return f;
+    };
+    const typeInto = async (win, field, text, clear) => ask({
+      mode: "step", do: "type", window: win.window,
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      text, clear, enter: false, ways: ["direct", "own", "front"], quietMs: 100,
+      waitQuietMs: 0, stop: join(dir, "no-stop"), timeoutMs: 8000,
+    });
+
+    const g = await find();
+    let field = await fieldOf(g);
+    assert.equal(held(), "", "the GTK entry starts empty");
+
+    const first = await typeInto(g, field, "type here", false);
+    assert.equal(first.ok, true, `clear false: ${JSON.stringify(first)}`);
+    assert.equal(first.did, true, "typing the hint counts as arrived");
+    assert.equal(first.value, "", "the shown value is empty when the text is the hint");
+    await sleep(350);
+    assert.equal(held(), "type here", "the GTK entry holds the hint once, not twice");
+
+    field = await fieldOf(g);
+    const cleared = await typeInto(g, field, "", true);
+    assert.equal(cleared.ok, true, `clear empty: ${JSON.stringify(cleared)}`);
+    await sleep(250);
+    assert.equal(held(), "", "the GTK entry is empty again");
+
+    field = await fieldOf(g);
+    const again = await typeInto(g, field, "type here", true);
+    assert.equal(again.ok, true, `clear true: ${JSON.stringify(again)}`);
+    assert.equal(again.did, true, "clear true with the hint counts as arrived");
+    assert.equal(again.value, "", "the shown value is empty after typing the hint");
+    await sleep(350);
+    assert.equal(held(), "type here", "clear true still holds the hint once");
+
+    field = await fieldOf(g);
+    const more = await typeInto(g, field, "type here too", true);
+    assert.equal(more.ok, true, `type here too: ${JSON.stringify(more)}`);
+    assert.equal(more.did, true);
+    assert.equal(more.value, "type here too");
+    await sleep(350);
+    assert.equal(held(), "type here too", "the longer text is held once");
+
+    const helperDone = new Promise((done) => helper.on("exit", done));
+    helper.stdin.end();
+    const rc = await helperDone;
+    helper = null;
+    assert.equal(rc, 0, "the helper ended cleanly when its input closed");
+  } finally {
+    for (const p of procs) {
+      try { p.kill(); } catch {}
+    }
+    if (helper) {
+      try { helper.kill(); } catch {}
+    }
+    await sleep(150);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test("live: animations off in a HOME of our own, the pointer stands and flew is false", { skip: !LIVE, timeout: 60000 }, async (t) => {
+  const tools = liveTools();
+  if (!tools.py || !tools.xdotool || !tools.display) {
+    t.skip(`needs python3+gi, xdotool and an X11 DISPLAY (${JSON.stringify(tools)})`);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "skywake-anim-"));
+  const home = join(dir, "home");
+  const gtkDir = join(home, ".config", "gtk-3.0");
+  mkdirSync(gtkDir, { recursive: true });
+  writeFileSync(join(gtkDir, "settings.ini"), "[Settings]\ngtk-enable-animations=false\n");
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "gsettings"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const winPy = join(dir, "win.py");
+  writeFileSync(winPy, GTK_WINDOW);
+  const out = join(dir, "gtk.txt");
+  const env = {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    PATH: `${bin}${process.platform === "win32" ? ";" : ":"}${process.env.PATH || ""}`,
+    GDK_BACKEND: "x11",
+  };
+  delete env.WAYLAND_DISPLAY;
+  const procs = [];
+  let helper = null;
+  try {
+    procs.push(spawn("python3", [winPy, "SW20-AnimOff", out], { env, stdio: "ignore" }));
+    await sleep(700);
+    helper = spawn(mod.helper().command, mod.helper().args, { env: { ...env, ...mod.helper().env }, stdio: ["pipe", "pipe", "pipe"] });
+    const queue = [];
+    createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
+    let seq = 0;
+    const ask = async (job, waitMs = 12000) => {
+      helper.stdin.write(`${JSON.stringify({ v: 2, id: `a${++seq}`, ...job })}\n`);
+      const end = Date.now() + waitMs;
+      while (Date.now() < end) {
+        if (queue.length) return JSON.parse(queue.shift());
+        await sleep(20);
+      }
+      throw new Error("helper gave no answer");
+    };
+    let win = null;
+    const end = Date.now() + 20000;
+    while (Date.now() < end && !win) {
+      const r = await ask({ mode: "windows" });
+      win = (r.windows ?? []).find((x) => x.title === "SW20-AnimOff") ?? null;
+      if (!win) await sleep(250);
+    }
+    assert.ok(win, "the GTK window appeared");
+    const look = await ask({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
+    const field = (look.controls ?? []).find((c) => c.role === "field");
+    assert.ok(field, "the entry is found");
+    const fly = await ask({
+      mode: "step", do: "fly", window: win.window,
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      pointer: pointerFor({ ide: "grok", label: "Anim off" }), from: null,
+      quietMs: 50, waitQuietMs: 0, stop: join(dir, "no-stop"), timeoutMs: 8000, seeMs: 2500,
+    });
+    assert.equal(fly.ok, true, `fly: ${JSON.stringify(fly)}`);
+    assert.equal(fly.flew, false, "animations off: the pointer did not fly");
+    assert.ok(Array.isArray(fly.at) && fly.at.length === 2, `at says where it stands: ${JSON.stringify(fly.at)}`);
+    assert.match(String(fly.detail || ""), /animations are switched off/i, `detail: ${fly.detail}`);
+
+    const bare = await ask({
+      mode: "step", do: "fly", window: win.window,
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      quietMs: 50, waitQuietMs: 0, stop: join(dir, "no-stop"), timeoutMs: 8000,
+    });
+    assert.equal(bare.flew, false);
+    assert.match(String(bare.detail || ""), /no pointer was asked for/i, `detail without pointer: ${bare.detail}`);
+
+    const helperDone = new Promise((done) => helper.on("exit", done));
+    helper.stdin.end();
+    const rc = await helperDone;
+    helper = null;
+    assert.equal(rc, 0, "the helper ended cleanly when its input closed");
+  } finally {
+    for (const p of procs) {
+      try { p.kill(); } catch {}
+    }
+    if (helper) {
+      try { helper.kill(); } catch {}
+    }
+    await sleep(150);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
   }
 });

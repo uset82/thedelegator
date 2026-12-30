@@ -9,9 +9,11 @@ Own work: the helper loop, the XInput2 master + XTEST `own` way, and the status 
 The pointer is drawn on X11 by a shaped, click-through overlay stacked directly
 above the target window's frame: a cairo cursor, trail, label, press and ripple.
 A step that asks for a pointer reports `flew` and `at`; without one `flew` stays
-false. The system's animation setting is not read here yet. GNOME/Hyprland
-paths that need tools not installed here answer with reasons instead of
-guessing.
+false. When the helper starts it asks once, for at most one second, whether the
+desktop has animations switched on: GNOME's `enable-animations`, else GTK's
+`gtk-enable-animations`. Off means the arrow may stand still and `flew` is
+false. GNOME/Hyprland paths that need tools not installed here answer with
+reasons instead of guessing.
 
 The X11 `own` way, as measured on Xvfb + openbox (30 December):
   - A second XInput2 master pair is made for ONE step with XIAddMaster, named
@@ -522,27 +524,65 @@ def _hint_of(o):
     return attrs.get("placeholder-text", "") or attrs.get("placeholder", "") or (str(o.get_description()) if o.get_description() else "")
 
 
-def _text_of(o):
+def _raw_text_of(o):
+    """The text the field actually holds. `did`, `before` and `clear` use this."""
     try:
         import gi
         gi.require_version("Atspi", "2.0")
         from gi.repository import Atspi
-        text = str(Atspi.Text.get_text(o, 0, -1))
+        return str(Atspi.Text.get_text(o, 0, -1))
     except Exception:
         return ""
-    # A text that is exactly the field's own hint counts as empty, in a look
-    # and in a step (docs/skywake.md). Only the hint counts, never the name:
-    # in doubt it is the user's text.
+
+
+def _is_hint_field(o):
     try:
         role = _role_name(o)
-        field = role in ("password text", "entry") or (role == "text" and _state(o, "EDITABLE"))
+        return role in ("password text", "entry") or (role == "text" and _state(o, "EDITABLE"))
     except Exception:
-        field = False
-    if field:
-        hint = _hint_of(o)
-        if hint and text == hint:
-            return ""
+        return False
+
+
+def _hint_equal(o, text):
+    """True when the field's own hint is showing as its text. Only the hint counts."""
+    if o is None or not _is_hint_field(o):
+        return False
+    hint = _hint_of(o)
+    return bool(hint and text == hint)
+
+
+def _text_of(o):
+    """The shown value: a text that is exactly the field's own hint counts as empty."""
+    text = _raw_text_of(o)
+    # A text that is exactly the field's own hint counts as empty, in a look
+    # and in a handed-out value (docs/skywake.md). Only the hint counts, never
+    # the name: in doubt it is the user's text.
+    if _hint_equal(o, text):
+        return ""
     return text
+
+
+def _type_before(o):
+    """Raw text for a type step. A field that only shows its hint is empty."""
+    raw = _raw_text_of(o)
+    return "" if _hint_equal(o, raw) else raw
+
+
+def _field_empty(o, raw):
+    """After clear: empty, or the hint showing again, counts as empty."""
+    if raw is None:
+        return False
+    if not str(raw).strip():
+        return True
+    return _hint_equal(o, raw)
+
+
+def _shown_of(o, raw=None):
+    """The value handed out: hint-equal text is ""."""
+    if o is None:
+        return "" if raw is None else raw
+    text = _raw_text_of(o) if raw is None else raw
+    return "" if _hint_equal(o, text) else text
 
 
 def _tick_of(o):
@@ -1032,7 +1072,7 @@ def step_direct(job, win, old, obj):
     do = job.get("do")
     base = {"way": "direct", "flew": False, "at": None, "ms": 0}
     if do == "fly":
-        return _answer(job, {"ok": True, "detail": "Nothing was touched. The pointer isn't drawn on Linux yet.", "did": False}, base)
+        return _answer(job, {"ok": True, "detail": _untouched_detail(job, False, None), "did": False}, base)
     if do == "click":
         idx = _pick_action(obj)
         if idx is None:
@@ -1063,7 +1103,7 @@ def step_direct(job, win, old, obj):
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "Direct typing has no Enter here; the next way can try."}, base)
         if old["role"] != "field":
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "That is not a field."}, base)
-        before = _text_of(obj)
+        before = _type_before(obj)
         text = str(job.get("text") or "")
         clear = bool(job.get("clear"))
         expected = text if clear else before + text
@@ -1080,13 +1120,13 @@ def step_direct(job, win, old, obj):
         end = time.monotonic() + _see_ms(job) / 1000.0
         seen = None
         while time.monotonic() < end:
-            seen = _text_of(obj)
-            good = (_exact_text(seen, text) if text else (seen is not None and not seen.strip())) if clear else (seen is not None and text in seen and (seen != before or not text))
+            seen = _raw_text_of(obj)
+            good = (_exact_text(seen, text) if text else _field_empty(obj, seen)) if clear else (seen is not None and text in seen and (seen != before or not text))
             if good:
                 break
             time.sleep(0.08)
-        did = (_exact_text(seen, text) if text else (seen is not None and not seen.strip())) if clear else (seen is not None and text in seen and (seen != before or not text))
-        return _answer(job, {"ok": True, "did": did, "value": seen, "detail": "" if did else "The text didn't read back from the field."}, base)
+        did = (_exact_text(seen, text) if text else _field_empty(obj, seen)) if clear else (seen is not None and text in seen and (seen != before or not text))
+        return _answer(job, {"ok": True, "did": did, "value": _shown_of(obj, seen), "detail": "" if did else "The text didn't read back from the field."}, base)
     if do == "press":
         return _answer(job, {"ok": False, "reason": "no_way", "detail": "Direct key presses aren't available; the next way can try."}, base)
     if do == "scroll":
@@ -1733,7 +1773,7 @@ def step_own(job, win, old, obj):
             from gi.repository import Atspi
             text = str(job.get("text") or "")
             clear = bool(job.get("clear"))
-            before = _text_of(obj)
+            before = _type_before(obj)
             see = _see_ms(job)
             # The field itself must say it has the focus (AT-SPI FOCUSED is the
             # focus inside the program). When it already does, nothing is asked.
@@ -1761,14 +1801,14 @@ def step_own(job, win, old, obj):
                     back = _window_of(_core_focus_id()) == pre.get("user")
                     focused = bool(cur is not None and _state(cur, "FOCUSED") and back)
             if not focused:
-                state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": before}
+                state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 return _own_finish(job, win, pre, state, o)
             # Now, and only now, make the master and give it this window.
             o.begin()
             o.focus(wid)
             cur = _resolve(old["id"])
             if cur is None or not _state(cur, "FOCUSED"):
-                state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": before}
+                state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 return _own_finish(job, win, pre, state, o)
             ok = True
             if clear:
@@ -1776,7 +1816,7 @@ def step_own(job, win, old, obj):
                 # first letter (docs/skywake.md, clear: true).
                 if not pre["in_target"] and _focus_in(wid):
                     state["took"] = True
-                    state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": before}
+                    state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": _shown_of(obj, before)}
                     return _own_finish(job, win, pre, state, o)
                 o.select_all()
                 o.key("backspace")
@@ -1784,24 +1824,24 @@ def step_own(job, win, old, obj):
                 end = time.monotonic() + see / 1000.0
                 while True:
                     cur = _resolve(old["id"])
-                    seen = _text_of(cur) if cur is not None else None
-                    empty = seen is not None and not seen.strip()
+                    seen = _raw_text_of(cur) if cur is not None else None
+                    empty = _field_empty(cur, seen)
                     if empty or time.monotonic() >= end:
                         break
                     time.sleep(0.08)
                 if not empty:
-                    state["result"] = {"ok": ok, "did": False, "value": seen, "left": None, "detail": "The field didn't become empty; nothing was typed."}
+                    state["result"] = {"ok": ok, "did": False, "value": _shown_of(cur, seen), "left": None, "detail": "The field didn't become empty; nothing was typed."}
                     return _own_finish(job, win, pre, state, o)
                 if not text:
-                    state["result"] = {"ok": ok, "did": True, "value": seen, "left": None, "detail": ""}
+                    state["result"] = {"ok": ok, "did": True, "value": _shown_of(cur, seen), "left": None, "detail": ""}
                     return _own_finish(job, win, pre, state, o)
             for i in range(0, len(text), 40):
                 if _stop(job):
-                    state["result"] = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped.", "value": before}
+                    state["result"] = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped.", "value": _shown_of(obj, before)}
                     return _own_finish(job, win, pre, state, o)
                 if not pre["in_target"] and _focus_in(wid):
                     state["took"] = True
-                    state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": before}
+                    state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": _shown_of(obj, before)}
                     return _own_finish(job, win, pre, state, o)
                 cur = _resolve(old["id"])
                 if cur is None or not _state(cur, "FOCUSED"):
@@ -1814,7 +1854,7 @@ def step_own(job, win, old, obj):
             seen = None
             while time.monotonic() < end:
                 cur = _resolve(old["id"])
-                seen = _text_of(cur) if cur is not None else None
+                seen = _raw_text_of(cur) if cur is not None else None
                 if clear:
                     good = _exact_text(seen, text)
                 else:
@@ -1828,13 +1868,13 @@ def step_own(job, win, old, obj):
             if job.get("enter") and did and not _stop(job):
                 if not pre["in_target"] and _focus_in(wid):
                     state["took"] = True
-                    state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": seen}
+                    state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": _shown_of(cur, seen)}
                     return _own_finish(job, win, pre, state, o)
                 cur = _resolve(old["id"])
                 if cur is None or not _state(cur, "FOCUSED"):
                     # The text is in the field, but it doesn't say it has the
                     # focus: no Enter. entered:false makes the core press Send.
-                    state["result"] = {"ok": ok, "did": did, "value": seen, "left": False, "entered": False, "detail": "The field didn't say it had the focus; no Enter was sent."}
+                    state["result"] = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The field didn't say it had the focus; no Enter was sent."}
                     return _own_finish(job, win, pre, state, o)
                 entered = True
                 o.key("enter")
@@ -1842,12 +1882,12 @@ def step_own(job, win, old, obj):
                 left = False
                 while time.monotonic() < lend:
                     cur = _resolve(old["id"])
-                    now_text = _text_of(cur) if cur is not None else None
+                    now_text = _raw_text_of(cur) if cur is not None else None
                     if now_text is not None and text not in now_text:
                         left = True
                         break
                     time.sleep(0.08)
-            res = {"ok": ok, "did": did, "value": seen, "left": left, "detail": "" if did else "The text didn't read back from the field."}
+            res = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": left, "detail": "" if did else "The text didn't read back from the field."}
             if job.get("enter"):
                 res["entered"] = bool(entered)
             state["result"] = res
@@ -1877,7 +1917,7 @@ def step_own(job, win, old, obj):
             gi.require_version("Atspi", "2.0")
             from gi.repository import Atspi
             key = clean(job.get("key"))
-            before = _text_of(obj) if obj is not None else None
+            before = _raw_text_of(obj) if obj is not None else None
             focused = True
             see = _see_ms(job)
             if obj is not None:
@@ -1902,7 +1942,7 @@ def step_own(job, win, old, obj):
                         back = _window_of(_core_focus_id()) == pre.get("user")
                         focused = bool(cur is not None and _state(cur, "FOCUSED") and back)
                 if old["role"] == "field" and not focused:
-                    state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": before}
+                    state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                     return _own_finish(job, win, pre, state, o)
             o.begin()
             o.focus(wid)
@@ -1916,14 +1956,14 @@ def step_own(job, win, old, obj):
             sent = o.combo(key)
             time.sleep(0.12)
             cur = _resolve(old["id"]) if obj is not None else None
-            after = _text_of(cur) if cur is not None else before
+            after = _raw_text_of(cur) if cur is not None else before
             text_key = key in ("enter", "backspace", "delete", "space", "mod+a", "mod+l") or (len(key) == 1 and key not in ("tab",))
             changed = (after or "") != (before or "")
             if text_key:
                 did = bool(sent and changed)
             else:
                 did = bool(sent)
-            state["result"] = {"ok": bool(sent), "did": did, "value": after, "detail": "" if (text_key and changed) else "sent, not seen"}
+            state["result"] = {"ok": bool(sent), "did": did, "value": _shown_of(cur, after) if cur is not None else after, "detail": "" if (text_key and changed) else "sent, not seen"}
             return _own_finish(job, win, pre, state, o)
         if do == "scroll":
             amount = int(job.get("amount") or 0)
@@ -2315,12 +2355,13 @@ class _Overlay:
         frm, to = st["from"], st["to"]
         ms = _fly_ms(p, frm, to)
         now = time.monotonic()
-        t = max(0.0, min(1.0, (now - st["t0"]) / (ms / 1000.0)))
+        still = not animations_on()
+        t = 1.0 if still else max(0.0, min(1.0, (now - st["t0"]) / (ms / 1000.0)))
         pos = _point_at(p, frm, to, t)
         tipx, tipy, tilt = pos["x"], pos["y"], pos["tilt"]
         scale = 1.0
         ripple = None
-        if st.get("press_t0"):
+        if (not still) and st.get("press_t0"):
             el = (now - st["press_t0"]) * 1000.0
             pr = p.get("press") or {}
             if el < float(pr.get("ms", 110)):
@@ -2346,13 +2387,14 @@ class _Overlay:
         spacing = float(tail.get("spacingMs", 16))
         tw = float(tail.get("width", 5))
         tail_pts = []
-        for k in range(1, dots + 1):
-            tk = t - k * spacing / ms
-            if tk <= 0:
-                continue
-            tp = _point_at(p, frm, to, tk)
-            rr = max(1.2, tw / 2.0 * (1.0 - k / (dots + 1.0)))
-            tail_pts.append((tp["x"] + left, tp["y"] + top, rr, k / (dots + 1.0)))
+        if not still:
+            for k in range(1, dots + 1):
+                tk = t - k * spacing / ms
+                if tk <= 0:
+                    continue
+                tp = _point_at(p, frm, to, tk)
+                rr = max(1.2, tw / 2.0 * (1.0 - k / (dots + 1.0)))
+                tail_pts.append((tp["x"] + left, tp["y"] + top, rr, k / (dots + 1.0)))
         # ── shape mask: everything drawn this frame is visible, nothing else ──
         X.XSetForeground(dpy, self.gc, 0)
         X.XFillRectangle(dpy, self.pm, self.gc, 0, 0, w, h)
@@ -2433,8 +2475,84 @@ def _pointer_plan(win, job, control_place=None):
     return p, [float(frm[0]), float(frm[1])], [cx, cy]
 
 
+_ANIM_UNSET = object()
+_ANIMATIONS = None
+_ANIM_ASKED = False
+
+
+def _parse_on_off(text):
+    t = str(text or "").strip().strip("'\"").lower()
+    if t in ("false", "0", "off", "no"):
+        return False
+    if t in ("true", "1", "on", "yes"):
+        return True
+    return None
+
+
+def _ask_gsettings_animations():
+    """GNOME's switch. At most one second; no answer is None."""
+    try:
+        r = subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"],
+            capture_output=True, text=True, timeout=1,
+        )
+        if r.returncode == 0:
+            return _parse_on_off(r.stdout)
+    except Exception:
+        return None
+    return None
+
+
+def _ask_gtk_animations():
+    """GTK's gtk-enable-animations, which also reads gtk-3.0/settings.ini."""
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+        settings = Gtk.Settings.get_default()
+        if settings is None:
+            return None
+        return bool(settings.get_property("gtk-enable-animations"))
+    except Exception:
+        return None
+
+
+def ask_animations(gsettings=_ANIM_UNSET, gtk=_ANIM_UNSET):
+    """Once, at helper start. Pretend sources are for tests without a desktop."""
+    g = _ask_gsettings_animations() if gsettings is _ANIM_UNSET else gsettings
+    if g is not None:
+        return bool(g)
+    k = _ask_gtk_animations() if gtk is _ANIM_UNSET else gtk
+    if k is not None:
+        return bool(k)
+    return True
+
+
+def animations_on():
+    global _ANIMATIONS, _ANIM_ASKED
+    if not _ANIM_ASKED:
+        _ANIMATIONS = ask_animations()
+        _ANIM_ASKED = True
+    return bool(_ANIMATIONS)
+
+
+def _pointer_asked(job):
+    p = job.get("pointer")
+    return isinstance(p, dict) and isinstance(p.get("arrow"), dict)
+
+
+def _untouched_detail(job, flew, at):
+    if flew:
+        return "Nothing was touched."
+    if not _pointer_asked(job):
+        return "Nothing was touched. No pointer was asked for."
+    if (not animations_on()) and at is not None:
+        return "Nothing was touched. Animations are switched off, so the pointer didn't fly."
+    return "Nothing was touched. The pointer can't be drawn here."
+
+
 def _show_pointer(win, job, control_place=None, wait=True):
-    """Draw the pointer flying to the control. Returns (flew, at) after landing."""
+    """Draw the pointer. Returns (flew, at). Animations off: the arrow stands, flew is false."""
     plan = _pointer_plan(win, job, control_place)
     if plan is None:
         return False, None
@@ -2444,9 +2562,14 @@ def _show_pointer(win, job, control_place=None, wait=True):
             return False, None
     except Exception:
         return False, None
+    at = [int(to[0]), int(to[1])]
+    if not animations_on():
+        if wait:
+            time.sleep(0.05)
+        return False, at
     if wait:
         time.sleep((_fly_ms(p, frm, to) + 40.0) / 1000.0)
-    return True, [int(to[0]), int(to[1])]
+    return True, at
 
 
 def _window_node(win):
@@ -2530,7 +2653,7 @@ def handle_step(job):
     if mode == "fly":
         flew, at = _show_pointer(win, job, (control or {}).get("place"))
         base.update({"ok": True, "way": "own", "did": False, "flew": flew, "at": at,
-                     "detail": "Nothing was touched." if flew else "Nothing was touched. The pointer isn't drawn on Linux yet."})
+                     "detail": _untouched_detail(job, flew, at)})
         return base
     # press and scroll may name no control: the key goes to the window, the
     # wheel turns in its middle.
@@ -2575,8 +2698,8 @@ def handle_step(job):
         else:
             continue
         last = r
-        if flew:
-            r["flew"] = True
+        r["flew"] = bool(flew)
+        if at is not None:
             r["at"] = at
         r["ms"] = int((time.monotonic() - starts) * 1000)
         if r.get("ok") and r.get("did"):
@@ -2695,11 +2818,11 @@ def step_front(job, win, old, obj):
             else:
                 text = str(job.get("text") or "")
                 clear = bool(job.get("clear"))
-                before = _text_of(obj)
+                before = _type_before(obj)
                 if not grab():
-                    ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": before}
+                    ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 elif _active_window() != wid:
-                    ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": before}
+                    ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
                 else:
                     ok = True
                     if clear:
@@ -2710,23 +2833,23 @@ def step_front(job, win, old, obj):
                         end = time.monotonic() + see / 1000.0
                         while True:
                             cur = _resolve(old["id"])
-                            seen = _text_of(cur) if cur is not None else None
-                            empty = seen is not None and not seen.strip()
+                            seen = _raw_text_of(cur) if cur is not None else None
+                            empty = _field_empty(cur, seen)
                             if empty or time.monotonic() >= end:
                                 break
                             time.sleep(0.08)
                         if not empty:
-                            ans = {"ok": False, "reason": "no_way", "did": False, "detail": "The field didn't become empty; nothing was typed.", "value": seen}
+                            ans = {"ok": False, "reason": "no_way", "did": False, "detail": "The field didn't become empty; nothing was typed.", "value": _shown_of(cur, seen)}
                         elif not text:
-                            ans = {"ok": ok, "did": True, "value": seen, "left": None, "detail": ""}
+                            ans = {"ok": ok, "did": True, "value": _shown_of(cur, seen), "left": None, "detail": ""}
                     for i in range(0, len(text), 40):
                         if ans is not None:
                             break
                         if _stop(job):
-                            ans = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped.", "value": before}
+                            ans = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped.", "value": _shown_of(obj, before)}
                             break
                         if _active_window() != wid:
-                            ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": before}
+                            ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": _shown_of(obj, before)}
                             break
                         if not focused_now():
                             ok = False
@@ -2740,7 +2863,7 @@ def step_front(job, win, old, obj):
                         seen = None
                         while time.monotonic() < end:
                             cur = _resolve(old["id"])
-                            seen = _text_of(cur) if cur is not None else None
+                            seen = _raw_text_of(cur) if cur is not None else None
                             if clear:
                                 good = _exact_text(seen, text)
                             else:
@@ -2753,26 +2876,26 @@ def step_front(job, win, old, obj):
                         entered = None
                         if job.get("enter") and did and not _stop(job):
                             if _active_window() != wid:
-                                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": seen}
+                                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": _shown_of(cur, seen)}
                             elif not focused_now():
-                                ans = {"ok": ok, "did": did, "value": seen, "left": False, "entered": False, "detail": "The field didn't say it had the focus; no Enter was sent."}
+                                ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The field didn't say it had the focus; no Enter was sent."}
                             else:
                                 r = subprocess.run(["xdotool", "key", "Return"], capture_output=True, text=True, timeout=5)
                                 if r.returncode != 0:
-                                    ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": seen, "left": False, "entered": False}
+                                    ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": _shown_of(cur, seen), "left": False, "entered": False}
                                 else:
                                     entered = True
                                     lend = time.monotonic() + 1.5
                                     left = False
                                     while time.monotonic() < lend:
                                         cur = _resolve(old["id"])
-                                        now_text = _text_of(cur) if cur is not None else None
+                                        now_text = _raw_text_of(cur) if cur is not None else None
                                         if now_text is not None and text not in now_text:
                                             left = True
                                             break
                                         time.sleep(0.08)
                         if ans is None:
-                            ans = {"ok": ok, "did": did, "value": seen, "left": left, "detail": "" if did else "The text didn't read back from the field."}
+                            ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": left, "detail": "" if did else "The text didn't read back from the field."}
                             if job.get("enter"):
                                 ans["entered"] = bool(entered)
         elif do == "press":
@@ -2785,7 +2908,7 @@ def step_front(job, win, old, obj):
             elif _active_window() != wid:
                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
             else:
-                before_val = _text_of(obj) if is_field else None
+                before_val = _raw_text_of(obj) if is_field else None
                 ret = subprocess.run(["xdotool", "key", key], capture_output=True, text=True, timeout=5)
                 accepted = ret.returncode == 0
                 time.sleep(0.12)
@@ -2793,7 +2916,7 @@ def step_front(job, win, old, obj):
                 text_key = k in ("enter", "backspace", "delete", "space", "mod+a", "mod+l") or len(k) == 1
                 if is_field:
                     cur = _resolve(old["id"])
-                    after_val = _text_of(cur) if cur is not None else before_val
+                    after_val = _raw_text_of(cur) if cur is not None else before_val
                 else:
                     after_val = None
                 changed = before_val is not None and (after_val or "") != (before_val or "")
@@ -2803,7 +2926,7 @@ def step_front(job, win, old, obj):
                 else:
                     did = bool(accepted)
                     detail = "sent, not seen"
-                ans = {"ok": bool(accepted), "did": did, "value": after_val, "detail": detail if accepted else "The key wasn't sent."}
+                ans = {"ok": bool(accepted), "did": did, "value": _shown_of(cur, after_val) if is_field else after_val, "detail": detail if accepted else "The key wasn't sent."}
         elif do == "scroll":
             # The front is already ours; scroll with the second pointer's wheel
             # (never the user's mouse) and read back what moved.
@@ -2958,11 +3081,11 @@ def _front_hyprland(job, win, old, obj):
             else:
                 text = str(job.get("text") or "")
                 clear = bool(job.get("clear"))
-                before = _text_of(obj)
+                before = _type_before(obj)
                 if not grab():
-                    ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": before}
+                    ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 elif not front():
-                    ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": before}
+                    ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
                 else:
                     ok = True
                     if clear:
@@ -2973,15 +3096,15 @@ def _front_hyprland(job, win, old, obj):
                         end = time.monotonic() + see / 1000.0
                         while True:
                             cur = _resolve(old["id"])
-                            seen = _text_of(cur) if cur is not None else None
-                            empty = seen is not None and not seen.strip()
+                            seen = _raw_text_of(cur) if cur is not None else None
+                            empty = _field_empty(cur, seen)
                             if empty or time.monotonic() >= end:
                                 break
                             time.sleep(0.08)
                         if not empty:
-                            ans = {"ok": False, "reason": "no_way", "did": False, "detail": "The field didn't become empty; nothing was typed.", "value": seen}
+                            ans = {"ok": False, "reason": "no_way", "did": False, "detail": "The field didn't become empty; nothing was typed.", "value": _shown_of(cur, seen)}
                         elif not text:
-                            ans = {"ok": ok, "did": True, "value": seen, "left": None, "detail": ""}
+                            ans = {"ok": ok, "did": True, "value": _shown_of(cur, seen), "left": None, "detail": ""}
                     for i in range(0, len(text), 40):
                         if ans is not None:
                             break
@@ -2996,7 +3119,7 @@ def _front_hyprland(job, win, old, obj):
                     seen = None
                     while time.monotonic() < end:
                         cur = _resolve(old["id"])
-                        seen = _text_of(cur) if cur is not None else None
+                        seen = _raw_text_of(cur) if cur is not None else None
                         if clear:
                             good = _exact_text(seen, text)
                         else:
@@ -3009,24 +3132,24 @@ def _front_hyprland(job, win, old, obj):
                     entered = None
                     if job.get("enter") and did and not _stop(job):
                         if not front() or not focused_now():
-                            ans = {"ok": ok, "did": did, "value": seen, "left": False, "entered": False, "detail": "The window or the field lost the focus; no Enter was sent."}
+                            ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The window or the field lost the focus; no Enter was sent."}
                         else:
                             r = subprocess.run(["wtype", "-k", "Return"], capture_output=True, text=True, timeout=5)
                             if r.returncode != 0:
-                                ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": seen, "left": False, "entered": False}
+                                ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": _shown_of(cur, seen), "left": False, "entered": False}
                             else:
                                 entered = True
                                 lend = time.monotonic() + 1.5
                                 left = False
                                 while time.monotonic() < lend:
                                     cur = _resolve(old["id"])
-                                    now_text = _text_of(cur) if cur is not None else None
+                                    now_text = _raw_text_of(cur) if cur is not None else None
                                     if now_text is not None and text not in now_text:
                                         left = True
                                         break
                                     time.sleep(0.08)
                     if ans is None:
-                        ans = {"ok": ok, "did": did, "value": seen, "left": left, "detail": "" if did else "The text didn't read back from the field."}
+                        ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": left, "detail": "" if did else "The text didn't read back from the field."}
                         if job.get("enter"):
                             ans["entered"] = bool(entered)
         elif do == "press":
@@ -3040,7 +3163,7 @@ def _front_hyprland(job, win, old, obj):
             elif not front():
                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
             else:
-                before_val = _text_of(obj) if is_field else None
+                before_val = _raw_text_of(obj) if is_field else None
                 if key.startswith("mod+") and len(key) == 5:
                     r = subprocess.run(["wtype", "-M", "ctrl", key[4], "-m", "ctrl"], capture_output=True, text=True, timeout=5)
                 elif key in names:
@@ -3053,13 +3176,13 @@ def _front_hyprland(job, win, old, obj):
                 time.sleep(0.12)
                 if is_field:
                     cur = _resolve(old["id"])
-                    after_val = _text_of(cur) if cur is not None else before_val
+                    after_val = _raw_text_of(cur) if cur is not None else before_val
                 else:
                     after_val = None
                 changed = before_val is not None and (after_val or "") != (before_val or "")
                 text_key = key in ("enter", "backspace", "delete", "space", "mod+a", "mod+l") or len(key) == 1
                 did = bool(accepted and changed) if (text_key and is_field) else bool(accepted)
-                ans = {"ok": bool(accepted), "did": did, "value": after_val, "detail": ("sent, not seen" if not (text_key and is_field and changed) else "") if accepted else "The key wasn't sent."}
+                ans = {"ok": bool(accepted), "did": did, "value": _shown_of(cur, after_val) if is_field else after_val, "detail": ("sent, not seen" if not (text_key and is_field and changed) else "") if accepted else "The key wasn't sent."}
         else:
             ans = {"ok": False, "reason": "no_way", "did": False, "detail": "Only keyboard steps are available with the front way on Hyprland."}
     except Exception as e:
@@ -3125,31 +3248,31 @@ def _front_gnome(job, win, old, obj):
             else:
                 text = str(job.get("text") or "")
                 clear = bool(job.get("clear"))
-                before = _text_of(obj)
+                before = _type_before(obj)
                 if not grab():
-                    ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": before}
+                    ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 elif not active():
-                    ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": before}
+                    ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
                 else:
                     ok = True
                     if clear:
                         rp = _portal_ask({"id": 1, "do": "clear"})
                         if not rp.get("ok"):
-                            ans = {"ok": False, "reason": rp.get("reason") or "not_allowed", "did": False, "detail": rp.get("detail") or "GNOME's portal didn't allow typing.", "value": before}
+                            ans = {"ok": False, "reason": rp.get("reason") or "not_allowed", "did": False, "detail": rp.get("detail") or "GNOME's portal didn't allow typing.", "value": _shown_of(obj, before)}
                         else:
                             seen = None
                             end = time.monotonic() + see / 1000.0
                             while True:
                                 cur = _resolve(old["id"])
-                                seen = _text_of(cur) if cur is not None else None
-                                empty = seen is not None and not seen.strip()
+                                seen = _raw_text_of(cur) if cur is not None else None
+                                empty = _field_empty(cur, seen)
                                 if empty or time.monotonic() >= end:
                                     break
                                 time.sleep(0.08)
                             if not empty:
-                                ans = {"ok": False, "reason": "no_way", "did": False, "detail": "The field didn't become empty; nothing was typed.", "value": seen}
+                                ans = {"ok": False, "reason": "no_way", "did": False, "detail": "The field didn't become empty; nothing was typed.", "value": _shown_of(cur, seen)}
                             elif not text:
-                                ans = {"ok": ok, "did": True, "value": seen, "left": None, "detail": ""}
+                                ans = {"ok": ok, "did": True, "value": _shown_of(cur, seen), "left": None, "detail": ""}
                     if ans is None:
                         for i in range(0, len(text), 40):
                             if _stop(job) or not active():
@@ -3157,14 +3280,14 @@ def _front_gnome(job, win, old, obj):
                                 break
                             rp = _portal_ask({"id": 2, "do": "text", "text": text[i:i + 40]})
                             if not rp.get("ok"):
-                                ans = {"ok": False, "reason": rp.get("reason") or "not_allowed", "did": False, "detail": rp.get("detail") or "GNOME's portal didn't allow typing.", "value": before}
+                                ans = {"ok": False, "reason": rp.get("reason") or "not_allowed", "did": False, "detail": rp.get("detail") or "GNOME's portal didn't allow typing.", "value": _shown_of(obj, before)}
                                 break
                         if ans is None:
                             end = time.monotonic() + see / 1000.0
                             seen = None
                             while time.monotonic() < end:
                                 cur = _resolve(old["id"])
-                                seen = _text_of(cur) if cur is not None else None
+                                seen = _raw_text_of(cur) if cur is not None else None
                                 if clear:
                                     good = _exact_text(seen, text)
                                 else:
@@ -3177,24 +3300,24 @@ def _front_gnome(job, win, old, obj):
                             entered = None
                             if job.get("enter") and did and not _stop(job):
                                 if not active() or not focused_now():
-                                    ans = {"ok": ok, "did": did, "value": seen, "left": False, "entered": False, "detail": "The window or the field lost the focus; no Enter was sent."}
+                                    ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The window or the field lost the focus; no Enter was sent."}
                                 else:
                                     rp = _portal_ask({"id": 3, "do": "key", "key": "enter"})
                                     if not rp.get("ok"):
-                                        ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": seen, "left": False, "entered": False}
+                                        ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": _shown_of(cur, seen), "left": False, "entered": False}
                                     else:
                                         entered = True
                                         lend = time.monotonic() + 1.5
                                         left = False
                                         while time.monotonic() < lend:
                                             cur = _resolve(old["id"])
-                                            now_text = _text_of(cur) if cur is not None else None
+                                            now_text = _raw_text_of(cur) if cur is not None else None
                                             if now_text is not None and text not in now_text:
                                                 left = True
                                                 break
                                             time.sleep(0.08)
                             if ans is None:
-                                ans = {"ok": ok, "did": did, "value": seen, "left": left, "detail": "" if did else "The text didn't read back from the field."}
+                                ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": left, "detail": "" if did else "The text didn't read back from the field."}
                                 if job.get("enter"):
                                     ans["entered"] = bool(entered)
         elif do == "press":
@@ -3207,7 +3330,7 @@ def _front_gnome(job, win, old, obj):
             elif not active():
                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
             else:
-                before_val = _text_of(obj) if is_field else None
+                before_val = _raw_text_of(obj) if is_field else None
                 if key.startswith("mod+"):
                     rp = _portal_ask({"id": 4, "do": "key", "key": key[4:]})
                 else:
@@ -3216,13 +3339,13 @@ def _front_gnome(job, win, old, obj):
                 time.sleep(0.12)
                 if is_field:
                     cur = _resolve(old["id"])
-                    after_val = _text_of(cur) if cur is not None else before_val
+                    after_val = _raw_text_of(cur) if cur is not None else before_val
                 else:
                     after_val = None
                 changed = before_val is not None and (after_val or "") != (before_val or "")
                 text_key = key in ("enter", "backspace", "delete", "space", "mod+a", "mod+l") or len(key) == 1
                 did = bool(accepted and changed) if (text_key and is_field) else bool(accepted)
-                ans = {"ok": bool(accepted), "did": did, "value": after_val, "detail": (("sent, not seen" if not (text_key and is_field and changed) else "") if accepted else (rp.get("detail") or "The key wasn't sent."))}
+                ans = {"ok": bool(accepted), "did": did, "value": _shown_of(cur, after_val) if is_field else after_val, "detail": (("sent, not seen" if not (text_key and is_field and changed) else "") if accepted else (rp.get("detail") or "The key wasn't sent."))}
         else:
             ans = {"ok": False, "reason": "no_way", "did": False, "detail": "Only keyboard steps are available with the front way on GNOME."}
     except Exception as e:
@@ -3328,6 +3451,7 @@ def _command_for(program):
 
 
 def main():
+    animations_on()
     for line in sys.stdin:
         line = line.strip()
         if not line:
