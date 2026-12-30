@@ -158,6 +158,8 @@ test("linux: helper sources exist and never write a fixed true for flew, did, le
   assert.ok(/Ctrl\+Shift\+U|0xFFE3/.test(py), "unicode entry is present");
   assert.equal(py.includes('"mousemove"') || py.includes("'mousemove'"), false, "no code moves the user's mouse (front uses AT-SPI focus)");
   assert.ok(py.includes("waitQuietMs"), "the front way waits for the user's pause");
+  assert.ok(py.includes("def _see_ms"), "seeMs is read for focus and read-back waits");
+  assert.ok(py.includes('"entered"'), "entered is reported with enter:true");
 });
 
 // ── live in Ubuntu on our own windows ────────────────────────────────────────
@@ -344,6 +346,19 @@ test("live: the user types in the front GTK window while own types into the one 
     assert.equal(read(bOut), "fresh-\u00e9", "clear replaced B's text");
     assert.equal(read(aOut), "before-" + userText + "again-", "the front window kept the letters during clear+type");
 
+    // enter:true with seeMs: the text is read back, Enter is pressed, entered and left are reported.
+    const r3 = await ask({
+      mode: "step", do: "type", window: B.window,
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      text: "enter-me", clear: true, enter: true, ways: ["own"], seeMs: 5000, quietMs: 2000, waitQuietMs: 0,
+      stop: join(dir, "no-stop"), timeoutMs: 12000,
+    });
+    await sleep(200);
+    assert.equal(r3.ok, true, `enter answer: ${JSON.stringify(r3)}`);
+    assert.equal(r3.did, true);
+    assert.equal(r3.entered, true, "Enter was pressed after the text was seen");
+    assert.equal(r3.left, false, "a plain entry keeps its text, so left is false");
+
     const helperDone = new Promise((done) => helper.on("exit", done));
     helper.stdin.end();
     const rc = await helperDone;
@@ -477,6 +492,21 @@ test("live: front waits for the user's pause, types by keyboard, reads back and 
     assert.equal(xdo(["getactivewindow"]).stdout.trim(), widA, "the user's window is in front again");
     assert.equal(xdo(["getmouselocation"]).stdout.trim(), ptr0, "the real mouse never moved");
     assert.equal(read(aOut), "before-typing-", "the user's window kept its text");
+
+    // enter:true through the front way: entered true and left measured on the same field.
+    await sleep(1700);
+    const r2 = await ask({
+      mode: "step", do: "type", window: B.window, control: ctl, text: "go", clear: true, enter: true,
+      ways: ["front"], seeMs: 5000, quietMs: 1500, waitQuietMs: 5000, stop: join(dir, "no-stop"), timeoutMs: 12000,
+    });
+    await sleep(250);
+    assert.equal(r2.ok, true, `front enter answer: ${JSON.stringify(r2)}`);
+    assert.equal(r2.did, true);
+    assert.equal(r2.entered, true, "Enter was pressed after the text was seen");
+    assert.equal(r2.left, false, "a plain entry keeps its text, so left is false");
+    assert.equal(r2.gaveBack, true, "the front was given back after Enter");
+    assert.equal(xdo(["getactivewindow"]).stdout.trim(), widA, "the user's window is in front again after Enter");
+    assert.equal(xdo(["getmouselocation"]).stdout.trim(), ptr0, "the real mouse never moved");
 
     const helperDone = new Promise((done) => helper.on("exit", done));
     helper.stdin.end();

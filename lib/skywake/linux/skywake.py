@@ -680,6 +680,16 @@ def _stop(job):
     return bool(job.get("stop")) and os.path.exists(job["stop"])
 
 
+def _see_ms(job):
+    """How long to wait for the focus or the text to show: seeMs, 2500 when
+    the job doesn't say it (docs/skywake.md, "step")."""
+    try:
+        v = int(job.get("seeMs") or 2500)
+    except Exception:
+        v = 2500
+    return max(1, min(v, 120000))
+
+
 def _idle_ms():
     """How long since the last real key or mouse input, in ms; None if unknown.
 
@@ -979,7 +989,7 @@ def step_direct(job, win, old, obj):
                 Atspi.EditableText.insert_text(obj, len(before), text, len(text))
         except Exception as e:
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "The field took no text from the accessibility service: %s" % str(e)[:80]}, base)
-        end = time.monotonic() + 2.5
+        end = time.monotonic() + _see_ms(job)
         seen = None
         while time.monotonic() < end:
             seen = _text_of(obj)
@@ -1455,6 +1465,7 @@ def step_own(job, win, old, obj):
             text = str(job.get("text") or "")
             clear = bool(job.get("clear"))
             before = _text_of(obj)
+            see = _see_ms(job)
             # The field itself must say it has the focus (AT-SPI FOCUSED is the
             # focus inside the program). When it already does, nothing is asked.
             # Measured on GTK 3: grab_focus on a background window makes GTK ask
@@ -1467,7 +1478,7 @@ def step_own(job, win, old, obj):
                     Atspi.Component.grab_focus(obj)
                 except Exception:
                     pass
-                end = time.monotonic() + 0.8
+                end = time.monotonic() + see / 1000.0
                 while time.monotonic() < end:
                     cur = _resolve(old["id"])
                     if cur is not None and _state(cur, "FOCUSED"):
@@ -1500,7 +1511,7 @@ def step_own(job, win, old, obj):
                 o.select_all()
                 o.key("backspace")
                 seen = None
-                end = time.monotonic() + 2.5
+                end = time.monotonic() + see / 1000.0
                 while time.monotonic() < end:
                     cur = _resolve(old["id"])
                     seen = _text_of(cur) if cur is not None else None
@@ -1527,7 +1538,7 @@ def step_own(job, win, old, obj):
                 if not o.type(text[i:i + 40]):
                     ok = False
                     break
-            end = time.monotonic() + 2.5
+            end = time.monotonic() + see / 1000.0
             seen = None
             while time.monotonic() < end:
                 cur = _resolve(old["id"])
@@ -1541,11 +1552,19 @@ def step_own(job, win, old, obj):
                 time.sleep(0.08)
             did = (seen == text if text else (seen is not None and not seen.strip())) if clear else (seen is not None and text in seen and (seen != before or not text))
             left = None
+            entered = None
             if job.get("enter") and did and not _stop(job):
                 if not pre["in_target"] and _focus_in(wid):
                     state["took"] = True
                     state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": seen}
                     return _own_finish(job, win, pre, state, o)
+                cur = _resolve(old["id"])
+                if cur is None or not _state(cur, "FOCUSED"):
+                    # The text is in the field, but it doesn't say it has the
+                    # focus: no Enter. entered:false makes the core press Send.
+                    state["result"] = {"ok": ok, "did": did, "value": seen, "left": False, "entered": False, "detail": "The field didn't say it had the focus; no Enter was sent."}
+                    return _own_finish(job, win, pre, state, o)
+                entered = True
                 o.key("enter")
                 lend = time.monotonic() + 1.5
                 left = False
@@ -1556,7 +1575,10 @@ def step_own(job, win, old, obj):
                         left = True
                         break
                     time.sleep(0.08)
-            state["result"] = {"ok": ok, "did": did, "value": seen, "left": left, "detail": "" if did else "The text didn't read back from the field."}
+            res = {"ok": ok, "did": did, "value": seen, "left": left, "detail": "" if did else "The text didn't read back from the field."}
+            if job.get("enter"):
+                res["entered"] = bool(entered)
+            state["result"] = res
             return _own_finish(job, win, pre, state, o)
         if do == "click":
             state["clicked"] = True
@@ -1585,6 +1607,7 @@ def step_own(job, win, old, obj):
             key = clean(job.get("key"))
             before = _text_of(obj) if obj is not None else None
             focused = True
+            see = _see_ms(job)
             if obj is not None:
                 cur = _resolve(old["id"])
                 focused = cur is not None and _state(cur, "FOCUSED")
@@ -1593,7 +1616,7 @@ def step_own(job, win, old, obj):
                         Atspi.Component.grab_focus(obj)
                     except Exception:
                         pass
-                    end = time.monotonic() + 0.8
+                    end = time.monotonic() + see / 1000.0
                     while time.monotonic() < end:
                         cur = _resolve(old["id"])
                         if cur is not None and _state(cur, "FOCUSED"):
@@ -1700,6 +1723,8 @@ def _own_finish(job, win, pre, state, o):
     if extra:
         result["detail"] = (str(result.get("detail") or "") + " " + " ".join(extra)).strip()
     result["frontStayed"] = front_stayed
+    if job.get("enter") and "entered" not in result:
+        result["entered"] = False
     return _answer(job, result, {"way": "own", "flew": False, "at": None, "ms": 0})
 
 
@@ -1844,6 +1869,7 @@ def step_front(job, win, old, obj):
     if disp != "x11":
         return _answer(job, {"ok": False, "reason": "no_way", "detail": "The front way on Wayland isn't wired in this build yet."}, base)
     wid = _x_window_id(win["window"])
+    see = _see_ms(job)
     # Wait for the user's pause ANYWHERE before taking the front: global idle
     # >= quietMs, up to waitQuietMs, else user_active.
     quiet = max(1, int(job.get("quietMs") or 2000))
@@ -1878,11 +1904,13 @@ def step_front(job, win, old, obj):
             return bool(cur is not None and _state(cur, "FOCUSED"))
 
         def grab():
+            if focused_now():
+                return True
             try:
                 Atspi.Component.grab_focus(obj)
             except Exception:
                 pass
-            end = time.monotonic() + 0.8
+            end = time.monotonic() + see / 1000.0
             while time.monotonic() < end:
                 if focused_now():
                     return True
@@ -1955,7 +1983,7 @@ def step_front(job, win, old, obj):
                             ok = False
                             break
                     if ans is None:
-                        end = time.monotonic() + 2.5
+                        end = time.monotonic() + see / 1000.0
                         seen = None
                         while time.monotonic() < end:
                             cur = _resolve(old["id"])
@@ -1969,14 +1997,18 @@ def step_front(job, win, old, obj):
                             time.sleep(0.08)
                         did = (seen == text if text else (seen is not None and not seen.strip())) if clear else (seen is not None and text in seen and (seen != before or not text))
                         left = None
+                        entered = None
                         if job.get("enter") and did and not _stop(job):
                             if _active_window() != wid:
                                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": seen}
+                            elif not focused_now():
+                                ans = {"ok": ok, "did": did, "value": seen, "left": False, "entered": False, "detail": "The field didn't say it had the focus; no Enter was sent."}
                             else:
                                 r = subprocess.run(["xdotool", "key", "Return"], capture_output=True, text=True, timeout=5)
                                 if r.returncode != 0:
-                                    ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": seen, "left": False}
+                                    ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": seen, "left": False, "entered": False}
                                 else:
+                                    entered = True
                                     lend = time.monotonic() + 1.5
                                     left = False
                                     while time.monotonic() < lend:
@@ -1988,6 +2020,8 @@ def step_front(job, win, old, obj):
                                         time.sleep(0.08)
                         if ans is None:
                             ans = {"ok": ok, "did": did, "value": seen, "left": left, "detail": "" if did else "The text didn't read back from the field."}
+                            if job.get("enter"):
+                                ans["entered"] = bool(entered)
         elif do == "press":
             key = _key_of(job.get("key"))
             is_field = obj is not None and old is not None and old.get("role") == "field"
@@ -2026,6 +2060,9 @@ def step_front(job, win, old, obj):
             _set_active(previous)
             time.sleep(0.1)
     gave = previous == 0 or _active_window() == previous
+    if job.get("enter") and isinstance(ans, dict) and "entered" not in ans:
+        ans = dict(ans)
+        ans["entered"] = False
     out = _answer(job, ans, base)
     out["frontStayed"] = False
     out["gaveBack"] = gave
