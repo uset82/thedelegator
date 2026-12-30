@@ -530,7 +530,9 @@ def _control(o, pid, indices, frame):
     if role == "text":
         return None
     name = str(o.get_name() or "")
-    if len(name) > 96 or PRIVATE.search(name):
+    # A password field is shown as such, with no value. Its name may well be
+    # "Password"; only other controls' names are hidden when they look secret.
+    if len(name) > 96 or (not secret and PRIVATE.search(name)):
         return None
     attrs = _attrs(o)
     ext = _ext(o)
@@ -545,7 +547,7 @@ def _control(o, pid, indices, frame):
     if role in ("button", "link", "check", "radio", "tab", "menu", "item", "combo", "slider"):
         can = ["press"]
     if role == "field":
-        can = ["press", "fill"]
+        can = ["press"] if secret else ["press", "fill"]
     if role == "check":
         value = _state(o, "CHECKED")
     if role == "radio":
@@ -554,7 +556,7 @@ def _control(o, pid, indices, frame):
         value = _state(o, "SELECTED")
     return {
         "id": _id_of(pid, indices), "role": role, "name": name if role != "field" else (name or attrs.get("placeholder-text", "") or ""),
-        "hint": _attrs(o).get("placeholder-text", "") or (str(o.get_description()) if o.get_description() else ""),
+        "hint": attrs.get("placeholder-text", "") or attrs.get("placeholder", "") or (str(o.get_description()) if o.get_description() else ""),
         "key": attrs.get("id", ""), "value": None if secret else value,
         "place": rel, "on": bool(enabled), "focused": _state(o, "FOCUSED"), "secret": secret, "can": can,
     }
@@ -948,7 +950,7 @@ def _pick_action(o, press_only=False):
         except Exception:
             names.append("")
     for i, name in enumerate(names):
-        if name in ("click", "press", "activate", "toggle"):
+        if name in ("click", "press", "activate", "toggle", "check", "uncheck"):
             return i
     if not press_only and n == 1:
         return 0
@@ -971,7 +973,21 @@ def step_direct(job, win, old, obj):
             took = bool(Atspi.Action.do_action(obj, idx))
         except Exception as e:
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "The press failed: %s" % str(e)[:80]}, base)
-        time.sleep(0.15)
+        time.sleep(0.12)
+        if old is not None and old.get("role") in ("check", "radio"):
+            # A check box changed: read the state again, up to seeMs.
+            before_val = bool(old.get("value"))
+            end = time.monotonic() + _see_ms(job) / 1000.0
+            changed = False
+            while True:
+                cur = _resolve(old["id"])
+                changed = cur is not None and bool(_state(cur, "CHECKED")) != before_val
+                if changed or time.monotonic() >= end:
+                    break
+                time.sleep(0.06)
+            did = bool(took and changed)
+            detail = "pressed by the accessibility service" if did else ("The box didn't change." if took else "The accessibility service didn't take the press.")
+            return _answer(job, {"ok": bool(took), "did": did, "detail": detail}, base)
         return _answer(job, {"ok": bool(took), "did": bool(took), "detail": "pressed by the accessibility service" if took else "The accessibility service didn't take the press."}, base)
     if do == "type":
         if job.get("enter"):
@@ -984,12 +1000,15 @@ def step_direct(job, win, old, obj):
         expected = text if clear else before + text
         try:
             if clear:
-                Atspi.EditableText.set_text_contents(obj, text)
+                took = Atspi.EditableText.set_text_contents(obj, text)
             else:
-                Atspi.EditableText.insert_text(obj, len(before), text, len(text))
+                took = Atspi.EditableText.insert_text(obj, len(before), text, len(text))
         except Exception as e:
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "The field took no text from the accessibility service: %s" % str(e)[:80]}, base)
-        end = time.monotonic() + _see_ms(job)
+        if took is False:
+            # Chromium's web inputs say no to EditableText: the next way can type.
+            return _answer(job, {"ok": False, "reason": "no_way", "detail": "The field took no text from the accessibility service; the next way can try."}, base)
+        end = time.monotonic() + _see_ms(job) / 1000.0
         seen = None
         while time.monotonic() < end:
             seen = _text_of(obj)
@@ -1412,10 +1431,12 @@ def _tree_signature(win, seconds=1.2):
                 role = node.get_role_name()
                 name = node.get_name() or ""
                 text = ""
-                try:
-                    text = Atspi.Text.get_text(node, 0, -1) or ""
-                except Exception:
-                    pass
+                if role not in ("password text",):
+                    # A password field is never read (Safety #4).
+                    try:
+                        text = Atspi.Text.get_text(node, 0, -1) or ""
+                    except Exception:
+                        pass
                 out.append((role, name, str(text)[:160]))
             except Exception:
                 return
@@ -1826,6 +1847,9 @@ def handle_step(job):
         cur = _control(obj, pid, [int(x) for x in str(control.get("id")).split(":")[1].split(".")], frame) if str(control.get("id")).split(":")[1].replace(".", "").isdigit() else None
         if cur is None or not _fit(control, cur):
             base.update({"ok": False, "reason": "changed", "detail": "The control moved or changed since the look."})
+            return base
+        if cur.get("secret"):
+            base.update({"ok": False, "reason": "forbidden", "detail": "That is a password field. SkyWake never reads or fills it."})
             return base
     ways = job.get("ways") or (["direct", "own", "front"] if status()["display"] == "x11" else ["direct", "front"])
     starts = time.monotonic()

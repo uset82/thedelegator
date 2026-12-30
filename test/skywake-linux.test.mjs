@@ -160,6 +160,8 @@ test("linux: helper sources exist and never write a fixed true for flew, did, le
   assert.ok(py.includes("waitQuietMs"), "the front way waits for the user's pause");
   assert.ok(py.includes("def _see_ms"), "seeMs is read for focus and read-back waits");
   assert.ok(py.includes('"entered"'), "entered is reported with enter:true");
+  assert.ok(py.includes("password text"), "password fields are recognised (and never read)");
+  assert.ok(py.includes('"forbidden"'), "a step on a password field is refused");
 });
 
 // ── live in Ubuntu on our own windows ────────────────────────────────────────
