@@ -156,6 +156,8 @@ test("linux: helper sources exist and never write a fixed true for flew, did, le
   assert.ok(py.includes("XISetFocus") || py.includes("XISetFocus"), "the master has its own focus");
   assert.ok(py.includes("Atspi"), "AT-SPI is used");
   assert.ok(/Ctrl\+Shift\+U|0xFFE3/.test(py), "unicode entry is present");
+  assert.equal(py.includes('"mousemove"') || py.includes("'mousemove'"), false, "no code moves the user's mouse (front uses AT-SPI focus)");
+  assert.ok(py.includes("waitQuietMs"), "the front way waits for the user's pause");
 });
 
 // ── live in Ubuntu on our own windows ────────────────────────────────────────
@@ -352,6 +354,135 @@ test("live: the user types in the front GTK window while own types into the one 
     assert.equal(read(aOut), "before-" + userText + "again-end", "the front window gets the user's letters after the helper ended");
     const focus2 = xdo(["getwindowfocus"]).stdout.trim();
     assert.equal(focus2, widA, "core focus is still the user's window after the helper ended");
+  } finally {
+    for (const p of procs) {
+      try {
+        p.kill();
+      } catch {}
+    }
+    if (helper) {
+      try {
+        helper.kill();
+      } catch {}
+    }
+    await sleep(150);
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  }
+});
+
+test("live: front waits for the user's pause, types by keyboard, reads back and gives the front back", { skip: !LIVE, timeout: 90000 }, async (t) => {
+  const tools = liveTools();
+  if (!tools.py || !tools.xdotool || !tools.display) {
+    t.skip(`needs python3+gi, xdotool and an X11 DISPLAY (${JSON.stringify(tools)})`);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "skywake-front-"));
+  const winPy = join(dir, "win.py");
+  writeFileSync(winPy, GTK_WINDOW);
+  const aOut = join(dir, "fa.txt");
+  const bOut = join(dir, "fb.txt");
+  const env = { ...process.env, GDK_BACKEND: "x11" };
+  delete env.WAYLAND_DISPLAY;
+  const xdo = (args) => spawnSync("xdotool", args, { encoding: "utf8", env });
+  const procs = [];
+  let helper = null;
+  try {
+    const launch = (name, out) => {
+      const p = spawn("python3", [winPy, name, out], { env, stdio: "ignore" });
+      procs.push(p);
+      return p;
+    };
+    launch("SW20-FB", bOut);
+    await sleep(700);
+    launch("SW20-FA", aOut);
+    await sleep(1500);
+    for (const p of procs) assert.equal(p.exitCode, null, "a GTK window ended early (is an X11 DISPLAY there?)");
+
+    helper = spawn(mod.helper().command, mod.helper().args, { env: { ...process.env, ...mod.helper().env }, stdio: ["pipe", "pipe", "pipe"] });
+    const queue = [];
+    createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
+    let seq = 0;
+    const ask = async (job) => {
+      helper.stdin.write(`${JSON.stringify({ v: 2, id: `f${++seq}`, ...job })}\n`);
+      const end = Date.now() + 12000;
+      while (Date.now() < end) {
+        if (queue.length) return JSON.parse(queue.shift());
+        await sleep(20);
+      }
+      throw new Error("helper gave no answer");
+    };
+    const read = (file) => {
+      try {
+        return readFileSync(file, "utf8");
+      } catch {
+        return "";
+      }
+    };
+    const find = async (title) => {
+      const end = Date.now() + 12000;
+      while (Date.now() < end) {
+        const r = await ask({ mode: "windows" });
+        const w = (r.windows ?? []).find((x) => x.title === title);
+        if (w) return w;
+        await sleep(150);
+      }
+      throw new Error(`window ${title} did not appear`);
+    };
+    const A = await find("SW20-FA");
+    const B = await find("SW20-FB");
+    const widA = A.window.split(":").pop();
+    assert.equal(xdo(["windowactivate", "--sync", widA]).status, 0);
+    await sleep(500);
+    xdo(["key", "ctrl+a", "BackSpace"]);
+    xdo(["type", "--delay", "40", "before-"]);
+    await sleep(350);
+    assert.equal(read(aOut), "before-", "the user's letters reach the front window");
+
+    const look = await ask({ mode: "look", window: B.window, most: 50, hidden: false, picture: null });
+    const field = (look.controls ?? []).find((c) => c.role === "field");
+    assert.ok(field, "the GTK entry is found as a field");
+    const ctl = { id: field.id, role: field.role, name: field.name, place: field.place };
+
+    // The user is typing in A: front must wait waitQuietMs, then say user_active and touch nothing.
+    const typing = spawn("xdotool", ["type", "--delay", "120", "typing-"], { env, stdio: "ignore" });
+    const typingDone = new Promise((done) => typing.on("exit", done));
+    await sleep(300);
+    const busy = await ask({
+      mode: "step", do: "type", window: B.window, control: ctl, text: "z", clear: false, enter: false,
+      ways: ["front"], quietMs: 2000, waitQuietMs: 350, stop: join(dir, "no-stop"), timeoutMs: 9000,
+    });
+    await typingDone;
+    await sleep(250);
+    assert.equal(busy.ok, false, `busy answer: ${JSON.stringify(busy)}`);
+    assert.equal(busy.reason, "user_active", "front waits for the user's pause anywhere");
+    assert.equal(read(bOut), "", "nothing was typed while the user was working");
+    assert.equal(read(aOut), "before-typing-", "the user's letters were untouched");
+    assert.equal(xdo(["getactivewindow"]).stdout.trim(), widA, "the user's window stayed in front");
+
+    const ptr0 = xdo(["getmouselocation"]).stdout.trim();
+    await sleep(1700); // the user pauses
+    const r = await ask({
+      mode: "step", do: "type", window: B.window, control: ctl, text: " front-ok", clear: false, enter: false,
+      ways: ["front"], quietMs: 1500, waitQuietMs: 5000, stop: join(dir, "no-stop"), timeoutMs: 12000,
+    });
+    await sleep(300);
+    assert.equal(r.ok, true, `front answer: ${JSON.stringify(r)}`);
+    assert.equal(r.way, "front");
+    assert.equal(r.did, true, "the text read back from B");
+    assert.equal(read(bOut), " front-ok", "B got the text");
+    assert.equal(r.gaveBack, true, "the front was given back");
+    assert.equal(r.frontStayed, false, "the front changed for the step");
+    assert.equal(xdo(["getactivewindow"]).stdout.trim(), widA, "the user's window is in front again");
+    assert.equal(xdo(["getmouselocation"]).stdout.trim(), ptr0, "the real mouse never moved");
+    assert.equal(read(aOut), "before-typing-", "the user's window kept its text");
+
+    const helperDone = new Promise((done) => helper.on("exit", done));
+    helper.stdin.end();
+    const rc = await helperDone;
+    helper = null;
+    assert.equal(rc, 0, "the helper ended cleanly when its input closed");
   } finally {
     for (const p of procs) {
       try {

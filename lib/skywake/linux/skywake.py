@@ -1832,11 +1832,32 @@ def handle_step(job):
 
 
 def step_front(job, win, old, obj):
+    """The front way on X11: wait for the user's pause anywhere, bring the window
+    to the front, do the step with the keyboard, give the front back.
+
+    The real mouse is NEVER moved (Safety #1): AT-SPI gives the control the
+    focus; a click that has no accessibility action uses the second pointer of
+    the own master, never xdotool mousemove.
+    """
     base = {"way": "front", "flew": False, "at": None, "ms": 0}
     disp = status()["display"]
     if disp != "x11":
         return _answer(job, {"ok": False, "reason": "no_way", "detail": "The front way on Wayland isn't wired in this build yet."}, base)
     wid = _x_window_id(win["window"])
+    # Wait for the user's pause ANYWHERE before taking the front: global idle
+    # >= quietMs, up to waitQuietMs, else user_active.
+    quiet = max(1, int(job.get("quietMs") or 2000))
+    wait_ms = max(0, int(job.get("waitQuietMs") or 0))
+    end_wait = time.monotonic() + wait_ms / 1000.0
+    while True:
+        if _stop(job):
+            return _answer(job, {"ok": False, "reason": "stopped", "detail": "It was stopped."}, base)
+        idle = _idle_ms()
+        if idle is None or idle >= quiet:
+            break
+        if time.monotonic() >= end_wait:
+            return _answer(job, {"ok": False, "reason": "user_active", "detail": "You are working at the keyboard or mouse. Nothing was touched."}, base)
+        time.sleep(0.08)
     previous = _active_window()
     for round_no in range(3):
         _set_active(wid)
@@ -1845,73 +1866,157 @@ def step_front(job, win, old, obj):
             break
     else:
         return _answer(job, {"ok": False, "reason": "not_in_front", "detail": "The system kept the window in the background."}, base)
-    # prove the focus: AT-SPI says the control has the focus (re-read after activation)
-    focused = False
-    end = time.monotonic() + 0.8
-    while time.monotonic() < end:
-        cur = _resolve(old["id"])
-        if cur is not None and _state(cur, "FOCUSED"):
-            focused = True
-            break
-        time.sleep(0.08)
     do = job.get("do")
     ans = None
     try:
-        if do == "click":
-            if not focused:
-                cur = _resolve(old["id"])
-                if old["role"] == "field":
-                    return _answer(job, {"ok": False, "reason": "no_way", "detail": "the box didn't take the focus"}, base)
-            sx, sy = _centre(win, old)
-            ret = subprocess.run(["xdotool", "mousemove", "--sync", str(sx), str(sy), "click", "1"], capture_output=True, text=True, timeout=5)
-            ans = {"ok": ret.returncode == 0, "did": ret.returncode == 0, "detail": "clicked with the front way"}
-        elif do == "type":
-            if job.get("enter"):
-                pass
-            text = str(job.get("text") or "")
-            before = _text_of(obj)
-            # Click the field to make sure it has the focus (only our target window is in front).
-            sx, sy = _centre(win, old)
-            subprocess.run(["xdotool", "mousemove", "--sync", str(sx), str(sy), "click", "1"], capture_output=True, text=True, timeout=5)
-            time.sleep(0.2)
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+
+        def focused_now():
             cur = _resolve(old["id"])
-            if cur is None or not _state(cur, "FOCUSED"):
-                return _answer(job, {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus"}, base)
-            ok = True
-            for i in range(0, len(text), 40):
-                if _stop(job):
-                    return _answer(job, {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped."}, base)
-                if _active_window() != wid:
-                    return _answer(job, {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed."}, base)
-                r = subprocess.run(["xdotool", "type", "--delay", "20", text[i:i + 40]], capture_output=True, text=True, timeout=10)
-                if r.returncode != 0:
-                    ok = False
-                    break
-            expected = text if job.get("clear") else before + text
-            if job.get("clear") and text:
-                # xdotool typed after the field's cursor; read back and accept only if it matches.
-                expected = text
-            end = time.monotonic() + 2.5
-            seen = None
+            return bool(cur is not None and _state(cur, "FOCUSED"))
+
+        def grab():
+            try:
+                Atspi.Component.grab_focus(obj)
+            except Exception:
+                pass
+            end = time.monotonic() + 0.8
             while time.monotonic() < end:
-                cur = _resolve(old["id"])
-                seen = _text_of(cur) if cur is not None else None
-                if seen == expected:
-                    break
-                time.sleep(0.08)
-            did = seen == expected
-            if job.get("enter") and did and not _stop(job):
-                if _active_window() != wid:
-                    return _answer(job, {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent."}, base)
-                subprocess.run(["xdotool", "key", "Return"], capture_output=True, text=True, timeout=5)
-            ans = {"ok": ok, "did": did, "value": seen, "detail": "" if did else "The text didn't read back from the field."}
+                if focused_now():
+                    return True
+                time.sleep(0.06)
+            return focused_now()
+
+        if do == "click":
+            if old.get("role") in ("field", "document"):
+                # A click on a field only means: give it the focus.
+                took = grab()
+                ans = {"ok": True, "did": took, "detail": "gave the field the focus" if took else "the box didn't take the focus"}
+            else:
+                idx = _pick_action(obj)
+                if idx is not None:
+                    try:
+                        took = bool(Atspi.Action.do_action(obj, idx))
+                    except Exception:
+                        took = False
+                    time.sleep(0.15)
+                    ans = {"ok": took, "did": took, "detail": "pressed by the accessibility service" if took else "The accessibility service didn't take the press."}
+                else:
+                    # No accessibility action: second pointer click; never the user's mouse.
+                    before_sig = _tree_signature(win)
+                    cur0 = _resolve(old["id"])
+                    before_checked = bool(_state(cur0, "CHECKED")) if cur0 is not None else None
+                    sx, sy = _centre(win, old)
+                    o = own()
+                    o.begin()
+                    try:
+                        o.click(sx, sy)
+                        time.sleep(0.25)
+                    finally:
+                        o.end()
+                    cur = _resolve(old["id"])
+                    if old.get("role") == "check":
+                        changed = cur is not None and bool(_state(cur, "CHECKED")) != before_checked
+                    else:
+                        changed = _tree_signature(win) != before_sig
+                    ans = {"ok": True, "did": bool(changed), "detail": "clicked with the second pointer" if changed else "The click went in; nothing visibly changed."}
+        elif do == "type":
+            if old.get("role") != "field":
+                ans = {"ok": False, "reason": "no_way", "did": False, "detail": "That is not a field."}
+            else:
+                text = str(job.get("text") or "")
+                clear = bool(job.get("clear"))
+                before = _text_of(obj)
+                if not grab():
+                    ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": before}
+                elif _active_window() != wid:
+                    ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": before}
+                else:
+                    ok = True
+                    if clear:
+                        subprocess.run(["xdotool", "key", "ctrl+a"], capture_output=True, text=True, timeout=5)
+                        time.sleep(0.06)
+                        if not text:
+                            subprocess.run(["xdotool", "key", "BackSpace"], capture_output=True, text=True, timeout=5)
+                    for i in range(0, len(text), 40):
+                        if _stop(job):
+                            ans = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped.", "value": before}
+                            break
+                        if _active_window() != wid:
+                            ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": before}
+                            break
+                        if not focused_now():
+                            ok = False
+                            break
+                        r = subprocess.run(["xdotool", "type", "--delay", "20", text[i:i + 40]], capture_output=True, text=True, timeout=10)
+                        if r.returncode != 0:
+                            ok = False
+                            break
+                    if ans is None:
+                        end = time.monotonic() + 2.5
+                        seen = None
+                        while time.monotonic() < end:
+                            cur = _resolve(old["id"])
+                            seen = _text_of(cur) if cur is not None else None
+                            if clear:
+                                good = seen == text if text else (seen is not None and not seen.strip())
+                            else:
+                                good = seen is not None and text in seen and (seen != before or not text)
+                            if good:
+                                break
+                            time.sleep(0.08)
+                        did = (seen == text if text else (seen is not None and not seen.strip())) if clear else (seen is not None and text in seen and (seen != before or not text))
+                        left = None
+                        if job.get("enter") and did and not _stop(job):
+                            if _active_window() != wid:
+                                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": seen}
+                            else:
+                                r = subprocess.run(["xdotool", "key", "Return"], capture_output=True, text=True, timeout=5)
+                                if r.returncode != 0:
+                                    ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": seen, "left": False}
+                                else:
+                                    lend = time.monotonic() + 1.5
+                                    left = False
+                                    while time.monotonic() < lend:
+                                        cur = _resolve(old["id"])
+                                        now_text = _text_of(cur) if cur is not None else None
+                                        if now_text is not None and text not in now_text:
+                                            left = True
+                                            break
+                                        time.sleep(0.08)
+                        if ans is None:
+                            ans = {"ok": ok, "did": did, "value": seen, "left": left, "detail": "" if did else "The text didn't read back from the field."}
         elif do == "press":
             key = _key_of(job.get("key"))
+            is_field = obj is not None and old is not None and old.get("role") == "field"
             if not key:
                 ans = {"ok": False, "reason": "no_way", "did": False, "detail": "That key isn't known."}
+            elif is_field and not grab():
+                ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus"}
+            elif _active_window() != wid:
+                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
             else:
-                subprocess.run(["xdotool", "key", key], capture_output=True, text=True, timeout=5)
-                ans = {"ok": True, "did": True, "detail": "sent, not seen"}
+                before_val = _text_of(obj) if is_field else None
+                ret = subprocess.run(["xdotool", "key", key], capture_output=True, text=True, timeout=5)
+                accepted = ret.returncode == 0
+                time.sleep(0.12)
+                k = clean(job.get("key"))
+                text_key = k in ("enter", "backspace", "delete", "space", "mod+a", "mod+l") or len(k) == 1
+                if is_field:
+                    cur = _resolve(old["id"])
+                    after_val = _text_of(cur) if cur is not None else before_val
+                else:
+                    after_val = None
+                changed = before_val is not None and (after_val or "") != (before_val or "")
+                if text_key and is_field:
+                    did = bool(accepted and changed)
+                    detail = "" if changed else "sent, not seen"
+                else:
+                    did = bool(accepted)
+                    detail = "sent, not seen"
+                ans = {"ok": bool(accepted), "did": did, "value": after_val, "detail": detail if accepted else "The key wasn't sent."}
         else:
             ans = {"ok": False, "reason": "no_way", "did": False, "detail": "This step isn't available with the front way."}
     except Exception as e:
@@ -1938,7 +2043,7 @@ def _key_of(key):
     if not k:
         return None
     parts = k.split("+")
-    names = [MODS.get(p, p) for p in parts]
+    names = [MODS.get(p, "ctrl" if p == "mod" else p) for p in parts]
     table = {"enter": "Return", "escape": "Escape", "tab": "Tab", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "pageup": "Prior", "pagedown": "Next", "home": "Home", "end": "End", "backspace": "BackSpace", "delete": "Delete", "space": "space"}
     return "+".join(table.get(n, n) for n in names)
 
