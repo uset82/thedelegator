@@ -513,6 +513,13 @@ test("POST /api/team/wake-mode is owner-only and /api/chat/wake supports dry-run
   const initialOc = initialChat.team.members.find((m) => m.name === "opencode");
   assert.equal(initialOc.wake, true);
   assert.equal(initialOc.wakeMode, "skywake");
+  assert.ok(initialChat.team.skywakeEngine, "/api/chat exposes skywakeEngine cross-platform summary");
+  assert.equal(typeof initialChat.team.skywakeEngine.openskyInstalled, "boolean");
+  assert.ok(initialChat.team.skywakeEngine.privileges);
+
+  const teamJson = (await get("/api/team")).json;
+  assert.ok(teamJson.skywakeEngine, "/api/team exposes live skywakeEngine status");
+  assert.equal(typeof teamJson.skywakeEngine.osLabel, "string");
 
   const setPure = await you("/api/team/wake-mode", { agent: "opencode", mode: "pure-code" });
   assert.equal(setPure.status, 200, setPure.text);

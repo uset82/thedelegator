@@ -27,9 +27,15 @@ import { pulseIdleAgents, superviseOnce, turnEnd } from "../lib/supervisor.mjs";
 import { setWakeMode, readConsent, readWakeMode } from "../lib/consent.mjs";
 import { wakeViaPureCode } from "../lib/connectors/ide-wake.mjs";
 import { buildSafeWakeText, isAllowedIdeProcess, selectAllowedWindow, targetSpecFor, wakeViaSkyWake } from "../lib/connectors/skywake-win32.mjs";
+import {
+  detectLinuxSession,
+  findOpenskyRuntime,
+  probeSkyWakePrivileges,
+  wakeViaOpensky,
+} from "../lib/connectors/skywake-opensky.mjs";
 import { createEngineEnvelope, dispatchEngineEnvelope, listenEngineNodeOnce } from "../lib/device-engine.mjs";
 import { initDevice, pairDevice } from "../lib/device-transport.mjs";
-import { canWake, formatWakeSummary, readWakeRecord, verifyPendingWakes, wake } from "../lib/wake.mjs";
+import { canWake, formatWakeSummary, lastWakeTierOf, readWakeRecord, verifyPendingWakes, wake } from "../lib/wake.mjs";
 import { activeLead, changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
 import { childEnv } from "./helpers.mjs";
 import { TEAM, atEnd, cli, fakeClock, git, makeProject, readyPlans, removeDir } from "./team-helpers.mjs";
@@ -1444,4 +1450,260 @@ test("Multi-PC EngineEnvelope routes engine.wake over encrypted LAN device-trans
     dryRun: true,
     recommendedTier: "pure-code",
   });
+});
+
+test("SW10-01 & SW10-02: Opensky discovery, OS privilege probes, missing-privilege dry-run hold, and pure-code -> Opensky -> Win32 escalation", async (t) => {
+  const manifest = {
+    ...structuredClone(TEAM),
+    leadership: { lead: "linus", backup: "grace" },
+    agents: {
+      ...structuredClone(TEAM.agents),
+      opencode: { role: "builder", branch: "feat/opencode", ide: "opencode", owns: ["oc/**"] },
+    },
+  };
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest };
+
+  // 1. Opensky discovery across win32, darwin, linux — and strict rejection of opensky-cli!
+  const fakeRoot = join(project.root, ".opensky-fixtures");
+  const cliOnlyDir = join(fakeRoot, "cli-bin");
+  mkdirSync(cliOnlyDir, { recursive: true });
+  writeFileSync(join(cliOnlyDir, "opensky-cli.exe"), "stub");
+  writeFileSync(join(cliOnlyDir, "opensky-cli"), "stub");
+  assert.equal(
+    findOpenskyRuntime({
+      home: join(fakeRoot, "empty-win"),
+      env: { PATH: cliOnlyDir, PATHEXT: ".exe", LOCALAPPDATA: join(fakeRoot, "no-local"), ProgramFiles: join(fakeRoot, "no-prog") },
+      platform: "win32",
+    }).available,
+    false,
+    "opensky-cli must never be treated as the desktop Opensky wake engine",
+  );
+
+  const winLocal = join(fakeRoot, "win-local");
+  const winAppDir = join(winLocal, "Programs", "Opensky");
+  const winCtrlDir = join(winAppDir, "resources", "vendor", "control");
+  mkdirSync(winCtrlDir, { recursive: true });
+  writeFileSync(join(winAppDir, "Opensky.exe"), "stub");
+  writeFileSync(join(winCtrlDir, "opensky-controls.exe"), "stub");
+  const winFound = findOpenskyRuntime({
+    home: join(fakeRoot, "win-home"),
+    env: { PATH: "", LOCALAPPDATA: winLocal, ProgramFiles: join(fakeRoot, "no-prog") },
+    platform: "win32",
+  });
+  assert.equal(winFound.available, true);
+  assert.ok(winFound.helper?.endsWith("opensky-controls.exe"));
+
+  const macHome = join(fakeRoot, "mac-home");
+  const macBinDir = join(macHome, "Applications", "Opensky.app", "Contents", "MacOS");
+  mkdirSync(macBinDir, { recursive: true });
+  writeFileSync(join(macBinDir, "Opensky"), "stub");
+  const macFound = findOpenskyRuntime({ home: macHome, env: { PATH: "" }, platform: "darwin" });
+  assert.equal(macFound.available, true);
+
+  const linuxHome = join(fakeRoot, "linux-home");
+  mkdirSync(join(linuxHome, "Applications"), { recursive: true });
+  writeFileSync(join(linuxHome, "Applications", "Opensky-1.0.0-x86_64.AppImage"), "stub");
+  const linuxFound = findOpenskyRuntime({ home: linuxHome, env: { PATH: "" }, platform: "linux" });
+  assert.equal(linuxFound.available, true);
+
+  // 2. OS privilege probes across Windows, Linux (X11, Hyprland, headless), and unsupported OS.
+  assert.equal(detectLinuxSession({ HYPRLAND_INSTANCE_SIGNATURE: "sig" }), "hyprland");
+  assert.equal(detectLinuxSession({ XDG_SESSION_TYPE: "wayland", XDG_CURRENT_DESKTOP: "GNOME" }), "wayland-gnome");
+  assert.equal(detectLinuxSession({ DISPLAY: ":0" }), "x11");
+  assert.equal(detectLinuxSession({}), "headless");
+
+  const winPrivOk = await probeSkyWakePrivileges({ platform: "win32", env: { SESSIONNAME: "Console" }, opensky: winFound });
+  assert.equal(winPrivOk.ok, true);
+  const winPrivHeadless = await probeSkyWakePrivileges({ platform: "win32", env: { SESSIONNAME: "Services" }, opensky: winFound });
+  assert.equal(winPrivHeadless.ok, false);
+  assert.deepEqual(winPrivHeadless.missing, ["ui_automation", "screen_capture"]);
+
+  const linuxToolsDir = join(fakeRoot, "linux-tools");
+  mkdirSync(linuxToolsDir, { recursive: true });
+  writeFileSync(join(linuxToolsDir, "hyprctl"), "stub");
+  const hyprMissingInput = await probeSkyWakePrivileges({
+    platform: "linux",
+    home: linuxHome,
+    env: { HYPRLAND_INSTANCE_SIGNATURE: "1", PATH: linuxToolsDir },
+    opensky: linuxFound,
+  });
+  assert.equal(hyprMissingInput.ok, false);
+  assert.deepEqual(hyprMissingInput.missing, ["wayland_input"]);
+  writeFileSync(join(linuxToolsDir, "wtype"), "stub");
+  const hyprOk = await probeSkyWakePrivileges({
+    platform: "linux",
+    home: linuxHome,
+    env: { HYPRLAND_INSTANCE_SIGNATURE: "1", PATH: linuxToolsDir },
+    opensky: linuxFound,
+  });
+  assert.equal(hyprOk.ok, true);
+
+  const unsupportedPriv = await probeSkyWakePrivileges({ platform: "freebsd", opensky: { available: false } });
+  assert.equal(unsupportedPriv.ok, false);
+  assert.deepEqual(unsupportedPriv.missing, ["supported_os"]);
+
+  // 3. Foreign process rejection & missing-privilege dry-run hold in wakeViaOpensky.
+  let driveAttempted = false;
+  const heldDry = await wakeViaOpensky({
+    agent: "opencode",
+    ide: "opencode",
+    mode: "drive",
+    platform: "darwin",
+    opensky: macFound,
+    probeRunner: async () => ({
+      ok: false,
+      granted: ["accessibility"],
+      missing: ["screen_recording"],
+      remediation: "Grant Screen Recording to Opensky.app",
+    }),
+    runner: async ({ action }) => {
+      if (action === "drive") driveAttempted = true;
+      return { ok: true, found: true, mode: action, processName: "OpenCode", windowTitle: "OpenCode", pid: 404 };
+    },
+  });
+  assert.equal(driveAttempted, false, "must never drive input when an OS privilege is missing");
+  assert.equal(heldDry.ok, false);
+  assert.equal(heldDry.dryRun, true);
+  assert.equal(heldDry.tier, "dry-run");
+  assert.equal(heldDry.reason, "missing_privilege");
+  assert.deepEqual(heldDry.missingPrivileges, ["screen_recording"]);
+
+  const foreignOpensky = await wakeViaOpensky({
+    agent: "opencode",
+    ide: "opencode",
+    mode: "drive",
+    platform: "darwin",
+    opensky: macFound,
+    probeRunner: async () => ({ ok: true, granted: ["accessibility", "screen_recording"], missing: [] }),
+    runner: async ({ action }) => ({
+      ok: true,
+      found: true,
+      mode: action,
+      processName: "Safari",
+      windowTitle: "OpenCode GitHub — Safari",
+      pid: 999,
+    }),
+  });
+  assert.equal(foreignOpensky.ok, false);
+  assert.equal(foreignOpensky.reason, "foreign_process_rejected");
+
+  // 4. SW10-02 Escalation in wake(): pure-code -> Opensky -> Windows SkyWake fallback (and Mac/Linux opensky_required honesty).
+  const emptyPureOpts = {
+    home: join(fakeRoot, "isolated-home"),
+    env: {
+      PATH: "",
+      LOCALAPPDATA: join(fakeRoot, "isolated-local"),
+      APPDATA: join(fakeRoot, "isolated-roam"),
+      ProgramFiles: join(fakeRoot, "isolated-prog"),
+    },
+  };
+
+  // 4a. Opensky installed & privileged -> uses Opensky (does NOT fall back to Win32 SkyWake).
+  let win32FallbackCalled = false;
+  const viaOpensky = await wake(ctx, "opencode", {
+    platform: "darwin",
+    pureCodeOpts: emptyPureOpts,
+    openskyOpts: {
+      platform: "darwin",
+      opensky: macFound,
+      probeRunner: async () => ({ ok: true, granted: ["accessibility", "screen_recording"], missing: [] }),
+      runner: async ({ action }) => ({
+        ok: true,
+        found: true,
+        mode: action,
+        submitted: true,
+        pointerFlown: true,
+        pid: 515,
+        windowId: "OpenCode:515",
+        processName: "OpenCode",
+        windowTitle: "OpenCode",
+        detail: "Flew Opensky pointer on macOS",
+      }),
+    },
+    skywakeOpts: {
+      runner: async () => {
+        win32FallbackCalled = true;
+        return { ok: true };
+      },
+    },
+  });
+  assert.equal(win32FallbackCalled, false);
+  assert.equal(viaOpensky.tier, "opensky");
+  assert.equal(viaOpensky.state, "sent");
+  assert.equal(lastWakeTierOf(readWakeRecord(ctx, "opencode")), "opensky");
+
+  // 4b. Opensky missing on macOS & Linux -> fails honestly with opensky_required (never pretends Win32 SkyWake works).
+  for (const unixPlatform of ["darwin", "linux"]) {
+    await assert.rejects(
+      wake(ctx, "opencode", {
+        platform: unixPlatform,
+        pureCodeOpts: emptyPureOpts,
+        openskyOpts: { platform: unixPlatform, opensky: { available: false, platform: unixPlatform } },
+      }),
+      /requires Opensky/,
+    );
+    assert.equal(readWakeRecord(ctx, "opencode").reason, "opensky_required");
+  }
+
+  // 4c. Opensky present on Linux GNOME Wayland with missing portal privilege -> wake stays dry-run and records lastWakeTier="dry-run".
+  const portalMissing = await wake(ctx, "opencode", {
+    platform: "linux",
+    pureCodeOpts: emptyPureOpts,
+    openskyOpts: {
+      platform: "linux",
+      opensky: linuxFound,
+      probeRunner: async () => ({
+        ok: false,
+        sessionType: "wayland-gnome",
+        granted: ["gnome_portal_screencast"],
+        missing: ["gnome_portal_remote_interaction"],
+        remediation: "Enable Allow Remote Interaction in GNOME Desktop Portal for Opensky.",
+      }),
+    },
+  });
+  assert.equal(portalMissing.tier, "dry-run");
+  assert.equal(portalMissing.dryRun, true);
+  assert.equal(portalMissing.reason, "missing_privilege");
+  assert.deepEqual(portalMissing.missingPrivileges, ["gnome_portal_remote_interaction"]);
+  assert.equal(lastWakeTierOf(readWakeRecord(ctx, "opencode")), "dry-run");
+
+  // 4d. Opensky missing on Windows -> falls back cleanly to built-in Win32 SkyWake!
+  const winFallback = await wake(ctx, "opencode", {
+    platform: "win32",
+    pureCodeOpts: emptyPureOpts,
+    openskyOpts: {
+      platform: "win32",
+      opensky: { available: false, platform: "win32" },
+      probeRunner: async () => ({ ok: true, granted: ["ui_automation", "screen_capture"], missing: [] }),
+    },
+    skywakeOpts: {
+      platform: "win32",
+      runner: async ({ action }) =>
+        action === "background"
+          ? { ok: false, found: true, processName: "OpenCode", reason: "no_background_value_pattern" }
+          : { ok: true, found: true, mode: "drive", submitted: true, processName: "OpenCode", windowTitle: "OpenCode", pid: 808 },
+    },
+  });
+  assert.equal(winFallback.tier, "skywake");
+  assert.equal(winFallback.state, "sent");
+  assert.equal(lastWakeTierOf(readWakeRecord(ctx, "opencode")), "skywake");
+
+  // 5. VSC UP61-01 security regression: Codex without an explicit skywake grant must NEVER bypass consent even when tier="skywake" or "opensky".
+  const codexManifest = {
+    ...manifest,
+    agents: {
+      ...manifest.agents,
+      codex: { role: "builder", branch: "feat/codex", ide: "codex", owns: ["cx/**"] },
+    },
+  };
+  const codexCtx = { ...ctx, manifest: codexManifest };
+  await assert.rejects(
+    wake(codexCtx, "codex", { tier: "skywake", pureCodeOpts: emptyPureOpts }),
+    /haven't allowed/,
+  );
+  await assert.rejects(
+    wake(codexCtx, "codex", { tier: "opensky", pureCodeOpts: emptyPureOpts }),
+    /haven't allowed/,
+  );
 });
