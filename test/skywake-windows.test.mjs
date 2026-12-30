@@ -63,6 +63,8 @@ test("SW20-01 windows: no SetCursorPos or fixed literal true for flew/did/left/f
   assert.match(ps, /skywake\.cs/);
   assert.match(ps, /ReadLine\(\)/);
   // WaitLeft never counts a vanished field as left, and Open matches program names + args.
+  assert.match(cs, /Int\(job, "seeMs", 2500\)/);
+  assert.match(cs, /public bool\? entered;/);
   assert.match(cs, /everFound \? "Text stayed/);
   assert.match(cs, /The field could not be found again after Enter/);
   assert.match(cs, /job\.ContainsKey\("args"\)/);
@@ -304,12 +306,13 @@ $form.TopMost = $true
     const entered = await h.call({
       mode: "step", window: win.window, do: "type",
       control: { id: field.id, role: field.role, name: field.name, place: field.place },
-      text: enterText, clear: true, enter: true, ways: ["own"], quietMs: 1, waitQuietMs: 0,
+      text: enterText, clear: true, enter: true, ways: ["own"], quietMs: 1, waitQuietMs: 0, seeMs: 1500,
       from: null, pointer: null, stop: null, timeoutMs: 10000,
     }, 20000);
     assert.equal(entered.did, true, entered.detail);
     assert.equal(entered.way, "own");
     assert.equal(typeof entered.left, "boolean");
+    assert.equal(typeof entered.entered, "boolean");
 
     // Missing program must be failed with its name in detail.
     const missing = await h.call({ mode: "open", program: "sw20-no-such-program-xyz", target: null, waitMs: 1000, args: [] });
