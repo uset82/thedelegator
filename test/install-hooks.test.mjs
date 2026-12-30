@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { applyPlan, connectionDiagnostics, isConnected, isTemporaryCopy, planHooks } from "../lib/hooks/install.mjs";
+import { applyPlan, connectionDiagnostics, isConnected, isTemporaryCopy, planHooks, setGitRunner } from "../lib/hooks/install.mjs";
 import { opencodePluginSource } from "../lib/hooks/opencode-plugin.mjs";
 import { writeAnswer } from "../lib/hooks/dialects.mjs";
 import { installSwarmFiles } from "../lib/hooks/swarms-dialect.mjs";
@@ -659,6 +659,35 @@ test("reinstalling hooks keeps swarm files excluded from git", (t) => {
   installSwarmFiles({ ...p.ctx, manifest, swarmsByAgent, remove: true });
   assert.ok(!p.has(".claude/agents/delegator-ada-implementer.md"));
   assert.equal(p.status(), "");
+});
+
+test("git answers are kept for 30 seconds, asked again after install, and never shared across folders", (t) => {
+  const a = setUp(t, { ada: "claude_code" });
+  const b = setUp(t, { ada: "claude_code" });
+  const calls = [];
+  setGitRunner((args, cwd) => {
+    calls.push({ args: [...args], cwd });
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 5000 });
+  });
+  atEnd(t, () => setGitRunner(null));
+  const lsFiles = (root) => calls.filter((c) => c.args[0] === "ls-files" && c.cwd === root).length;
+
+  connectionDiagnostics(a.manifest(), { repoRoot: a.root, where: a.where });
+  const first = lsFiles(a.root);
+  assert.ok(first >= 1, "the first look asks git");
+  connectionDiagnostics(a.manifest(), { repoRoot: a.root, where: a.where });
+  assert.equal(lsFiles(a.root), first, "a second look within 30 seconds starts git once");
+
+  a.go();
+  connectionDiagnostics(a.manifest(), { repoRoot: a.root, where: a.where });
+  assert.ok(lsFiles(a.root) > first, "after installing, git is asked again");
+
+  const beforeB = lsFiles(b.root);
+  connectionDiagnostics(b.manifest(), { repoRoot: b.root, where: b.where });
+  assert.ok(lsFiles(b.root) > beforeB, "another folder asks git for itself");
+  const keptA = lsFiles(a.root);
+  connectionDiagnostics(a.manifest(), { repoRoot: a.root, where: a.where });
+  assert.equal(lsFiles(a.root), keptA, "the first folder still keeps its own answer");
 });
 
 test("delegator open starts one hub for the project, then only opens the page", async (t) => {
