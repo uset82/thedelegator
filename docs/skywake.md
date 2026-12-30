@@ -284,7 +284,7 @@ One IDE per window and one flight per IDE, also between the hub, the tools and t
 { "agent": "opencode", "window": "w:132456:4412", "picture": false }
 ```
 
-**`delegator_skywake_look`** without `window` lists the open windows. With `window` it numbers the controls of that one and gives the look a short name. Each control is one line, and says when it waits for the user or is never touched:
+**`delegator_skywake_look`** without `window` lists the open windows. With `window` it numbers the controls of that one and gives the look a short name. Each control is one line, and says when it waits for the user or is never touched. A box without a name isn't listed:
 
 ```json
 { "ok": true, "look": "4f2a", "window": "w:132456:4412", "program": "msedge", "title": "Test form - Edge",
@@ -301,7 +301,7 @@ One IDE per window and one flight per IDE, also between the hub, the tools and t
 **`delegator_skywake_act`** does up to five steps and stops at the first surprise. `on` is the number from the last look.
 
 - All steps are judged before the first one is done. Before each further step the window is looked at again and judged again.
-- `open` is a call of its own: what comes up has to be looked at first. A browser opens a page in a window of its own.
+- `open` is a call of its own: what comes up has to be looked at first. A browser opens a page in a window of its own, and the answer comes when the page is there, a few seconds later at most.
 - The answer has `ok`, `reason`, `detail`, the result of each step in `steps`, a fresh look, and `newWindows` when something new came up. "Done" means that the press arrived. What it led to stands in the fresh look.
 - Only the fields of a step go on to the helper, whatever else a call brings along.
 
@@ -317,6 +317,8 @@ delegator skywake act --steps='[{"do":"click","on":3}]' --why="..."      or --st
 delegator skywake stop
 delegator skywake status
 ```
+
+`act` works in the window of the last look. With `--window=<number>` it does so only when that is the one you mean, and `--look=<name>` does the same for the look.
 
 ### Go, ask, never
 

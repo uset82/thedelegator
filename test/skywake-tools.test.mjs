@@ -256,6 +256,14 @@ describe("looking", { concurrency: true }, () => {
     assert.deepEqual(first.controls, ["1 check “I was here”, ticked", "2 check “Newsletter”, not ticked", "3 check “All files”, partly ticked", "4 radio “Blue”, ticked", "5 check “Old hands”"]);
   });
 
+  test("a box without a name isn't listed, and the numbers stay the ones of the hands", async () => {
+    const [box, field, named] = [control("group", "", { key: "view_25" }), control("field", "Email"), control("group", "Favorites bar")];
+    const { ctx, world, first } = await flying([windowWith("msedge", "Test form - Edge", [box, field, named])]);
+    assert.deepEqual(first.controls, ["2 field “Email”", "3 group “Favorites bar”"]);
+    assert.equal((await act(ctx, [{ do: "type", on: 2, text: "a@example.com" }])).ok, true);
+    assert.equal(world.steps().at(-1).control.id, field.id);
+  });
+
   test("a closed window isn't even looked at, and its number leads nowhere", async () => {
     const ide = windowWith("Cursor", "shop - Cursor", [control("button", "Run")]);
     const { world, ctx, first } = await flying([ide]);
@@ -335,6 +343,7 @@ describe("working in a window", { concurrency: true }, () => {
       [Array(6).fill({ do: "click", on: SAVE }), {}, /one to 5 steps/],
       ["click 3", {}, /one to 5 steps/],
       [[{ do: "drag", on: 1 }], {}, /“drag” isn't a step/],
+      [[{ do: "look" }], {}, /Looking is a call of its own/],
       [[{ do: "click" }], {}, /needs `on`/],
       [[{ do: "press", key: "enter", on: "Save" }], {}, /needs `on`/],
       [[{ do: "press", key: "win+r" }], {}, /isn't a key here/],
@@ -574,6 +583,22 @@ describe("opening a program", { concurrency: true }, () => {
     assert.equal((await act(ctx, [{ do: "click", on: SAVE }], { look: r.look })).ok, true, "and it can go on from there");
   });
 
+  test("a page that is still loading is looked at again, but not for ever", async () => {
+    const late = (looks) => {
+      const world = desktop([form()], { answer: (job) => (job.mode === "look" && ++world.looks === looks && world.windows[0].controls.push(control("document", "Test form")), null) });
+      return Object.assign(world, { looks: 0 });
+    };
+    for (const [there, looks] of [[1, 1], [3, 3], [99, 4]]) {
+      const world = late(there);
+      const r = await act(team(world), [{ do: "open", program: "msedge", target: "https://example.com/form" }]);
+      assert.deepEqual([r.ok, world.looks, r.controls.length], [true, looks, there > 4 ? 5 : 6], `the page is there at look ${there}`);
+      assert.ok(r.detail.includes(`look again at ${r.window}`));
+    }
+    const world = late(99);
+    await act(team(world), [{ do: "open", program: "notepad" }]);
+    assert.equal(world.looks, 1, "only a browser has a page to wait for");
+  });
+
   test("another program gets no switches, and a file has to be there", async () => {
     const world = desktop([windowWith("notepad", "notes.txt - Notepad", [control("document", "Text editor", { can: ["fill"] })])]);
     const ctx = team(world);
@@ -658,11 +683,14 @@ describe("Stop, and the command", { concurrency: true }, () => {
     assert.deepEqual(r.lines.slice(0, 1), [`  ${window.window}  msedge  “Test form - Edge”`]);
     r = await run(`look ${window.window}`);
     assert.ok(r.lines.some((l) => l.includes("4 button “Delete”, asks the user")));
-    r = await run("act type 1 hello there", { why: "try it" });
+    assert.ok(r.lines.includes(`look ${r.result.look}: ${window.window}  msedge  “Test form - Edge”`), "with two windows of one name the number says which");
+    r = await run("act click 3", { why: "try it", window: "w:1:1" });
+    assert.deepEqual([r.result.reason, world.steps().length], ["changed", 0], "never in another window than the one that is named");
+    r = await run("act type 1 hello there", { why: "try it", window: window.window });
     assert.deepEqual([r.result.ok, r.lines[1], window.controls[0].value], [true, "  done: write into “Email”", "hello there"]);
     r = await run("act", { why: "try it", steps: '[{"do":"click","on":3},{"do":"press","key":"tab"},{"do":"scroll"}]' });
     assert.deepEqual([r.result.ok, world.steps().slice(-3).map((j) => [j.do, j.amount ?? null])], [true, [["click", null], ["press", null], ["scroll", 5]]]);
-    assert.equal(world.helper.closed, 4);
+    assert.equal(world.helper.closed, 5);
     assert.deepEqual(skywakeFlights(ctx).now, []);
 
     for (const [words, flags, why] of [["act", { why: "x", steps: "[{" }, /can't be read/], ["act click 3", {}, /what this is for/], ["fly", {}, /isn't one of look, act, stop and status/]]) {
