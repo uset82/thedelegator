@@ -18,6 +18,7 @@ using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Text;
 using Microsoft.Win32;
 
 namespace SkyWake
@@ -917,8 +918,51 @@ namespace SkyWake
     class StepResult
     {
       public bool did, frontStayed, gaveBack, hardStop;
-      public string way, reason, detail, value;
+      public string way, reason, detail = "", value;
       public object left;
+    }
+
+    UiRow FindFresh(IntPtr hwnd, string id)
+    {
+      return Mta(delegate() { foreach (UiRow x in Snap(hwnd)) if (x.id == id) return x; return null; });
+    }
+
+    bool FieldFocused(IntPtr hwnd, string id)
+    {
+      UiRow r = FindFresh(hwnd, id);
+      return r != null && r.focused;
+    }
+
+    bool SelectAllUia(IntPtr hwnd, string id)
+    {
+      return Mta(delegate()
+      {
+        try
+        {
+          AutomationElement root = AutomationElement.FromHandle(hwnd);
+          CacheRequest cr = MakeCache();
+          using (cr.Activate())
+          {
+            AutomationElementCollection all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+            foreach (AutomationElement el in all)
+            {
+              try
+              {
+                if (IdOf(el) != id) continue;
+                object tpObj;
+                if (!el.TryGetCurrentPattern(TextPattern.Pattern, out tpObj)) return false;
+                TextPattern tp = (TextPattern)tpObj;
+                TextPatternRange range = tp.DocumentRange;
+                range.Select();
+                return true;
+              }
+              catch {}
+            }
+          }
+        }
+        catch {}
+        return false;
+      });
     }
 
     string ValueOf(UiRow r) { return r == null || r.secret ? null : r.value; }
@@ -1215,14 +1259,33 @@ namespace SkyWake
           {
             int[] pt = ClientCenter(hwnd, row);
             OwnClickAt(hwnd, pt[0], pt[1]);
+            Thread.Sleep(30);
+            if (!FieldFocused(hwnd, wanted))
+            {
+              res.did = false;
+              res.detail = "the box didn't take the focus";
+              return res;
+            }
             if (clear)
             {
-              Native.Send(hwnd, 0x0100, new IntPtr(0x11), IntPtr.Zero, 400);
-              Native.Send(hwnd, 0x0100, new IntPtr(0x41), IntPtr.Zero, 400);
-              Native.Send(hwnd, 0x0101, new IntPtr(0x41), IntPtr.Zero, 400);
-              Native.Send(hwnd, 0x0101, new IntPtr(0x11), IntPtr.Zero, 400);
+              bool selected = SelectAllUia(hwnd, wanted);
+              if (!selected)
+              {
+                UiRow cur = FindFresh(hwnd, wanted);
+                string existing = cur == null ? "" : (cur.value ?? "");
+                if (existing.Length > 0)
+                {
+                  res.did = false;
+                  res.detail = "clear: could not select the existing text; nothing typed";
+                  return res;
+                }
+              }
+              if (text.Length == 0)
+              {
+                Native.Send(hwnd, 0x0100, new IntPtr(0x08), new IntPtr(1), 400);
+                Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 400);
+              }
             }
-            Thread.Sleep(30);
             OwnType(hwnd, text, stopPath);
             DateTime until = DateTime.UtcNow.AddMilliseconds(2500);
             while (DateTime.UtcNow < until)
@@ -1241,16 +1304,20 @@ namespace SkyWake
               Native.Send(hwnd, 0x0100, new IntPtr(0x0D), new IntPtr(0x001C0001), 500);
               Native.Send(hwnd, 0x0101, new IntPtr(0x0D), unchecked((IntPtr)(int)0xC01C0001), 500);
             }
-            else if (!seen && text.Length > 0)
+            else if (!seen)
             {
-              // Take our own typed text out again, no Enter.
-              Native.Send(hwnd, 0x0100, new IntPtr(0x11), IntPtr.Zero, 400);
-              Native.Send(hwnd, 0x0100, new IntPtr(0x41), IntPtr.Zero, 400);
-              Native.Send(hwnd, 0x0101, new IntPtr(0x41), IntPtr.Zero, 400);
-              Native.Send(hwnd, 0x0101, new IntPtr(0x11), IntPtr.Zero, 400);
-              Native.Send(hwnd, 0x0100, new IntPtr(0x08), new IntPtr(1), 400);
-              Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 400);
-              res.detail = "Text not seen in field before Enter; typed text removed";
+              // Take back only our own typed letters, and only when the box shows them.
+              string shown = val ?? "";
+              if (text.Length > 0 && shown.Contains(text))
+              {
+                for (int k = 0; k < text.Length; k++)
+                {
+                  Native.Send(hwnd, 0x0100, new IntPtr(0x08), new IntPtr(1), 400);
+                  Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 400);
+                }
+                res.detail = "Text not seen in field before Enter; typed letters taken back";
+              }
+              else res.detail = "Text not seen in field before Enter; typed text left as is";
             }
           }
           finally { OwnCleanup(hwnd); }
@@ -1303,12 +1370,16 @@ namespace SkyWake
         if (doWhat == "press")
         {
           string k = (keyName ?? "").Trim().ToLowerInvariant();
+          bool modA = k == "mod+a", modL = k == "mod+l";
           uint vk = 0;
           if (k == "enter") vk = 0x0D; else if (k == "escape") vk = 0x1B; else if (k == "tab" || k == "shift+tab") vk = 0x09;
           else if (k == "backspace") vk = 0x08; else if (k == "delete") vk = 0x2E; else if (k == "space") vk = 0x20;
           else if (k == "up") vk = 0x26; else if (k == "down") vk = 0x28; else if (k == "left") vk = 0x25; else if (k == "right") vk = 0x27;
           else if (k == "home") vk = 0x24; else if (k == "end") vk = 0x23; else if (k == "pageup") vk = 0x21; else if (k == "pagedown") vk = 0x22;
-          if (vk == 0) { res.detail = "Unknown key"; return res; }
+          if (vk == 0 && !modA && !modL) { res.detail = "Unknown key"; return res; }
+          string beforeVal = "";
+          UiRow beforeRow = FindFresh(hwnd, wanted);
+          if (beforeRow != null) beforeVal = beforeRow.value ?? "";
           OwnActivate(hwnd);
           bool accepted = false;
           try
@@ -1319,12 +1390,41 @@ namespace SkyWake
               int[] pt = ClientCenter(hwnd, row);
               OwnClickAt(hwnd, pt[0], pt[1]);
             }
-            bool kd = Native.Send(t, 0x0100, new IntPtr((int)vk), new IntPtr(1), 500);
-            bool ku = Native.Send(t, 0x0101, new IntPtr((int)vk), unchecked((IntPtr)(int)0xC0000001), 500);
-            accepted = kd && ku;
+            if (modA || modL)
+            {
+              uint letter = modA ? 0x41u : 0x4Cu;
+              bool c1 = Native.Send(t, 0x0100, new IntPtr(0x11), new IntPtr(1), 500);
+              bool kd = Native.Send(t, 0x0100, new IntPtr((int)letter), new IntPtr(1), 500);
+              bool ku = Native.Send(t, 0x0101, new IntPtr((int)letter), unchecked((IntPtr)(int)0xC0000001), 500);
+              bool c2 = Native.Send(t, 0x0101, new IntPtr(0x11), unchecked((IntPtr)(int)0xC0000001), 500);
+              accepted = c1 && kd && ku && c2;
+            }
+            else
+            {
+              bool kd = Native.Send(t, 0x0100, new IntPtr((int)vk), new IntPtr(1), 500);
+              bool ku = Native.Send(t, 0x0101, new IntPtr((int)vk), unchecked((IntPtr)(int)0xC0000001), 500);
+              accepted = kd && ku;
+            }
+            Thread.Sleep(90);
           }
           finally { OwnCleanup(hwnd); }
-          res.did = accepted;
+          Thread.Sleep(60);
+          bool textKey = k == "enter" || k == "backspace" || k == "delete" || k == "space" || modA || modL;
+          if (textKey)
+          {
+            string afterVal = beforeVal;
+            UiRow afterRow = FindFresh(hwnd, wanted);
+            if (afterRow != null) afterVal = afterRow.value ?? "";
+            bool changed = afterVal != beforeVal;
+            res.value = afterVal;
+            res.did = accepted && changed;
+            res.detail = changed ? "" : "sent, not seen";
+          }
+          else
+          {
+            res.did = accepted;
+            res.detail = "sent, not seen";
+          }
           return res;
         }
         if (doWhat == "scroll")
@@ -1478,9 +1578,41 @@ namespace SkyWake
               finally { OwnCleanup(hwnd); }
             }
           }
+          if (!FieldFocused(hwnd, ctrlId))
+          {
+            res.did = false;
+            res.detail = "the box didn't take the focus";
+            return res;
+          }
         }
-        if (clear) SendCtrlA();
-        bool typed = text.Length == 0 ? clear : SendUnicode(text);
+        if (clear)
+        {
+          bool selected = ctrlId.Length > 0 && SelectAllUia(hwnd, ctrlId);
+          if (!selected)
+          {
+            UiRow cur = ctrlId.Length > 0 ? FindFresh(hwnd, ctrlId) : null;
+            string existing = cur == null ? "" : (cur.value ?? "");
+            if (existing.Length > 0)
+            {
+              res.did = false;
+              res.detail = "clear: could not select the existing text; nothing typed";
+              return res;
+            }
+          }
+        }
+        if (Native.GetForegroundWindow() != target)
+        {
+          res.reason = "user_active";
+          res.detail = "The front window changed before typing.";
+          res.hardStop = true;
+          return res;
+        }
+        bool typed = false;
+        if (text.Length == 0)
+        {
+          if (clear) typed = SendBackspace();
+        }
+        else typed = SendUnicode(text);
         string afterVal = null;
         bool seen = false;
         DateTime readUntil = DateTime.UtcNow.AddMilliseconds(2500);
@@ -1505,6 +1637,14 @@ namespace SkyWake
           if (seen)
           {
             Thread.Sleep(70);
+            if (Native.GetForegroundWindow() != target)
+            {
+              res.reason = "user_active";
+              res.detail = "The front window changed before Enter; Enter was not sent.";
+              res.left = null;
+              res.hardStop = true;
+              return res;
+            }
             SendEnterKey();
             string why;
             bool left = WaitLeft(hwnd, ctrlId, text, false, Str(control, "role"), Str(control, "name"), out why);
@@ -1513,11 +1653,17 @@ namespace SkyWake
           }
           else
           {
-            if (text.Length > 0) { SendCtrlA(); SendBackspace(); }
+            string shown = afterVal ?? "";
+            if (text.Length > 0 && shown.Contains(text) && Native.GetForegroundWindow() == target)
+            {
+              for (int k = 0; k < text.Length; k++) SendBackspace();
+              res.detail = "Text not seen in field before Enter; typed letters taken back";
+            }
+            else res.detail = "Text not seen in field before Enter; typed text left as is";
             res.left = false;
-            res.detail = "Text not seen in field before Enter; typed text removed";
           }
         }
+        if (!seen && !enterKey) res.detail = "Text not seen in field";
       }
       finally
       {
@@ -1541,6 +1687,7 @@ namespace SkyWake
       string stopPath = Str(job, "stop", "");
       int quietMs = Int(job, "quietMs", 2000);
       int waitQuietMs = Int(job, "waitQuietMs", 0);
+      if (StopHit(stopPath)) return Fail(id, "stopped", "Stopped by stop file");
       if (UserActive(hwnd, quietMs, waitQuietMs, stopPath))
       {
         if (StopHit(stopPath)) return Fail(id, "stopped", "Stopped by stop file");
