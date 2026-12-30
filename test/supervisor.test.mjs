@@ -28,9 +28,12 @@ import { setWakeMode, readConsent, readWakeMode } from "../lib/consent.mjs";
 import { wakeViaPureCode } from "../lib/connectors/ide-wake.mjs";
 import { buildSafeWakeText, isAllowedIdeProcess, selectAllowedWindow, targetSpecFor, wakeViaSkyWake } from "../lib/connectors/skywake-win32.mjs";
 import {
+  DARWIN_OPENSKY_JXA,
   detectLinuxSession,
   findOpenskyRuntime,
+  openskyTargetSpecFor,
   probeSkyWakePrivileges,
+  runLinuxOpenskyHelper,
   wakeViaOpensky,
 } from "../lib/connectors/skywake-opensky.mjs";
 import { createEngineEnvelope, dispatchEngineEnvelope, listenEngineNodeOnce } from "../lib/device-engine.mjs";
@@ -1631,7 +1634,7 @@ test("SW10-01 & SW10-02: Opensky discovery, OS privilege probes, missing-privile
         submitted: true,
         pointerFlown: true,
         pid: 515,
-        windowId: "OpenCode:515",
+        windowId: "4821",
         processName: "OpenCode",
         windowTitle: "OpenCode",
         detail: "Flew Opensky pointer on macOS",
@@ -1722,4 +1725,185 @@ test("SW10-01 & SW10-02: Opensky discovery, OS privilege probes, missing-privile
     wake(codexCtx, "codex", { tier: "opensky", pureCodeOpts: emptyPureOpts }),
     /haven't allowed/,
   );
+
+  // 6. VSC SW10-01 cross-platform audit regressions:
+  // 6a. macOS privilege probe measures Opensky.app's CFBundleIdentifier (never osascript / Terminal / Cursor).
+  writeFileSync(
+    join(macHome, "Applications", "Opensky.app", "Contents", "Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>ai.opensky.desktop</string></dict></plist>`,
+  );
+  const require = createRequire(import.meta.url);
+  let DatabaseSync = null;
+  try {
+    ({ DatabaseSync } = require("node:sqlite"));
+  } catch {}
+  if (DatabaseSync) {
+    const tccPath = join(fakeRoot, "TCC.db");
+    const tcc = new DatabaseSync(tccPath);
+    tcc.exec("CREATE TABLE access (service TEXT, client TEXT, auth_value INTEGER)");
+    // Grant Terminal & osascript, NOT Opensky.app: probe MUST still report Opensky.app missing privileges!
+    tcc.prepare("INSERT INTO access (service, client, auth_value) VALUES (?, ?, ?)").run("kTCCServiceAccessibility", "com.apple.Terminal", 2);
+    tcc.prepare("INSERT INTO access (service, client, auth_value) VALUES (?, ?, ?)").run("kTCCServiceScreenCapture", "/usr/bin/osascript", 2);
+    tcc.close();
+
+    let osascriptCalled = false;
+    const macUnpriv = await probeSkyWakePrivileges({
+      platform: "darwin",
+      home: macHome,
+      opensky: macFound,
+      darwinTccDbs: [tccPath],
+      execImpl: async (cmd) => {
+        if (cmd === "osascript") osascriptCalled = true;
+        return { ok: true, stdout: '{"ax":true,"screen":true}', stderr: "" };
+      },
+    });
+    assert.equal(osascriptCalled, false, "macOS privilege probe must never invoke osascript");
+    assert.equal(macUnpriv.ok, false, "grants on Terminal/osascript must never count for Opensky.app");
+    assert.deepEqual(macUnpriv.missing, ["accessibility", "screen_recording"]);
+
+    const tcc2 = new DatabaseSync(tccPath);
+    tcc2.prepare("INSERT INTO access (service, client, auth_value) VALUES (?, ?, ?)").run("kTCCServiceAccessibility", "ai.opensky.desktop", 2);
+    tcc2.prepare("INSERT INTO access (service, client, auth_value) VALUES (?, ?, ?)").run("kTCCServiceScreenCapture", "ai.opensky.desktop", 2);
+    tcc2.close();
+
+    const macPriv = await probeSkyWakePrivileges({
+      platform: "darwin",
+      home: macHome,
+      opensky: macFound,
+      darwinTccDbs: [tccPath],
+    });
+    assert.equal(macPriv.ok, true);
+    assert.equal(macPriv.bundleId, "ai.opensky.desktop");
+  }
+
+  // 6b. Linux X11 AT-SPI check requires org.a11y.Bus.GetAddress (DBUS_SESSION_BUS_ADDRESS alone never grants at_spi).
+  const x11Bin = join(fakeRoot, "x11-tools");
+  mkdirSync(x11Bin, { recursive: true });
+  writeFileSync(join(x11Bin, "xdotool"), "stub");
+  writeFileSync(join(x11Bin, "gdbus"), "stub");
+  const x11NoA11y = await probeSkyWakePrivileges({
+    platform: "linux",
+    home: linuxHome,
+    env: { DISPLAY: ":0", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", PATH: x11Bin },
+    opensky: linuxFound,
+    execImpl: async () => ({ ok: false, stdout: "", stderr: "org.freedesktop.DBus.Error.ServiceUnknown" }),
+  });
+  assert.equal(x11NoA11y.ok, false);
+  assert.deepEqual(x11NoA11y.missing, ["at_spi"]);
+
+  const x11WithA11y = await probeSkyWakePrivileges({
+    platform: "linux",
+    home: linuxHome,
+    env: { DISPLAY: ":0", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", PATH: x11Bin },
+    opensky: linuxFound,
+    execImpl: async () => ({ ok: true, stdout: "('unix:path=/run/user/1000/at-spi/bus_0',)", stderr: "" }),
+  });
+  assert.equal(x11WithA11y.ok, true);
+  assert.deepEqual(x11WithA11y.granted, ["x11_xdotool", "at_spi"]);
+
+  // 6c. Linux Hyprland & X11 abort on user keyboard takeover even when cursor never moves, and Hyprland sameTarget checks window address + PID.
+  const ocSpec = openskyTargetSpecFor("opencode", "opencode");
+  let hyprIrqReads = 0;
+  const hyprKeyAbort = await runLinuxOpenskyHelper({
+    action: "drive",
+    spec: ocSpec,
+    projectHint: "demo",
+    text: "wake",
+    sessionType: "hyprland",
+    stillnessMs: 1,
+    readFileImpl: () => `  1:   ${100 + hyprIrqReads++}   IO-APIC  1-edge  i8042`,
+    execImpl: async (cmd, args) => {
+      if (cmd === "hyprctl" && args[0] === "clients") {
+        return { ok: true, stdout: JSON.stringify([{ pid: 4242, address: "0xaaaa", class: "OpenCode", title: "OpenCode" }]) };
+      }
+      if (cmd === "hyprctl" && args[0] === "cursorpos") return { ok: true, stdout: "100, 200" };
+      if (cmd === "hyprctl" && args[0] === "devices") return { ok: true, stdout: JSON.stringify({ keyboards: [{ name: "kbd0", active_keymap: "us" }] }) };
+      return { ok: true, stdout: "" };
+    },
+  });
+  assert.equal(hyprKeyAbort.ok, false);
+  assert.equal(hyprKeyAbort.deferred, true);
+  assert.equal(hyprKeyAbort.reason, "user_input_active", "Hyprland aborts when keyboard IRQ/state changes even with cursor still");
+
+  // Hyprland sameTarget: same PID (4242) but different window address (0xbbbb vs 0xaaaa) MUST fail with same_target_failed!
+  const hyprFocusedArgs = [];
+  const hyprWrongAddress = await runLinuxOpenskyHelper({
+    action: "drive",
+    spec: ocSpec,
+    projectHint: "demo",
+    text: "wake",
+    sessionType: "hyprland",
+    stillnessMs: 1,
+    readFileImpl: () => "  1:   100   IO-APIC  1-edge  i8042",
+    execImpl: async (cmd, args) => {
+      if (cmd === "hyprctl" && args[0] === "clients") {
+        return { ok: true, stdout: JSON.stringify([{ pid: 4242, address: "0xaaaa", class: "OpenCode", title: "OpenCode" }]) };
+      }
+      if (cmd === "hyprctl" && args[0] === "cursorpos") return { ok: true, stdout: "100, 200" };
+      if (cmd === "hyprctl" && args[0] === "devices") return { ok: true, stdout: JSON.stringify({ keyboards: [] }) };
+      if (cmd === "hyprctl" && args[0] === "dispatch") {
+        hyprFocusedArgs.push(args.join(" "));
+        return { ok: true, stdout: "ok" };
+      }
+      if (cmd === "hyprctl" && args[0] === "activewindow") {
+        return { ok: true, stdout: JSON.stringify({ pid: 4242, address: "0xbbbb" }) };
+      }
+      return { ok: true, stdout: "" };
+    },
+  });
+  assert.deepEqual(hyprFocusedArgs, ["dispatch focuswindow address:0xaaaa"]);
+  assert.equal(hyprWrongAddress.ok, false);
+  assert.equal(hyprWrongAddress.reason, "same_target_failed");
+
+  // X11 keyboard takeover abort when mouse is still (key[36]=down in xinput query-state).
+  const x11KeyAbort = await runLinuxOpenskyHelper({
+    action: "drive",
+    spec: ocSpec,
+    projectHint: "demo",
+    text: "wake",
+    sessionType: "x11",
+    stillnessMs: 1,
+    readFileImpl: (p) => (String(p).includes("/comm") ? "OpenCode" : ""),
+    execImpl: async (cmd, args) => {
+      if (cmd === "xdotool" && args[0] === "search") return { ok: true, stdout: "99001" };
+      if (cmd === "xdotool" && args[0] === "getwindowpid") return { ok: true, stdout: "777" };
+      if (cmd === "xdotool" && args[0] === "getwindowname") return { ok: true, stdout: "OpenCode" };
+      if (cmd === "xdotool" && args[0] === "getmouselocation") return { ok: true, stdout: "x:50 y:50 screen:0" };
+      if (cmd === "xprintidle") return { ok: true, stdout: "5000" };
+      if (cmd === "xinput" && args[0] === "list") return { ok: true, stdout: "AT Translated Set 2 keyboard\tid=11\t[slave  keyboard (3)]" };
+      if (cmd === "xinput" && args[0] === "query-state") return { ok: true, stdout: "key[36]=down\nkey[37]=up" };
+      return { ok: true, stdout: "" };
+    },
+  });
+  assert.equal(x11KeyAbort.ok, false);
+  assert.equal(x11KeyAbort.deferred, true);
+  assert.equal(x11KeyAbort.reason, "user_input_active", "X11 aborts when xinput reports key down even with mouse still");
+
+  // 6d. macOS JXA checks CGEventSource keyboard activity + real CGWindowNumber (kCGWindowNumber), and JS guard rejects synthesized processName:pid windowId.
+  assert.match(DARWIN_OPENSKY_JXA, /CGEventSourceSecondsSinceLastEventType/);
+  assert.match(DARWIN_OPENSKY_JXA, /CGEventSourceKeyState/);
+  assert.match(DARWIN_OPENSKY_JXA, /CGWindowListCopyWindowInfo/);
+  assert.match(DARWIN_OPENSKY_JXA, /kCGWindowNumber/);
+  assert.doesNotMatch(DARWIN_OPENSKY_JXA, /pName \+ ":" \+ String/);
+
+  const synthRejected = await wakeViaOpensky({
+    agent: "opencode",
+    ide: "opencode",
+    mode: "drive",
+    platform: "darwin",
+    opensky: macFound,
+    probeRunner: async () => ({ ok: true, granted: ["accessibility", "screen_recording"], missing: [] }),
+    runner: async ({ action }) => ({
+      ok: true,
+      found: true,
+      mode: action,
+      submitted: true,
+      pid: 515,
+      windowId: "OpenCode:515",
+      processName: "OpenCode",
+      windowTitle: "OpenCode",
+    }),
+  });
+  assert.equal(synthRejected.ok, false);
+  assert.equal(synthRejected.reason, "same_target_failed", "synthesized processName:pid windowId must be rejected");
 });
