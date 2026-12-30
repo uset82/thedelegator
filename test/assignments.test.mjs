@@ -15,8 +15,13 @@ import { Orchestrator } from "../lib/orchestrator.mjs";
 import { createBridgeServer } from "../lib/server.mjs";
 import { allowedNow } from "../lib/cases.mjs";
 import * as lanes from "../lib/lanes.mjs";
+import { giveBack, markSeen, noteWindow } from "../lib/presence.mjs";
+import { assignmentsNeedingWake as protocolAssignmentsNeedingWake } from "../lib/protocol.mjs";
+import { recordWakeEvent } from "../lib/receipts.mjs";
 import {
+  acknowledgeAssignment,
   assignTask,
+  assignmentsNeedingWake,
   buildAttention,
   decideDelivery,
   decidesAs,
@@ -332,6 +337,149 @@ test("SL-03: secondLead cannot pull a busy Main-track IDE; idle clean teammate f
     assert.equal(own.leases.length, 0);
     assert.deepEqual(own.files, ["server/**"]);
     assert.equal(memberAvailability(ctx, team).byName.codex.dirtyFiles.length, 0);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// ── UP6-05: assignment wake eligibility and honest telemetry ────────────────
+
+test("UP6-05: assignmentsNeedingWake respects grace, cooldown, presence and max attempts", () => {
+  const r = repo();
+  try {
+    const ctx = { repoRoot: r.root, storageDir: r.storageDir, manifest };
+    const a = assignTask({ ...ctx, sender: "claude", receiver: "codex", taskId: "W1", content: "nudge until read" });
+    const assignedAt = Date.parse(a.timestamp);
+    const graceEnd = assignedAt + 45_000;
+
+    assert.equal(assignmentsNeedingWake(ctx, { now: graceEnd - 1 }).length, 0, "inside the default 45s grace window");
+    assert.equal(assignmentsNeedingWake(ctx, { now: assignedAt + 1_000, graceMs: 1_000 }).length, 1, "graceMs is configurable");
+    assert.equal(buildAttention(ctx).assignments[0].lastWake, null, "no wake telemetry yet");
+
+    let due = assignmentsNeedingWake(ctx, { now: graceEnd });
+    assert.equal(due.length, 1);
+    assert.equal(due[0].taskId, "W1");
+    assert.equal(due[0].agent, "codex");
+    assert.equal(due[0].wakeReason, "assigned_unseen");
+    assert.equal(due[0].wakeAttempts, 0);
+    assert.equal(due[0].maxWakeAttempts, 3);
+    assert.equal(protocolAssignmentsNeedingWake(ctx, { now: graceEnd }).length, 1, "protocol.mjs exports the same eligibility");
+
+    const sent = recordWakeEvent(ctx, {
+      agent: "codex",
+      taskId: "W1",
+      assignmentId: a.assignmentId,
+      tier: "tier1",
+      mode: "pure-code",
+      state: "sent",
+      detail: "pulse turn",
+      now: graceEnd,
+    });
+    assert.equal(sent.recorded, true);
+    const view = buildAttention(ctx);
+    const viewA = view.assignments.find((x) => x.taskId === "W1");
+    assert.equal(viewA.lastWake.state, "sent");
+    assert.equal(viewA.lastWake.verified, false, "sent never claims verified_awake");
+    assert.equal(view.team.find((t) => t.agent === "codex").lastWake.state, "sent", "team rows expose lastWake too");
+
+    assert.equal(assignmentsNeedingWake(ctx, { now: graceEnd + 59_999 }).length, 0, "cooldown blocks a second wake");
+    const wakeAt = graceEnd + 60_000;
+    due = assignmentsNeedingWake(ctx, { now: wakeAt });
+    assert.equal(due.length, 1);
+    assert.equal(due[0].wakeAttempts, 1, "the sent wake counted as one attempt");
+    assert.equal(due[0].lastWakeAt, new Date(graceEnd).toISOString());
+    assert.equal(
+      assignmentsNeedingWake(ctx, { now: wakeAt, wakeRecords: { codex: { attempts: 0, lastWakeAt: new Date(wakeAt - 30_000).toISOString() } } }).length,
+      0,
+      "explicit wakeRecords cooldown is honored",
+    );
+    assert.equal(
+      assignmentsNeedingWake(ctx, { now: wakeAt, wakeRecords: { codex: { attempts: 3, lastWakeAt: new Date(wakeAt - 120_000).toISOString() } } }).length,
+      0,
+      "explicit wakeRecords maxAttempts is honored",
+    );
+
+    // A currently working IDE is not woken on top of its own turn.
+    noteWindow(ctx, { agent: "codex", session: "s1", turn: "working", now: wakeAt + 1_000 });
+    assert.equal(assignmentsNeedingWake(ctx, { now: wakeAt + 1_001 }).length, 0, "working IDEs are left alone");
+    noteWindow(ctx, { agent: "codex", session: "s1", turn: "idle", now: wakeAt + 1_002 });
+    assert.equal(assignmentsNeedingWake(ctx, { now: wakeAt + 1_003 }).length, 1, "an idle IDE is due again once cooldown is over");
+
+    recordWakeEvent(ctx, { agent: "codex", taskId: "W1", assignmentId: a.assignmentId, tier: "tier1", mode: "pure-code", state: "sent", now: wakeAt });
+    recordWakeEvent(ctx, { agent: "codex", taskId: "W1", assignmentId: a.assignmentId, tier: "tier1", mode: "pure-code", state: "sent", now: wakeAt + 60_000 });
+    assert.equal(assignmentsNeedingWake(ctx, { now: wakeAt + 90_000 }).length, 0, "still inside cooldown after the third attempt");
+    assert.equal(assignmentsNeedingWake(ctx, { now: wakeAt + 60_000 + 60_000 }).length, 0, "maxAttempts caps retries");
+    assert.equal(assignmentsNeedingWake(ctx, { now: wakeAt + 10_000_000 }).length, 0, "the cap holds without verification");
+
+    // Honest verification resets the retry budget.
+    const verified = recordWakeEvent(ctx, {
+      agent: "codex",
+      taskId: "W1",
+      assignmentId: a.assignmentId,
+      tier: "tier1",
+      mode: "pure-code",
+      state: "verified_awake",
+      detail: "presence working / heartbeat",
+      now: wakeAt + 60_001,
+    });
+    assert.equal(verified.recorded, true);
+    assert.equal(buildAttention(ctx).assignments.find((x) => x.taskId === "W1").lastWake.state, "verified_awake");
+    const after = assignmentsNeedingWake(ctx, { now: wakeAt + 60_000 + 60_000 });
+    assert.equal(after.length, 1, "after verified_awake the agent can be woken again for unseen work");
+    assert.equal(after[0].wakeAttempts, 0);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("UP6-05: a changes_requested assignment is woken only while the review decision is unseen", () => {
+  const r = repo();
+  try {
+    const ctx = { repoRoot: r.root, storageDir: r.storageDir, manifest };
+    const sha = r.git("rev-parse", "HEAD");
+    assignTask({ ...ctx, sender: "claude", receiver: "codex", taskId: "W2", content: "deliver, then rework" });
+    deliverAssignment({ ...ctx, agent: "codex", taskId: "W2", sha, tests: { command: "node --test", result: "passed" } });
+    decideDelivery({ ...ctx, sender: "claude", taskId: "W2", agent: "codex", verdict: "changes_requested", content: "add the missing case" });
+    const view = buildAttention(ctx);
+    const row = view.assignments.find((x) => x.taskId === "W2");
+    assert.equal(row.state, "changes_requested");
+    const decision = row.delivery.decision;
+    assert.ok(decision?.decisionId);
+    const decidedAt = Date.parse(decision.at);
+
+    assert.equal(assignmentsNeedingWake(ctx, { now: decidedAt + 44_999 }).length, 0, "grace after the review decision");
+    const due = assignmentsNeedingWake(ctx, { now: decidedAt + 45_000 });
+    assert.equal(due.length, 1);
+    assert.equal(due[0].wakeReason, "changes_requested_unseen");
+
+    // Once the agent has actually seen the decision, no wake is needed.
+    markSeen(ctx, { agent: "codex", ids: [decision.decisionId] });
+    assert.equal(assignmentsNeedingWake(ctx, { now: decidedAt + 45_000 }).length, 0, "seen decision needs no wake");
+    giveBack(ctx, { agent: "codex", ids: [decision.decisionId] });
+
+    // Starting the rework is also an acknowledgement, even though the reducer keeps state changes_requested.
+    acknowledgeAssignment({ ...ctx, agent: "codex", taskId: "W2", state: "started", key: "rework-1" });
+    assert.equal(assignmentsNeedingWake(ctx, { now: Date.now() + 120_000 }).length, 0, "started rework is not woken again");
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("UP6-05: one wake row per IDE, and an IDE working another assignment is left alone", () => {
+  const r = repo();
+  try {
+    const ctx = { repoRoot: r.root, storageDir: r.storageDir, manifest };
+    const first = assignTask({ ...ctx, sender: "claude", receiver: "codex", taskId: "P1", content: "first unseen task" });
+    assignTask({ ...ctx, sender: "claude", receiver: "codex", taskId: "P2", content: "second unseen task" });
+    const at = Date.parse(first.timestamp) + 50_000;
+
+    let due = assignmentsNeedingWake(ctx, { now: at });
+    assert.equal(due.length, 1, "two unseen tasks for one IDE produce one wake row");
+    assert.equal(due[0].taskId, "P1", "the oldest waiting task is picked");
+
+    acknowledgeAssignment({ ...ctx, agent: "codex", taskId: "P2", state: "started", key: "start-1" });
+    due = assignmentsNeedingWake(ctx, { now: at + 1_000 });
+    assert.equal(due.length, 0, "an IDE already working another assignment is left alone");
   } finally {
     r.cleanup();
   }

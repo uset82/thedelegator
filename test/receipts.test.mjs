@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -10,8 +10,11 @@ import {
   assignmentFromMessage,
   buildAssignmentsSnapshot,
   readReceipts,
+  readWakeEvents,
   recordReceipt,
+  recordWakeEvent,
   reserveStart,
+  wakeSummaries,
 } from "../lib/receipts.mjs";
 import { childEnv } from "./helpers.mjs";
 
@@ -307,6 +310,111 @@ test("a newer revision of the same task replaces the open older one", () => {
     assert.equal(stateOf(s, v1.id).waitingOn, null);
     assert.equal(stateOf(s, v2.id).revision, 2);
     assert.equal(s.byAgent.codex.assignmentId, v2.id);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("UP6-05: wake telemetry is persisted per IDE and sent never claims verified_awake by itself", () => {
+  const r = room();
+  try {
+    const ctx = { repoRoot: r.root, storageDir: r.storageDir };
+    const a = assign(r.bus, { task: "G1" });
+    const t0 = Date.parse(a.timestamp) + 45_000;
+
+    const sent = recordWakeEvent(ctx, {
+      agent: "codex",
+      taskId: "G1",
+      assignmentId: a.id,
+      tier: "tier1",
+      mode: "pure-code",
+      state: "sent",
+      detail: "pulse requested a turn",
+      now: t0,
+    });
+    assert.equal(sent.recorded, true);
+    assert.equal(sent.event.state, "sent");
+    assert.equal(sent.event.agent, "codex");
+    assert.equal(sent.lastWake.state, "sent");
+    assert.equal(sent.lastWake.verified, false);
+
+    const file = join(r.root, ".delegator", "supervision", "wakes", "codex.json");
+    assert.equal(existsSync(file), true, "telemetry lives at .delegator/supervision/wakes/<agent>.json");
+    assert.match(readFileSync(join(r.root, ".delegator", ".gitignore"), "utf8"), /\*/, ".delegator stays out of git");
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).agent, "codex");
+    assert.equal(readFileSync(file, "utf8").includes("verified_awake"), false, "a sent wake never writes a verification");
+
+    let summary = wakeSummaries(ctx).codex;
+    assert.equal(summary.state, "sent");
+    assert.equal(summary.verified, false);
+    assert.equal(summary.attempts, 1);
+    assert.equal(summary.lastWakeAt, new Date(t0).toISOString());
+    assert.equal(summary.verifiedAt, null);
+    assert.deepEqual(summary.totals, { sent: 1, verified_awake: 0, deferred: 0, failed: 0 });
+
+    let snapshot = buildAssignmentsSnapshot({ repoRoot: r.root, storageDir: r.storageDir, messages: r.bus.messages, lead: "claude" });
+    assert.equal(stateOf(snapshot, a.id).lastWake.state, "sent", "receipt views expose lastWake");
+    assert.equal(stateOf(snapshot, a.id).lastWake.verified, false, "sent is never presented as verified awake");
+
+    // The IDE actually reads the assignment: a receipt, then the explicit two-phase verification.
+    recordReceipt({ repoRoot: r.root, storageDir: r.storageDir, assignmentId: a.id, kind: "received", by: "codex" });
+    const verified = recordWakeEvent(ctx, {
+      agent: "codex",
+      taskId: "G1",
+      assignmentId: a.id,
+      tier: "tier1",
+      mode: "pure-code",
+      state: "verified_awake",
+      detail: "received receipt + presence",
+      now: t0 + 2_000,
+    });
+    assert.equal(verified.recorded, true);
+    assert.equal(verified.event.sentEventId, sent.event.wakeId, "verification links to the sent wake it proves");
+    assert.deepEqual(
+      readWakeEvents(ctx, "codex").map((ev) => ev.state),
+      ["sent", "verified_awake"],
+    );
+    summary = wakeSummaries(ctx).codex;
+    assert.equal(summary.state, "verified_awake");
+    assert.equal(summary.verified, true);
+    assert.equal(summary.attempts, 0, "verification resets the retry budget");
+    assert.equal(summary.lastWakeAt, new Date(t0).toISOString(), "lastWakeAt stays the actual dispatch");
+    assert.equal(summary.verifiedAt, new Date(t0 + 2_000).toISOString());
+    snapshot = buildAssignmentsSnapshot({ repoRoot: r.root, storageDir: r.storageDir, messages: r.bus.messages, lead: "claude" });
+    assert.equal(stateOf(snapshot, a.id).lastWake.state, "verified_awake");
+    assert.equal(stateOf(snapshot, a.id).lastWake.verified, true);
+
+    // Recording the same verification again is an idempotent duplicate.
+    const duplicate = recordWakeEvent(ctx, { agent: "codex", taskId: "G1", assignmentId: a.id, tier: "tier1", state: "verified_awake", now: t0 + 3_000 });
+    assert.equal(duplicate.duplicate, true);
+    assert.equal(readWakeEvents(ctx, "codex").length, 2);
+
+    // No verification without a prior sent wake: that would be a false awake claim.
+    assert.throws(
+      () => recordWakeEvent(ctx, { agent: "antigravity", taskId: "A1", tier: "tier2", state: "verified_awake", now: t0 }),
+      /no earlier sent wake/i,
+    );
+    assert.equal(readWakeEvents(ctx, "antigravity").length, 0, "a refused verification writes nothing");
+
+    // deferred is not an attempt; failed is, and both are honest states.
+    const deferred = recordWakeEvent(ctx, { agent: "antigravity", taskId: "A1", tier: "tier2", state: "deferred", detail: "cooldown", now: t0 });
+    assert.equal(deferred.event.state, "deferred");
+    assert.equal(wakeSummaries(ctx).antigravity.attempts, 0, "a deferred wake is not an attempt");
+    recordWakeEvent(ctx, { agent: "antigravity", taskId: "A1", tier: "tier2", state: "sent", now: t0 + 1_000 });
+    recordWakeEvent(ctx, { agent: "antigravity", taskId: "A1", tier: "tier2", state: "failed", detail: "target window not found", now: t0 + 2_000 });
+    const failed = wakeSummaries(ctx).antigravity;
+    assert.equal(failed.state, "failed");
+    assert.equal(failed.verified, false);
+    assert.equal(failed.attempts, 2, "sent + failed both count as attempts");
+    assert.equal(failed.lastWakeAt, new Date(t0 + 2_000).toISOString());
+    assert.equal(readWakeEvents(ctx).length, 5, "all agents' wake events are readable together");
+    assert.equal(existsSync(join(r.root, ".delegator", "supervision", "wakes", "antigravity.json")), true, "one file per agent");
+
+    // Invalid input is refused rather than stored as misleading telemetry.
+    assert.throws(() => recordWakeEvent(ctx, { agent: "codex", tier: "tier1", state: "awake" }), /Unknown wake state/);
+    assert.throws(() => recordWakeEvent(ctx, { agent: "codex", state: "sent" }), /tier/);
+    assert.throws(() => recordWakeEvent(ctx, { agent: "", tier: "tier1", state: "sent" }), /agent name/);
+    assert.throws(() => recordWakeEvent(ctx, { agent: "codex", taskId: "bad id!", tier: "tier1", state: "sent" }), /Invalid task id/);
   } finally {
     r.cleanup();
   }
