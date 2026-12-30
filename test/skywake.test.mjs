@@ -9,12 +9,12 @@ import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { REASONS, buildSafeWakeText, openHands, skywakeFlights, skywakeFly, stopFlight } from "../lib/skywake/engine.mjs";
 import { COLOURS, colourOf, flightMs, pointAt, pointerFor } from "../lib/skywake/pointer.mjs";
 import { asciiJson, openHelper, runProgram } from "../lib/skywake/run.mjs";
-import { TARGETS, draftIn, findChatBox, isIde, programIs, targetFor, windowOf } from "../lib/skywake/targets.mjs";
+import { TARGETS, draftIn, findChatBox, isElsewhere, isIde, programIs, targetFor, windowOf } from "../lib/skywake/targets.mjs";
 import { noteWindow } from "../lib/presence.mjs";
 import { fileKey } from "../lib/store.mjs";
 import { IDES } from "../lib/team.mjs";
@@ -123,6 +123,16 @@ describe("which IDE, which chat box", () => {
     assert.equal(targetFor({ ide: "vscode", agent: "claude" }).id, "vscode", "the IDE counts more than the name");
     assert.equal(targetFor({ agent: "constructor" }), null);
     assert.equal(targetFor({}), null);
+  });
+
+  test("only a program that always names its open folder can be somewhere else", () => {
+    const seen = [control("button", ".zcode"), control("text", "[TheDelegator] Wake up zcode: resume SW20-02")];
+    for (const id of ["zcode", "stepcode"]) {
+      assert.equal(isElsewhere(seen, TARGETS[id], "thedelegator"), true, id);
+      for (const name of ["thedelegator", "TheDelegator", "~\\PROYECTOS\\thedelegator", "/home/ana/thedelegator"]) assert.equal(isElsewhere([...seen, control("text", name)], TARGETS[id], "thedelegator"), false, name);
+    }
+    for (const id of ["opencode", "dsh", "vscode"]) assert.equal(isElsewhere(seen, TARGETS[id], "thedelegator"), false, id);
+    assert.equal(isElsewhere(undefined, null, "x"), false);
   });
 
   test("a program is known by its whole name", () => {
@@ -288,6 +298,28 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.equal(job.pointer.fill, "#F7B844");
     assert.ok(job.stop && job.timeoutMs >= 10_000);
     assert.deepEqual([skywakeFlights(ctx).now, world.helper.closed], [[], 1], "nothing stays in the air");
+  });
+
+  test("ZCode has another project open: nothing is typed into that chat, and it says what to open", async () => {
+    const zcode = (...names) => windowWith("ZCode", "ZCode", [control("field", "Ask ZCode anything, @ to add context"), control("button", "Send", { place: [745, 605, 30, 30] }), ...names.map((name) => control("button", name))]);
+    const fly = (ctx, more) => skywakeFly(ctx, { agent: "zcode", ide: "zcode", ...more });
+    // Our own line of an earlier try names the program, not the project.
+    const world = desktop([zcode(".zcode", "[TheDelegator] Wake up zcode")]);
+    const ctx = team(world);
+    const project = basename(ctx.repoRoot);
+    for (const more of [{}, { mode: "look" }]) {
+      const r = await fly(ctx, more);
+      assert.deepEqual([r.ok, r.reason, r.windowOpen, r.sent], [false, "no_chat_box", true, false]);
+      assert.match(r.detail, new RegExp(`another project .* Open ${project} in it`));
+    }
+    assert.deepEqual([world.steps("type").length, world.sent], [0, []]);
+
+    world.windows[0].controls.push(control("text", `~\\PROYECTOS\\${project}`));
+    assert.deepEqual([(await fly(ctx)).sent, world.sent.length], [true, 1]);
+
+    // What was left out of the look may have named it. Then it isn't known, and the line goes in.
+    const cut = desktop([zcode(".zcode")], { answer: (job) => (job.mode === "look" && !cut.asked ? ((cut.asked = true), cut.helper.ask(job).then((r) => ({ ...r, more: 7 }))) : ((cut.asked = false), null)) });
+    assert.equal((await fly(team(cut))).sent, true);
   });
 
   test("no window, no chat box or half-written text: nothing is typed, and it says which", async () => {
