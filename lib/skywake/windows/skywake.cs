@@ -449,7 +449,7 @@ namespace SkyWake
         return a;
       }
       a["ready"] = true;
-      a["ways"] = new List<object> { "direct", "own", "front" };
+      a["ways"] = new List<object> { "own", "direct", "front" };
       a["missing"] = new List<object>();
       return a;
     }
@@ -534,19 +534,27 @@ namespace SkyWake
 
     static T Mta<T>(Func<T> fn)
     {
-      T result = default(T);
+      T result;
+      if (!TryMta(fn, Timeout.Infinite, out result)) throw new TimeoutException("MTA task did not finish");
+      return result;
+    }
+
+    static bool TryMta<T>(Func<T> fn, int timeoutMs, out T result)
+    {
+      T res = default(T);
       Exception err = null;
       Thread t = new Thread(delegate()
       {
         Native.Dpi();
-        try { result = fn(); } catch (Exception ex) { err = ex; }
+        try { res = fn(); } catch (Exception ex) { err = ex; }
       });
       t.SetApartmentState(ApartmentState.MTA);
       t.IsBackground = true;
       t.Start();
-      t.Join();
+      if (!t.Join(timeoutMs)) { result = default(T); return false; }
       if (err != null) throw err;
-      return result;
+      result = res;
+      return true;
     }
 
     static string RoleOf(ControlType ct, bool writable)
@@ -675,9 +683,12 @@ namespace SkyWake
       catch { return ""; }
     }
 
-    List<UiRow> Snap(IntPtr hwnd)
+    List<UiRow> Snap(IntPtr hwnd) { return Snap(hwnd, Timeout.Infinite); }
+
+    List<UiRow> Snap(IntPtr hwnd, int timeoutMs)
     {
-      return Mta(delegate()
+      List<UiRow> snapshot = null;
+      if (!TryMta(delegate()
       {
         List<UiRow> rows = new List<UiRow>();
         AutomationElement root;
@@ -722,17 +733,23 @@ namespace SkyWake
           catch {}
         }
         return rows;
-      });
+      }, timeoutMs, out snapshot))
+      {
+        return null;
+      }
+      return snapshot;
     }
 
     static void AskReader(IntPtr hwnd)
     {
       IntPtr r;
       Native.SendMessageTimeoutW(hwnd, 0x003D, IntPtr.Zero, new IntPtr(-4), 0x0002, 700, out r);
+      int count = 0;
       Native.EnumChildWindows(hwnd, delegate(IntPtr c, IntPtr l)
       {
+        if (count++ >= 16) return false;
         IntPtr x;
-        Native.SendMessageTimeoutW(c, 0x003D, IntPtr.Zero, new IntPtr(-4), 0x0002, 400, out x);
+        Native.SendMessageTimeoutW(c, 0x003D, IntPtr.Zero, new IntPtr(-4), 0x0002, 150, out x);
         return true;
       }, IntPtr.Zero);
     }
@@ -761,16 +778,23 @@ namespace SkyWake
       string picPath = Str(job, "picture", "");
       if (string.IsNullOrEmpty(picPath)) picPath = null;
       bool chromium = LooksChromium(hwnd);
+      DateTime lookDeadline = DateTime.UtcNow.AddMilliseconds(8000);
       if (hidden) AskReader(hwnd);
-      List<UiRow> rows = Snap(hwnd);
+      int leftMs = Math.Max(1, (int)(lookDeadline - DateTime.UtcNow).TotalMilliseconds);
+      List<UiRow> rows = Snap(hwnd, leftMs);
+      if (rows == null) return Fail(id, "failed", "look timed out after 8 seconds: the window did not answer UI Automation.");
+      bool lookTimedOut = false;
       DateTime until = DateTime.UtcNow.AddMilliseconds(hidden ? 3000 : chromium ? 2000 : 0);
-      while ((hidden || chromium) && DateTime.UtcNow < until)
+      while ((hidden || chromium) && DateTime.UtcNow < until && DateTime.UtcNow < lookDeadline)
       {
         int fields = 0;
         foreach (UiRow r in rows) if (r.role == "field") fields++;
         if (rows.Count >= 3 && fields > 0) break;
         Thread.Sleep(180);
-        rows = Snap(hwnd);
+        int rem = Math.Max(1, (int)(lookDeadline - DateTime.UtcNow).TotalMilliseconds);
+        List<UiRow> nextRows = Snap(hwnd, rem);
+        if (nextRows == null) { lookTimedOut = true; break; }
+        rows = nextRows;
       }
       Native.RECT wr; Native.GetWindowRect(hwnd, out wr);
       rows.Sort(delegate(UiRow x, UiRow y) { int c = OrderOf(x.role).CompareTo(OrderOf(y.role)); return c != 0 ? c : x.order.CompareTo(y.order); });
@@ -797,6 +821,8 @@ namespace SkyWake
       a["more"] = Math.Max(0, rows.Count - take);
       a["controls"] = ctrls;
       string detail = hidden ? "hidden: asked WM_GETOBJECT on window and children; found " + rows.Count.ToString(CultureInfo.InvariantCulture) + " controls" : "";
+      if (rows.Count == 0 && lookTimedOut) return Fail(id, "failed", "look timed out after 8 seconds: the window did not answer UI Automation.");
+      if (lookTimedOut) detail = (detail.Length > 0 ? detail + "; " : "") + "look timed out; partial controls returned";
       if (picPath != null)
       {
         int pw, ph; string err;
@@ -897,17 +923,27 @@ namespace SkyWake
 
     string ValueOf(UiRow r) { return r == null || r.secret ? null : r.value; }
 
-    bool WaitLeft(IntPtr hwnd, string controlId, string text, bool secret)
+    bool WaitLeft(IntPtr hwnd, string controlId, string text, bool secret, string role, string name, out string why)
     {
-      if (secret) return false;
+      why = "";
+      if (secret) { why = "Password field is never read."; return false; }
       DateTime until = DateTime.UtcNow.AddMilliseconds(1500);
+      bool everFound = false;
       while (DateTime.UtcNow < until)
       {
-        UiRow r = Mta(delegate() { foreach (UiRow x in Snap(hwnd)) if (x.id == controlId) return x; return null; });
-        string v = r == null ? "" : (r.value ?? "");
+        UiRow r = Mta(delegate()
+        {
+          foreach (UiRow x in Snap(hwnd)) if (x.id == controlId) return x;
+          foreach (UiRow x in Snap(hwnd)) if (x.role == role && x.name == name && !x.secret) return x;
+          return null;
+        });
+        if (r == null) { Thread.Sleep(120); continue; }
+        everFound = true;
+        string v = r.value ?? "";
         if (v.Length == 0 || (text != null && text.Length > 0 && !v.Contains(text))) return true;
         Thread.Sleep(120);
       }
+      why = everFound ? "Text stayed in the field after Enter." : "The field could not be found again after Enter.";
       return false;
     }
 
@@ -915,6 +951,7 @@ namespace SkyWake
     {
       StepResult res = new StepResult();
       res.way = "direct";
+      bool directEnterFocus = false;
       try
       {
         Mta(delegate()
@@ -948,7 +985,7 @@ namespace SkyWake
             string want = clear ? text : cur + text;
             try { vp.SetValue(want); } catch (Exception ex) { res.detail = ex.Message; return 0; }
             string after = "";
-            DateTime readUntil = DateTime.UtcNow.AddMilliseconds(600);
+            DateTime readUntil = DateTime.UtcNow.AddMilliseconds(2500);
             while (DateTime.UtcNow < readUntil)
             {
               Thread.Sleep(80);
@@ -960,8 +997,16 @@ namespace SkyWake
             if (!res.did) { res.detail = "Text not seen in field"; return 0; }
             if (enterKey)
             {
-              SendEnterOwn(hwnd, row);
-              res.left = WaitLeft(hwnd, wanted, text, row.secret);
+              bool focusOk = false;
+              try
+              {
+                target.SetFocus();
+                Thread.Sleep(30);
+                AutomationElement fe = AutomationElement.FocusedElement;
+                focusOk = fe != null && IdOf(fe) == wanted;
+              }
+              catch {}
+              directEnterFocus = focusOk;
             }
             return 0;
           }
@@ -1012,6 +1057,22 @@ namespace SkyWake
         });
       }
       catch (Exception ex) { res.detail = ex.Message; }
+      if (doWhat == "type" && enterKey)
+      {
+        if (res.did && directEnterFocus)
+        {
+          SendEnterOwn(hwnd, null);
+          string why;
+          bool left = WaitLeft(hwnd, Str(control, "id"), text, false, Str(control, "role"), Str(control, "name"), out why);
+          res.left = left;
+          if (!left && why.Length > 0) res.detail = (res.detail.Length > 0 ? res.detail + "; " : "") + why;
+        }
+        else
+        {
+          res.left = false;
+          if (res.did) res.detail = "Focus was not confirmed in the field before Enter; press the Send button next.";
+        }
+      }
       return res;
     }
 
@@ -1116,10 +1177,30 @@ namespace SkyWake
             string after = ClassicText(t);
             res.value = after;
             res.did = text.Length == 0 ? (clear && after.Length == 0) : after.Contains(text);
-            if (enterKey) { SendEnterOwn(hwnd, row); res.left = WaitLeft(hwnd, wanted, text, row.secret); }
+            if (!res.did && text.Length > 0)
+            {
+              Native.Send(t, 0x00B1, IntPtr.Zero, new IntPtr(-1), 500);
+              Native.Send(t, 0x00C2, new IntPtr(1), "", 800);
+              res.detail = "Text not seen in field before Enter; typed text removed";
+            }
+            else if (!res.did) res.detail = "Text not seen in field before Enter";
+            if (enterKey)
+            {
+              if (res.did)
+              {
+                SendEnterOwn(hwnd, row);
+                string why;
+                bool left = WaitLeft(hwnd, wanted, text, row.secret, row.role, row.name, out why);
+                res.left = left;
+                if (!left && why.Length > 0) res.detail = (res.detail.Length > 0 ? res.detail + "; " : "") + why;
+              }
+              else res.left = false;
+            }
             return res;
           }
           OwnActivate(hwnd);
+          string val = null;
+          bool seen = false;
           try
           {
             int[] pt = ClientCenter(hwnd, row);
@@ -1133,30 +1214,50 @@ namespace SkyWake
             }
             Thread.Sleep(30);
             OwnType(hwnd, text, stopPath);
-            if (enterKey)
+            DateTime until = DateTime.UtcNow.AddMilliseconds(2500);
+            while (DateTime.UtcNow < until)
+            {
+              UiRow fresh = Mta(delegate() { foreach (UiRow x in Snap(hwnd)) if (x.id == wanted) return x; return null; });
+              if (fresh != null)
+              {
+                val = fresh.value ?? "";
+                if (text.Length == 0 ? val.Length == 0 : val.Contains(text)) { seen = true; break; }
+              }
+              Thread.Sleep(80);
+            }
+            if (enterKey && seen)
             {
               if (StopHit(stopPath)) throw new OperationCanceledException("stopped");
               Native.Send(hwnd, 0x0100, new IntPtr(0x0D), new IntPtr(0x001C0001), 500);
               Native.Send(hwnd, 0x0101, new IntPtr(0x0D), unchecked((IntPtr)(int)0xC01C0001), 500);
             }
+            else if (!seen && text.Length > 0)
+            {
+              // Take our own typed text out again, no Enter.
+              Native.Send(hwnd, 0x0100, new IntPtr(0x11), IntPtr.Zero, 400);
+              Native.Send(hwnd, 0x0100, new IntPtr(0x41), IntPtr.Zero, 400);
+              Native.Send(hwnd, 0x0101, new IntPtr(0x41), IntPtr.Zero, 400);
+              Native.Send(hwnd, 0x0101, new IntPtr(0x11), IntPtr.Zero, 400);
+              Native.Send(hwnd, 0x0100, new IntPtr(0x08), new IntPtr(1), 400);
+              Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 400);
+              res.detail = "Text not seen in field before Enter; typed text removed";
+            }
           }
           finally { OwnCleanup(hwnd); }
-          string val = null;
-          DateTime until = DateTime.UtcNow.AddMilliseconds(600);
-          while (DateTime.UtcNow < until)
-          {
-            UiRow fresh = Mta(delegate() { foreach (UiRow x in Snap(hwnd)) if (x.id == wanted) return x; return null; });
-            if (fresh != null)
-            {
-              val = fresh.value ?? "";
-              if (text.Length == 0 ? val.Length == 0 : val.Contains(text)) break;
-            }
-            Thread.Sleep(100);
-          }
           res.value = val;
-          res.did = val != null && (text.Length == 0 || val.Contains(text));
-          if (enterKey) res.left = WaitLeft(hwnd, wanted, text, row.secret);
-          if (!res.did) res.detail = "Text not seen in field after window messages";
+          res.did = seen;
+          if (enterKey)
+          {
+            if (seen)
+            {
+              string why;
+              bool left = WaitLeft(hwnd, wanted, text, row.secret, row.role, row.name, out why);
+              res.left = left;
+              if (!left && why.Length > 0) res.detail = (res.detail.Length > 0 ? res.detail + "; " : "") + why;
+            }
+            else res.left = false;
+          }
+          if (!res.did && res.detail == null) res.detail = "Text not seen in field after window messages";
           return res;
         }
         if (doWhat == "click")
@@ -1266,6 +1367,13 @@ namespace SkyWake
       return Native.SendInput(2, new Native.INPUT[] { d, u }, Marshal.SizeOf(typeof(Native.INPUT))) == 2;
     }
 
+    bool SendBackspace()
+    {
+      Native.INPUT d = new Native.INPUT(); d.type = 1; d.u.ki.wVk = 0x08; d.u.ki.wScan = 0x0E; d.u.ki.dwFlags = 0;
+      Native.INPUT u = new Native.INPUT(); u.type = 1; u.u.ki.wVk = 0x08; u.u.ki.wScan = 0x0E; u.u.ki.dwFlags = 0x0002;
+      return Native.SendInput(2, new Native.INPUT[] { d, u }, Marshal.SizeOf(typeof(Native.INPUT))) == 2;
+    }
+
     void SendCtrlA()
     {
       Native.INPUT[] k = new Native.INPUT[4];
@@ -1364,7 +1472,8 @@ namespace SkyWake
         if (clear) SendCtrlA();
         bool typed = text.Length == 0 ? clear : SendUnicode(text);
         string afterVal = null;
-        DateTime readUntil = DateTime.UtcNow.AddMilliseconds(700);
+        bool seen = false;
+        DateTime readUntil = DateTime.UtcNow.AddMilliseconds(2500);
         while (DateTime.UtcNow < readUntil)
         {
           if (ctrlId.Length > 0)
@@ -1373,17 +1482,32 @@ namespace SkyWake
             if (fresh != null)
             {
               afterVal = fresh.value ?? "";
-              if (text.Length == 0 ? afterVal.Length == 0 : afterVal.Contains(text)) break;
+              if (text.Length == 0 ? afterVal.Length == 0 : afterVal.Contains(text)) { seen = true; break; }
             }
           }
           Thread.Sleep(80);
         }
-        bool enterSent = false;
-        if (enterKey) { Thread.Sleep(70); enterSent = SendEnterKey(); }
+        if (text.Length == 0) seen = clear && afterVal != null && afterVal.Length == 0;
         res.value = afterVal;
-        res.did = typed && (text.Length == 0 ? clear : (afterVal != null && afterVal.Contains(text)));
-        if (enterKey) res.left = WaitLeft(hwnd, ctrlId, text, false);
-        else if (enterSent) res.left = null;
+        res.did = typed && seen;
+        if (enterKey)
+        {
+          if (seen)
+          {
+            Thread.Sleep(70);
+            SendEnterKey();
+            string why;
+            bool left = WaitLeft(hwnd, ctrlId, text, false, Str(control, "role"), Str(control, "name"), out why);
+            res.left = left;
+            if (!left && why.Length > 0) res.detail = (res.detail.Length > 0 ? res.detail + "; " : "") + why;
+          }
+          else
+          {
+            if (text.Length > 0) { SendCtrlA(); SendBackspace(); }
+            res.left = false;
+            res.detail = "Text not seen in field before Enter; typed text removed";
+          }
+        }
       }
       finally
       {
@@ -1470,7 +1594,18 @@ namespace SkyWake
         if (way == "direct")
         {
           if (doWhat == "press") { lastDetail = "direct has no key press"; continue; }
-          att = DirectStep(hwnd, control, doWhat, text, clear, enterKey, times, amount);
+          DateTime pauseUntil = DateTime.UtcNow.AddMilliseconds(Math.Max(0, waitQuietMs));
+          bool pauseOk = false;
+          while (true)
+          {
+            if (StopHit(stopPath)) break;
+            if (Native.IdleMs() >= (uint)Math.Max(1, quietMs)) { pauseOk = true; break; }
+            if (DateTime.UtcNow >= pauseUntil) break;
+            Thread.Sleep(60);
+          }
+          if (StopHit(stopPath)) { att = new StepResult(); att.way = "direct"; att.reason = "stopped"; att.detail = "Stopped by stop file"; att.hardStop = true; }
+          else if (!pauseOk) { att = new StepResult(); att.way = "direct"; att.reason = "user_active"; att.detail = "User is active; direct needs a pause anywhere in the keyboard/mouse"; att.hardStop = true; }
+          else att = DirectStep(hwnd, control, doWhat, text, clear, enterKey, times, amount);
         }
         else if (way == "own")
         {
@@ -1600,10 +1735,11 @@ namespace SkyWake
       string exe = FindProgram(program);
       if (exe == null)
       {
-        Dictionary<string, object> nf = Fail(id, "not_allowed", "Program not found: " + program);
+        Dictionary<string, object> nf = Fail(id, "failed", "Program not found: " + program);
         nf["window"] = null; nf["started"] = false; nf["frontStayed"] = Native.GetForegroundWindow() == openFront;
         return nf;
       }
+      string progName = Path.GetFileNameWithoutExtension(exe).ToLowerInvariant();
       HashSet<IntPtr> before = new HashSet<IntPtr>();
       foreach (IntPtr h in TopWindows()) before.Add(h);
       IntPtr frontBefore = Native.GetForegroundWindow();
@@ -1613,6 +1749,12 @@ namespace SkyWake
       Native.PROCESS_INFORMATION pi;
       StringBuilder cmd = new StringBuilder();
       cmd.Append('"').Append(exe).Append('"');
+      foreach (object aObj in Arr(job.ContainsKey("args") ? job["args"] : null))
+      {
+        string arg = Convert.ToString(aObj, CultureInfo.InvariantCulture);
+        if (arg.Length == 0) continue;
+        cmd.Append(" \"").Append(arg.Replace("\"", "")).Append('"');
+      }
       if (!string.IsNullOrEmpty(target)) cmd.Append(" \"").Append(target.Replace("\"", "")).Append('"');
       bool started = Native.CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref si, out pi);
       if (!started)
@@ -1630,9 +1772,23 @@ namespace SkyWake
         {
           if (before.Contains(h)) continue;
           uint hp; Native.GetWindowThreadProcessId(h, out hp);
-          if (hp == (uint)pi.dwProcessId) { found = h; break; }
+          string pn = "";
+          try { pn = Process.GetProcessById((int)hp).ProcessName.ToLowerInvariant(); } catch {}
+          if (pn == progName) { found = h; break; }
         }
         if (found == IntPtr.Zero) Thread.Sleep(160);
+      }
+      bool newWindow = found != IntPtr.Zero;
+      if (!newWindow)
+      {
+        // No new window: name one the program already has, if any.
+        foreach (IntPtr h in TopWindows())
+        {
+          uint hp; Native.GetWindowThreadProcessId(h, out hp);
+          string pn = "";
+          try { pn = Process.GetProcessById((int)hp).ProcessName.ToLowerInvariant(); } catch {}
+          if (pn == progName) { found = h; break; }
+        }
       }
       bool frontStayed = frontBefore != IntPtr.Zero && Native.GetForegroundWindow() == frontBefore;
       if (!frontStayed && frontBefore != IntPtr.Zero && Native.IsWindow(frontBefore)) Native.Activate(frontBefore);
@@ -1642,9 +1798,10 @@ namespace SkyWake
         a["window"] = null; a["started"] = true; a["frontStayed"] = frontStayed;
         return a;
       }
+      uint fpid; Native.GetWindowThreadProcessId(found, out fpid);
       Dictionary<string, object> ok = Ok(id);
-      ok["window"] = Token(found, (uint)pi.dwProcessId);
-      ok["started"] = true;
+      ok["window"] = Token(found, fpid);
+      ok["started"] = newWindow;
       ok["frontStayed"] = frontStayed;
       return ok;
     }
@@ -1673,6 +1830,9 @@ namespace SkyWake
     int durationMs;
     bool flying, visible;
     ManualResetEvent done;
+    int tailDots = 0, tailSpacingMs = 0, rippleMs = 0, pressMs = 0, restMs = 0, fadeMs = 0;
+    float tailWidth = 1f, rippleRadius = 0f, pressScale = 1f;
+    readonly List<int[]> trail = new List<int[]>();
 
     public PointerHost()
     {
@@ -1743,6 +1903,46 @@ namespace SkyWake
       return fb;
     }
 
+    Dictionary<string, object> SpecObj(string key)
+    {
+      object v;
+      if (spec != null && spec.TryGetValue(key, out v)) return v as Dictionary<string, object>;
+      return null;
+    }
+
+    int SubInt(string key, string sub, int fb)
+    {
+      Dictionary<string, object> o = SpecObj(key);
+      if (o == null) return fb;
+      object v;
+      if (!o.TryGetValue(sub, out v) || v == null) return fb;
+      if (v is int) return (int)v;
+      if (v is double) return (int)(double)v;
+      int n; return int.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), out n) ? n : fb;
+    }
+
+    float SubFloat(string key, string sub, float fb)
+    {
+      Dictionary<string, object> o = SpecObj(key);
+      if (o == null) return fb;
+      object v;
+      if (!o.TryGetValue(sub, out v) || v == null) return fb;
+      float f; return float.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out f) ? f : fb;
+    }
+
+    void ReadPointerNumbers()
+    {
+      tailDots = SubInt("tail", "dots", 0);
+      tailSpacingMs = SubInt("tail", "spacingMs", 0);
+      tailWidth = SubFloat("tail", "width", 1f);
+      rippleMs = SubInt("ripple", "ms", 0);
+      rippleRadius = SubFloat("ripple", "radius", 0f);
+      pressMs = SubInt("press", "ms", 0);
+      pressScale = SubFloat("press", "scale", 1f);
+      restMs = SubInt("rest", "ms", 0);
+      fadeMs = SubInt("fade", "ms", 0);
+    }
+
     public PointerFlight Fly(IntPtr targetHwnd, int[] fromPos, int[] destPos, Dictionary<string, object> pointerSpec)
     {
       EnsureThread();
@@ -1752,6 +1952,8 @@ namespace SkyWake
       lock (gate)
       {
         target = targetHwnd; dest = destPos; spec = pointerSpec ?? new Dictionary<string, object>();
+        ReadPointerNumbers();
+        trail.Clear();
         Native.RECT tr;
         bool haveTr = Native.GetWindowRect(targetHwnd, out tr);
         if (fromPos != null) from = fromPos;
@@ -1824,6 +2026,12 @@ namespace SkyWake
           double elapsed = (DateTime.UtcNow - start).TotalMilliseconds;
           double t = Math.Min(1.0, elapsed / durationMs);
           int[] pos = PathPos(t);
+          if (lastPos != null && (lastPos[0] != pos[0] || lastPos[1] != pos[1]))
+          {
+            trail.Add(lastPos);
+            int keep = Math.Max(0, tailDots);
+            while (trail.Count > keep) trail.RemoveAt(0);
+          }
           lastPos = pos;
           if (elapsed >= durationMs)
           {
@@ -1893,6 +2101,38 @@ namespace SkyWake
             g.Clear(Color.Transparent);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Color fill = HexColor(SpecStr("fill", "#14B8A6"), Color.FromArgb(20, 184, 166));
+            if (tailDots > 0 && tailWidth > 0f)
+            {
+              for (int i = 0; i < trail.Count; i++)
+              {
+                int[] tp = trail[i];
+                int age = trail.Count - i;
+                float r = Math.Max(0.5f, tailWidth * (1f - (float)age / (trail.Count + 1)));
+                int alpha = Math.Max(30, 200 - age * (180 / Math.Max(1, trail.Count)));
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(alpha, fill)))
+                  g.FillEllipse(tb, tp[0] - ox - r, tp[1] - oy - r, r * 2f, r * 2f);
+              }
+            }
+            if (rippleMs > 0 && rippleRadius > 0f)
+            {
+              double since = (DateTime.UtcNow - start).TotalMilliseconds - durationMs;
+              if (since >= 0 && since <= rippleMs)
+              {
+                float rr = (float)(rippleRadius * (since / rippleMs));
+                using (Pen rp = new Pen(Color.FromArgb(180, fill), 2f)) g.DrawEllipse(rp, tipX - rr, tipY - rr, rr * 2f, rr * 2f);
+              }
+            }
+            if (pressMs > 0 && pressScale != 1f)
+            {
+              double since = (DateTime.UtcNow - start).TotalMilliseconds - durationMs;
+              if (since >= 0 && since <= pressMs)
+              {
+                float k = 1f + (pressScale - 1f) * (float)(1.0 - Math.Abs(2.0 * since / pressMs - 1.0));
+                g.TranslateTransform(tipX, tipY);
+                g.ScaleTransform(k, k);
+                g.TranslateTransform(-tipX, -tipY);
+              }
+            }
             Color edge = HexColor(SpecStr("edge", "#FFFFFF"), Color.White);
             float ew = 2f;
             object oww;

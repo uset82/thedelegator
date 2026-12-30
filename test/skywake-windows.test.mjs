@@ -62,6 +62,13 @@ test("SW20-01 windows: no SetCursorPos or fixed literal true for flew/did/left/f
   assert.match(ps, /Add-Type/);
   assert.match(ps, /skywake\.cs/);
   assert.match(ps, /ReadLine\(\)/);
+  // WaitLeft never counts a vanished field as left, and Open matches program names + args.
+  assert.match(cs, /everFound \? "Text stayed/);
+  assert.match(cs, /The field could not be found again after Enter/);
+  assert.match(cs, /job\.ContainsKey\("args"\)/);
+  assert.match(cs, /pn == progName/);
+  assert.match(cs, /"failed", "Program not found: "/);
+  assert.match(cs, /new List<object> \{ "own", "direct", "front" \}/);
 });
 
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";
@@ -192,7 +199,7 @@ $form.TopMost = $true
     const st = await h.call({ mode: "status" });
     assert.equal(st.ok, true);
     assert.equal(st.ready, true);
-    assert.deepEqual(st.ways, ["direct", "own", "front"]);
+    assert.deepEqual(st.ways, ["own", "direct", "front"]);
 
     let win = null;
     for (let i = 0; i < 60 && !win; i++) {
@@ -291,6 +298,34 @@ $form.TopMost = $true
     assert.equal(stopped.ok, false);
     assert.equal(stopped.reason, "stopped");
     assert.ok(Date.now() - start < 500, "stop file stopped within half a second");
+
+    // Enter only after text is seen; left false when field disappears.
+    const enterText = "enter-me";
+    const entered = await h.call({
+      mode: "step", window: win.window, do: "type",
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      text: enterText, clear: true, enter: true, ways: ["own"], quietMs: 1, waitQuietMs: 0,
+      from: null, pointer: null, stop: null, timeoutMs: 10000,
+    }, 20000);
+    assert.equal(entered.did, true, entered.detail);
+    assert.equal(entered.way, "own");
+    assert.equal(typeof entered.left, "boolean");
+
+    // Missing program must be failed with its name in detail.
+    const missing = await h.call({ mode: "open", program: "sw20-no-such-program-xyz", target: null, waitMs: 1000, args: [] });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.reason, "failed");
+    assert.match(missing.detail, /sw20-no-such-program-xyz/);
+
+    // Open passes args before target: open a temp text file in Notepad.
+    const argFile = put(join(root, "sw20-args-test.txt"), "hello args\n");
+    const opened = await h.call({ mode: "open", program: "notepad", target: null, waitMs: 8000, args: [argFile] }, 20000);
+    assert.equal(opened.ok, true, opened.detail);
+    assert.ok(opened.window, "opened window token");
+    if (opened.started) {
+      const opid = opened.window.split(":")[2];
+      try { spawnSync("powershell.exe", ["-NoProfile", "-Command", `Stop-Process -Id ${opid} -Force -ErrorAction SilentlyContinue`], { timeout: 5000 }); } catch {}
+    }
   });
 
   test("SW20-01 windows live: two helpers fly at once and both answer; helper exits on stdin close", async () => {
