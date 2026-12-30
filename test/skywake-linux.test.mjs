@@ -145,6 +145,24 @@ test("linux: status() catches a run that throws, and never throws itself", async
   assert.ok(result.missing[0].fix.includes("python3"), "fix names python3");
 });
 
+test("linux: status() carries gnome, hyprland and 'nothing installed' answers through", async () => {
+  const cases = [
+    ["gnome", { ready: true, display: "gnome", ways: ["direct", "front"], missing: [] }, true, ["direct", "front"]],
+    ["hyprland", { ready: true, display: "hyprland", ways: ["direct", "front"], missing: [] }, true, ["direct", "front"]],
+    ["hyprland with missing parts", { ready: false, display: "hyprland", ways: ["direct"], missing: [{ id: "hyprctl", say: "SkyWake needs hyprctl to list and focus Hyprland windows.", fix: "Install Hyprland (it comes with hyprctl)." }, { id: "wtype", say: "SkyWake needs wtype to type in a Hyprland window.", fix: "sudo apt install wtype" }] }, false, ["direct"]],
+    ["nothing installed", { ready: false, display: "none", ways: [], missing: [{ id: "display", say: "SkyWake needs a screen to work on.", fix: "Run TheDelegator in a desktop session with a screen." }] }, false, []],
+  ];
+  for (const [label, answer, ready, ways] of cases) {
+    const run = async () => ({ code: 0, stdout: `${JSON.stringify({ v: 2, id: "status", ok: true, ...answer })}\n`, stderr: "", timedOut: false });
+    const r = await mod.status({ run, env: { ...process.env }, timeoutMs: 100 });
+    assert.equal(r.ready, ready, label);
+    assert.equal(r.display, answer.display, label);
+    assert.deepEqual(r.ways, ways, label);
+    missingOk(r.missing, label);
+    if (!ready) assert.ok(r.missing.length > 0, `${label}: missing says why`);
+  }
+});
+
 test("linux: helper sources exist and never write a fixed true for flew, did, left or frontStayed", () => {
   const files = readdirSync(HERE).filter((f) => /\.(py|mjs)$/i.test(f) && f !== "index.mjs");
   assert.ok(files.includes("skywake.py"), "skywake.py is there");
@@ -168,6 +186,12 @@ test("linux: helper sources exist and never write a fixed true for flew, did, le
   assert.ok(py.includes("_capture_png") && py.includes("XComposite"), "pictures are taken from the window's own pixmap on X11");
   assert.ok(py.includes("class _Overlay") && py.includes("XShapeCombineMask"), "the pointer is a shaped, click-through window");
   assert.ok(py.includes("override_redirect") && py.includes("stack_mode"), "the pointer is override-redirect and stacked above its own window only");
+  assert.ok(py.includes("_front_hyprland") && py.includes("hyprctl") && py.includes("wtype"), "Hyprland front uses hyprctl and wtype");
+  assert.ok(py.includes("_front_gnome") && py.includes("portal.py"), "GNOME front uses portal.py");
+  const portal = readFileSync(join(HERE, "portal.py"), "utf8");
+  for (const needle of ["org.freedesktop.portal.RemoteDesktop", "persist_mode", "restore_token", "NotifyKeyboardKeysym", "wake-meta"]) {
+    assert.ok(portal.includes(needle), `portal.py is missing ${needle}`);
+  }
 });
 
 // ── live in Ubuntu on our own windows ────────────────────────────────────────

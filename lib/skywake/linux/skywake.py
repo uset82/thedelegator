@@ -123,7 +123,7 @@ def status():
     env = os.environ
     display_name = "none"
     wm = (env.get("XDG_CURRENT_DESKTOP") or "").upper()
-    if env.get("HYPRLAND_INSTANCE_SIGNATURE") and shutil.which("hyprctl"):
+    if env.get("HYPRLAND_INSTANCE_SIGNATURE"):
         display_name = "hyprland"
     elif (env.get("XDG_SESSION_TYPE") or "").lower() == "wayland":
         display_name = "gnome" if "GNOME" in wm else "wayland"
@@ -162,6 +162,8 @@ def status():
     elif display_name == "hyprland":
         if not has_atspi:
             missing.append({"id": "atspi", "say": "SkyWake needs the accessibility service to see buttons.", "fix": pkg_command({"apt": ["gir1.2-atspi-2.0"], "dnf": ["at-spi2-core"], "pacman": ["atspi"]})})
+        if not shutil.which("hyprctl"):
+            missing.append({"id": "hyprctl", "say": "SkyWake needs hyprctl to list and focus Hyprland windows.", "fix": pkg_command({"apt": ["hyprland"], "dnf": ["hyprland"], "pacman": ["hyprland"]}) + " (it comes with Hyprland)"})
         if not shutil.which("wtype"):
             missing.append({"id": "wtype", "say": "SkyWake needs wtype to type in a Hyprland window.", "fix": pkg_command({"apt": ["wtype"], "dnf": ["wtype"], "pacman": ["wtype"]})})
         if has_atspi:
@@ -171,9 +173,20 @@ def status():
     elif display_name == "gnome":
         if not has_atspi:
             missing.append({"id": "atspi", "say": "SkyWake needs the accessibility service to see buttons.", "fix": pkg_command({"apt": ["gir1.2-atspi-2.0"], "dnf": ["at-spi2-core"], "pacman": ["atspi"]})})
-        if has_atspi and imported("dbus"):
+        has_portal = False
+        if imported("dbus"):
+            try:
+                import dbus
+                has_portal = bool(dbus.SessionBus().name_has_owner("org.freedesktop.portal.Desktop"))
+            except Exception:
+                has_portal = False
+        else:
+            missing.append({"id": "dbus", "say": "SkyWake needs python3-dbus for GNOME's portal.", "fix": pkg_command({"apt": ["python3-dbus"], "dnf": ["python3-dbus"], "pacman": ["python-dbus"]})})
+        if imported("dbus") and not has_portal:
+            missing.append({"id": "portal", "say": "SkyWake needs GNOME's desktop portal to type on Wayland.", "fix": pkg_command({"apt": ["xdg-desktop-portal-gnome"], "dnf": ["xdg-desktop-portal-gnome"], "pacman": ["xdg-desktop-portal-gnome"]})})
+        if has_atspi:
             ways.append("direct")
-            if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "portal.py")):
+            if imported("dbus") and has_portal and os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "portal.py")):
                 ways.append("front")
     else:  # other Wayland
         if not has_atspi:
@@ -2490,8 +2503,12 @@ def step_front(job, win, old, obj):
     """
     base = {"way": "front", "flew": False, "at": None, "ms": 0}
     disp = status()["display"]
+    if disp == "hyprland":
+        return _front_hyprland(job, win, old, obj)
+    if disp == "gnome":
+        return _front_gnome(job, win, old, obj)
     if disp != "x11":
-        return _answer(job, {"ok": False, "reason": "no_way", "detail": "The front way on Wayland isn't wired in this build yet."}, base)
+        return _answer(job, {"ok": False, "reason": "no_way", "detail": "The front way on this Wayland desktop isn't wired in this build yet."}, base)
     wid = _x_window_id(win["window"])
     see = _see_ms(job)
     # Wait for the user's pause ANYWHERE before taking the front: global idle
@@ -2718,6 +2735,363 @@ def step_front(job, win, old, obj):
     return out
 
 
+_PORTAL = None
+
+
+def _portal_ask(job):
+    """One JSON line to portal.py (GNOME). Started lazily; answers a failure dict."""
+    global _PORTAL
+    try:
+        if _PORTAL is None or _PORTAL.poll() is not None:
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "portal.py")
+            _PORTAL = subprocess.Popen([sys.executable, "-I", "-u", path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        _PORTAL.stdin.write(json.dumps(dict(job, v=1)) + "\n")
+        _PORTAL.stdin.flush()
+        line = _PORTAL.stdout.readline()
+        if not line:
+            return {"ok": False, "reason": "not_allowed", "detail": "GNOME's portal helper gave no answer. Check xdg-desktop-portal-gnome."}
+        return json.loads(line)
+    except Exception as e:
+        return {"ok": False, "reason": "not_allowed", "detail": "GNOME's portal helper couldn't start: %s" % str(e)[:100]}
+
+
+def _portal_close():
+    global _PORTAL
+    if _PORTAL is not None:
+        try:
+            _portal_ask({"id": 0, "do": "close"})
+        except Exception:
+            pass
+        try:
+            _PORTAL.wait(timeout=1.5)
+        except Exception:
+            try:
+                _PORTAL.terminate()
+            except Exception:
+                pass
+        _PORTAL = None
+
+
+def _hypr_active():
+    try:
+        r = subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True, timeout=3)
+        return json.loads(r.stdout or "{}") or {}
+    except Exception:
+        return {}
+
+
+def _front_hyprland(job, win, old, obj):
+    """Hyprland's front way: hyprctl focuswindow + activewindow check, wtype keys."""
+    base = {"way": "front", "flew": False, "at": None, "ms": 0}
+    addr = str(win.get("window", "")).split(":")[-1]
+    if not addr.startswith("0x"):
+        addr = "0x" + addr
+    quiet = max(1, int(job.get("quietMs") or 2000))
+    wait_ms = max(0, int(job.get("waitQuietMs") or 0))
+    end_wait = time.monotonic() + wait_ms / 1000.0
+    while True:
+        if _stop(job):
+            return _answer(job, {"ok": False, "reason": "stopped", "detail": "It was stopped."}, base)
+        idle = _idle_ms()
+        if idle is None or idle >= quiet:
+            break
+        if time.monotonic() >= end_wait:
+            return _answer(job, {"ok": False, "reason": "user_active", "detail": "You are working at the keyboard or mouse. Nothing was touched."}, base)
+        time.sleep(0.08)
+    previous = str(_hypr_active().get("address") or "")
+    focused = False
+    for _ in range(3):
+        try:
+            subprocess.run(["hyprctl", "dispatch", "focuswindow", "address:%s" % addr], capture_output=True, text=True, timeout=3)
+        except Exception:
+            pass
+        time.sleep(0.3)
+        if str(_hypr_active().get("address") or "") == addr:
+            focused = True
+            break
+    if not focused:
+        return _answer(job, {"ok": False, "reason": "not_in_front", "detail": "The system kept the window in the background."}, base)
+    do = job.get("do")
+    ans = None
+    see = _see_ms(job)
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+
+        def front():
+            return str(_hypr_active().get("address") or "") == addr
+
+        def focused_now():
+            cur = _resolve(old["id"]) if old else None
+            return bool(cur is not None and _state(cur, "FOCUSED"))
+
+        def grab():
+            if focused_now():
+                return True
+            try:
+                Atspi.Component.grab_focus(obj)
+            except Exception:
+                pass
+            end = time.monotonic() + see / 1000.0
+            while time.monotonic() < end:
+                if focused_now():
+                    return True
+                time.sleep(0.06)
+            return focused_now()
+
+        if do == "type":
+            if old is None or old.get("role") != "field":
+                ans = {"ok": False, "reason": "no_way", "did": False, "detail": "That is not a field."}
+            else:
+                text = str(job.get("text") or "")
+                clear = bool(job.get("clear"))
+                before = _text_of(obj)
+                if not grab():
+                    ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": before}
+                elif not front():
+                    ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": before}
+                else:
+                    ok = True
+                    if clear:
+                        subprocess.run(["wtype", "-M", "ctrl", "a", "-m", "ctrl"], capture_output=True, text=True, timeout=5)
+                        if not text:
+                            subprocess.run(["wtype", "-k", "BackSpace"], capture_output=True, text=True, timeout=5)
+                    for i in range(0, len(text), 40):
+                        if _stop(job) or not front():
+                            ok = False
+                            break
+                        r = subprocess.run(["wtype", "--delay", "20", text[i:i + 40]], capture_output=True, text=True, timeout=10)
+                        if r.returncode != 0:
+                            ok = False
+                            break
+                    end = time.monotonic() + see / 1000.0
+                    seen = None
+                    while time.monotonic() < end:
+                        cur = _resolve(old["id"])
+                        seen = _text_of(cur) if cur is not None else None
+                        if clear:
+                            good = seen == text if text else (seen is not None and not seen.strip())
+                        else:
+                            good = seen is not None and text in seen and (seen != before or not text)
+                        if good:
+                            break
+                        time.sleep(0.08)
+                    did = (seen == text if text else (seen is not None and not seen.strip())) if clear else (seen is not None and text in seen and (seen != before or not text))
+                    left = None
+                    entered = None
+                    if job.get("enter") and did and not _stop(job):
+                        if not front() or not focused_now():
+                            ans = {"ok": ok, "did": did, "value": seen, "left": False, "entered": False, "detail": "The window or the field lost the focus; no Enter was sent."}
+                        else:
+                            r = subprocess.run(["wtype", "-k", "Return"], capture_output=True, text=True, timeout=5)
+                            if r.returncode != 0:
+                                ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": seen, "left": False, "entered": False}
+                            else:
+                                entered = True
+                                lend = time.monotonic() + 1.5
+                                left = False
+                                while time.monotonic() < lend:
+                                    cur = _resolve(old["id"])
+                                    now_text = _text_of(cur) if cur is not None else None
+                                    if now_text is not None and text not in now_text:
+                                        left = True
+                                        break
+                                    time.sleep(0.08)
+                    if ans is None:
+                        ans = {"ok": ok, "did": did, "value": seen, "left": left, "detail": "" if did else "The text didn't read back from the field."}
+                        if job.get("enter"):
+                            ans["entered"] = bool(entered)
+        elif do == "press":
+            key = clean(job.get("key"))
+            is_field = obj is not None and old is not None and old.get("role") == "field"
+            names = {"enter": "Return", "escape": "Escape", "tab": "Tab", "backspace": "BackSpace", "delete": "Delete", "space": "space", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "pageup": "Prior", "pagedown": "Next", "home": "Home", "end": "End"}
+            if not key:
+                ans = {"ok": False, "reason": "no_way", "did": False, "detail": "That key isn't known."}
+            elif is_field and not grab():
+                ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus"}
+            elif not front():
+                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
+            else:
+                before_val = _text_of(obj) if is_field else None
+                if key.startswith("mod+") and len(key) == 5:
+                    r = subprocess.run(["wtype", "-M", "ctrl", key[4], "-m", "ctrl"], capture_output=True, text=True, timeout=5)
+                elif key in names:
+                    r = subprocess.run(["wtype", "-k", names[key]], capture_output=True, text=True, timeout=5)
+                elif len(key) == 1:
+                    r = subprocess.run(["wtype", "--delay", "20", key], capture_output=True, text=True, timeout=5)
+                else:
+                    r = None
+                accepted = r is not None and r.returncode == 0
+                time.sleep(0.12)
+                if is_field:
+                    cur = _resolve(old["id"])
+                    after_val = _text_of(cur) if cur is not None else before_val
+                else:
+                    after_val = None
+                changed = before_val is not None and (after_val or "") != (before_val or "")
+                text_key = key in ("enter", "backspace", "delete", "space", "mod+a", "mod+l") or len(key) == 1
+                did = bool(accepted and changed) if (text_key and is_field) else bool(accepted)
+                ans = {"ok": bool(accepted), "did": did, "value": after_val, "detail": ("sent, not seen" if not (text_key and is_field and changed) else "") if accepted else "The key wasn't sent."}
+        else:
+            ans = {"ok": False, "reason": "no_way", "did": False, "detail": "Only keyboard steps are available with the front way on Hyprland."}
+    except Exception as e:
+        ans = {"ok": False, "reason": "failed", "did": False, "detail": str(e)[:100]}
+    finally:
+        if previous and previous != addr:
+            try:
+                subprocess.run(["hyprctl", "dispatch", "focuswindow", "address:%s" % previous], capture_output=True, text=True, timeout=3)
+            except Exception:
+                pass
+            time.sleep(0.1)
+    gave = (not previous) or str(_hypr_active().get("address") or "") == previous
+    out = _answer(job, ans, base)
+    out["frontStayed"] = False
+    out["gaveBack"] = gave
+    return out
+
+
+def _front_gnome(job, win, old, obj):
+    """GNOME on Wayland: Wayland gives no way for one program to raise another's
+    window, so the front way only works when the target already is the active
+    window. Then GNOME's portal types the keys (keyboard only); the user's front
+    is never changed. Otherwise a clean not_in_front answer."""
+    base = {"way": "front", "flew": False, "at": None, "ms": 0}
+    try:
+        _app, wnode = _app_for_window(win)
+    except Exception:
+        wnode = None
+    if wnode is None or not _state(wnode, "ACTIVE"):
+        return _answer(job, {"ok": False, "reason": "not_in_front", "detail": "GNOME on Wayland doesn't let another program bring a window to the front. Bring that window forward yourself, or use the direct way."}, base)
+    do = job.get("do")
+    ans = None
+    see = _see_ms(job)
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+
+        def active():
+            return _state(wnode, "ACTIVE")
+
+        def focused_now():
+            cur = _resolve(old["id"]) if old else None
+            return bool(cur is not None and _state(cur, "FOCUSED"))
+
+        def grab():
+            if focused_now():
+                return True
+            try:
+                Atspi.Component.grab_focus(obj)
+            except Exception:
+                pass
+            end = time.monotonic() + see / 1000.0
+            while time.monotonic() < end:
+                if focused_now():
+                    return True
+                time.sleep(0.06)
+            return focused_now()
+
+        if do == "type":
+            if old is None or old.get("role") != "field":
+                ans = {"ok": False, "reason": "no_way", "did": False, "detail": "That is not a field."}
+            else:
+                text = str(job.get("text") or "")
+                clear = bool(job.get("clear"))
+                before = _text_of(obj)
+                if not grab():
+                    ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": before}
+                elif not active():
+                    ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": before}
+                else:
+                    ok = True
+                    if clear:
+                        rp = _portal_ask({"id": 1, "do": "clear"})
+                        if not rp.get("ok"):
+                            ans = {"ok": False, "reason": rp.get("reason") or "not_allowed", "did": False, "detail": rp.get("detail") or "GNOME's portal didn't allow typing.", "value": before}
+                    if ans is None:
+                        for i in range(0, len(text), 40):
+                            if _stop(job) or not active():
+                                ok = False
+                                break
+                            rp = _portal_ask({"id": 2, "do": "text", "text": text[i:i + 40]})
+                            if not rp.get("ok"):
+                                ans = {"ok": False, "reason": rp.get("reason") or "not_allowed", "did": False, "detail": rp.get("detail") or "GNOME's portal didn't allow typing.", "value": before}
+                                break
+                        if ans is None:
+                            end = time.monotonic() + see / 1000.0
+                            seen = None
+                            while time.monotonic() < end:
+                                cur = _resolve(old["id"])
+                                seen = _text_of(cur) if cur is not None else None
+                                if clear:
+                                    good = seen == text if text else (seen is not None and not seen.strip())
+                                else:
+                                    good = seen is not None and text in seen and (seen != before or not text)
+                                if good:
+                                    break
+                                time.sleep(0.08)
+                            did = (seen == text if text else (seen is not None and not seen.strip())) if clear else (seen is not None and text in seen and (seen != before or not text))
+                            left = None
+                            entered = None
+                            if job.get("enter") and did and not _stop(job):
+                                if not active() or not focused_now():
+                                    ans = {"ok": ok, "did": did, "value": seen, "left": False, "entered": False, "detail": "The window or the field lost the focus; no Enter was sent."}
+                                else:
+                                    rp = _portal_ask({"id": 3, "do": "key", "key": "enter"})
+                                    if not rp.get("ok"):
+                                        ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": seen, "left": False, "entered": False}
+                                    else:
+                                        entered = True
+                                        lend = time.monotonic() + 1.5
+                                        left = False
+                                        while time.monotonic() < lend:
+                                            cur = _resolve(old["id"])
+                                            now_text = _text_of(cur) if cur is not None else None
+                                            if now_text is not None and text not in now_text:
+                                                left = True
+                                                break
+                                            time.sleep(0.08)
+                            if ans is None:
+                                ans = {"ok": ok, "did": did, "value": seen, "left": left, "detail": "" if did else "The text didn't read back from the field."}
+                                if job.get("enter"):
+                                    ans["entered"] = bool(entered)
+        elif do == "press":
+            key = clean(job.get("key"))
+            is_field = obj is not None and old is not None and old.get("role") == "field"
+            if not key:
+                ans = {"ok": False, "reason": "no_way", "did": False, "detail": "That key isn't known."}
+            elif is_field and not grab():
+                ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus"}
+            elif not active():
+                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
+            else:
+                before_val = _text_of(obj) if is_field else None
+                if key.startswith("mod+"):
+                    rp = _portal_ask({"id": 4, "do": "key", "key": key[4:]})
+                else:
+                    rp = _portal_ask({"id": 4, "do": "key", "key": key})
+                accepted = bool(rp.get("ok"))
+                time.sleep(0.12)
+                if is_field:
+                    cur = _resolve(old["id"])
+                    after_val = _text_of(cur) if cur is not None else before_val
+                else:
+                    after_val = None
+                changed = before_val is not None and (after_val or "") != (before_val or "")
+                text_key = key in ("enter", "backspace", "delete", "space", "mod+a", "mod+l") or len(key) == 1
+                did = bool(accepted and changed) if (text_key and is_field) else bool(accepted)
+                ans = {"ok": bool(accepted), "did": did, "value": after_val, "detail": (("sent, not seen" if not (text_key and is_field and changed) else "") if accepted else (rp.get("detail") or "The key wasn't sent."))}
+        else:
+            ans = {"ok": False, "reason": "no_way", "did": False, "detail": "Only keyboard steps are available with the front way on GNOME."}
+    except Exception as e:
+        ans = {"ok": False, "reason": "failed", "did": False, "detail": str(e)[:100]}
+    out = _answer(job, ans, base)
+    out["frontStayed"] = False
+    out["gaveBack"] = bool(_state(wnode, "ACTIVE"))
+    return out
+
+
 def _centre(win, old):
     fr = _frame_of(win)
     p = old.get("place") or [0, 0, 0, 0]
@@ -2827,6 +3201,10 @@ def main():
         except Exception as e:
             reply({"v": 2, "id": job.get("id") if isinstance(job, dict) else None, "ok": False, "reason": "failed", "detail": "SkyWake stumbled: %s" % str(e)[:160]})
     _a11y_restore()
+    try:
+        _portal_close()
+    except Exception:
+        pass
     try:
         _OVERLAY.hide()
     except Exception:
