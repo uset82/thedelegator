@@ -511,6 +511,16 @@ test("SW10-03: Opensky desktop capability sets tier3 per platform; opensky-cli a
     assert.ok(render.includes("Nimwing optional: no"), `${c.platform}: Nimwing optional`);
   }
 
+  // win32: %LOCALAPPDATA%/Opensky/Opensky.exe without Programs also enables Opensky
+  const winLocalHome = join(p.home, "win-local");
+  const winLocalEnv = { ...offEnv(winLocalHome), LOCALAPPDATA: join(winLocalHome, "AppData", "Local"), ProgramFiles: join(winLocalHome, "ProgramFiles"), PATH: "", PATHEXT: ".exe;.cmd;.bat" };
+  put(join(winLocalEnv.LOCALAPPDATA, "Opensky", "Opensky.exe"));
+  const winLocalWhere = { repoRoot: p.root, home: winLocalHome, env: winLocalEnv, platform: "win32" };
+  const winLocalCaps = connections(manifest, winLocalWhere).opencode.wakeCapabilities;
+  assert.deepEqual(winLocalCaps.tier3, { available: true, opensky: true, skywake: true, nimwing: false });
+  assert.equal(winLocalCaps.openskyAvailable, true);
+  assert.deepEqual(toolsDiagnostics(manifest, { repoRoot: p.root, where: winLocalWhere, storageDir: p.storageDir }).opencode.wakeCapabilities, winLocalCaps);
+
   // opensky-cli alone + optional Nimwing never make tier3 available on linux/darwin
   for (const platform of ["darwin", "linux"]) {
     const home = join(p.home, `${platform}-cli`);

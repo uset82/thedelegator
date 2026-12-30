@@ -603,6 +603,15 @@ test("detectOpensky finds desktop wake capability on win32, darwin and linux but
   assert.equal(winCaps.openskyAvailable, true);
   assert.equal(winCaps.preferredTier, "tier3");
 
+  // win32: %LOCALAPPDATA%/Opensky/Opensky.exe (without Programs)
+  const winHome3 = join(p.root, ".win3");
+  const winEnv3 = { LOCALAPPDATA: join(winHome3, "AppData", "Local"), APPDATA: join(winHome3, "AppData", "Roaming"), ProgramFiles: join(winHome3, "ProgramFiles"), PATH: "", PATHEXT: ".exe;.cmd;.bat" };
+  const localExe = put(join(winEnv3.LOCALAPPDATA, "Opensky", "Opensky.exe"));
+  assert.deepEqual(detectOpensky({ home: winHome3, env: winEnv3, platform: "win32" }), { available: true, binary: localExe, helper: null, app: join(winEnv3.LOCALAPPDATA, "Opensky") });
+  const winLocalCaps = connections(manifest, { repoRoot: emptyRepo, home: winHome3, env: winEnv3, platform: "win32" }).op.wakeCapabilities;
+  assert.deepEqual(winLocalCaps.tier3, { available: true, opensky: true, skywake: true, nimwing: false });
+  assert.equal(winLocalCaps.openskyAvailable, true);
+
   // win32: ProgramFiles fallback and native helper found on PATH
   const winHome2 = join(p.root, ".win2");
   const winEnv2 = { LOCALAPPDATA: join(winHome2, "AppData", "Local"), APPDATA: join(winHome2, "AppData", "Roaming"), ProgramFiles: join(winHome2, "ProgramFiles"), PATH: join(winHome2, "bin"), PATHEXT: ".exe;.cmd;.bat" };
