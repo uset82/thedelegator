@@ -46,7 +46,7 @@ import subprocess
 import sys
 import threading
 import time
-from ctypes import POINTER, Structure, byref, c_char_p, c_double, c_int, c_long, c_uint, c_ulong, c_void_p
+from ctypes import POINTER, Structure, byref, c_char_p, c_double, c_int, c_long, c_short, c_uint, c_ulong, c_void_p
 
 VERSION = "2.0"
 MODS = {"ctrl": "Control_L", "shift": "Shift_L", "alt": "Alt_L"}
@@ -1592,9 +1592,13 @@ def _png_bytes(width, height, rgb):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
 
 
-def _grab_pixmap(x, dpy, drawable, width, height):
-    """XGetImage (ZPixmap) of a drawable as RGB bytes."""
-    img = x.XGetImage(dpy, int(drawable), 0, 0, int(width), int(height), 0xFFFFFFFF, 2)
+def _grab_pixmap(x, dpy, drawable, width, height, x0=0, y0=0):
+    """XGetImage (ZPixmap) of a drawable, or a region of it, as RGB bytes.
+
+    Byte-slice conversion: the old per-pixel Python loop took seconds on a
+    full screenshot and would miss a 600 ms flight.
+    """
+    img = x.XGetImage(dpy, int(drawable), int(x0), int(y0), int(width), int(height), 0xFFFFFFFF, 2)
     if not img:
         return None
     try:
@@ -1602,25 +1606,23 @@ def _grab_pixmap(x, dpy, drawable, width, height):
         bpl = int(im.bytes_per_line)
         step = int(im.bits_per_pixel) // 8
         raw = ctypes.string_at(im.data, bpl * height)
-        out = bytearray(width * height * 3)
+        out = bytearray()
         if step == 4:
             for y in range(height):
                 row = raw[y * bpl:y * bpl + width * 4]
-                o = y * width * 3
-                for i in range(width):
-                    b, g, r = row[i * 4], row[i * 4 + 1], row[i * 4 + 2]
-                    out[o + i * 3] = r
-                    out[o + i * 3 + 1] = g
-                    out[o + i * 3 + 2] = b
+                line = bytearray(width * 3)
+                line[0::3] = row[2::4]
+                line[1::3] = row[1::4]
+                line[2::3] = row[0::4]
+                out += line
         elif step == 3:
             for y in range(height):
                 row = raw[y * bpl:y * bpl + width * 3]
-                o = y * width * 3
-                for i in range(width):
-                    b, g, r = row[i * 3], row[i * 3 + 1], row[i * 3 + 2]
-                    out[o + i * 3] = r
-                    out[o + i * 3 + 1] = g
-                    out[o + i * 3 + 2] = b
+                line = bytearray(width * 3)
+                line[0::3] = row[2::3]
+                line[1::3] = row[1::3]
+                line[2::3] = row[0::3]
+                out += line
         else:
             return None
         return bytes(out)
@@ -1998,7 +2000,8 @@ class _XWindowChanges(Structure):
 
 
 class _XPoint(Structure):
-    _fields_ = [("x", c_int), ("y", c_int)]
+    # XPoint is two C shorts (16 bit each); with ints the mask polygon was garbage.
+    _fields_ = [("x", c_short), ("y", c_short)]
 
 
 def _hex_rgb(c):
@@ -2052,6 +2055,8 @@ class _Overlay:
         self.gc = None
         self.cr = None
         self.surf = None
+        self.xd = None
+        self.stack_at = 0.0
 
     def _load(self):
         if self.libs is not None:
@@ -2164,6 +2169,12 @@ class _Overlay:
                     pass
             time.sleep(0.022)
         self._destroy()
+        if self.xd is not None:
+            try:
+                self.xd.close()
+            except Exception:
+                pass
+            self.xd = None
 
     def _destroy(self):
         lib = self.libs
@@ -2195,21 +2206,20 @@ class _Overlay:
         lib = self.libs
         X = lib["X"]
         wid = _x_window_id(win["window"])
-        ld = xdisplay.Display()
-        try:
-            cw = ld.create_resource_object("window", wid)
-            g = cw.get_geometry()
-            tr = ld.screen().root.translate_coords(cw, 0, 0)
-            x0, y0, w, h = int(tr.x), int(tr.y), int(g.width), int(g.height)
-            fw = cw
-            for _ in range(20):
-                q = fw.query_tree()
-                if int(q.parent.id) == int(q.root.id):
-                    break
-                fw = ld.create_resource_object("window", int(q.parent.id))
-            frame = int(fw.id)
-        finally:
-            ld.close()
+        if self.xd is None:
+            self.xd = xdisplay.Display()
+        ld = self.xd
+        cw = ld.create_resource_object("window", wid)
+        g = cw.get_geometry()
+        tr = ld.screen().root.translate_coords(cw, 0, 0)
+        x0, y0, w, h = int(tr.x), int(tr.y), int(g.width), int(g.height)
+        fw = cw
+        for _ in range(20):
+            q = fw.query_tree()
+            if int(q.parent.id) == int(q.root.id):
+                break
+            fw = ld.create_resource_object("window", int(q.parent.id))
+        frame = int(fw.id)
         key = (wid, x0, y0, w, h, frame)
         if key == self.target:
             return
@@ -2236,15 +2246,30 @@ class _Overlay:
         self.surf = lib["C"].cairo_xlib_surface_create(dpy, self.ow, lib["vis"], w, h)
         self.cr = lib["C"].cairo_create(self.surf)
         self.target = key
+        self.stack_at = 0.0
 
     def _frame(self, st):
         lib = self.libs
-        if self.ow is None or self.target is None or self.target[0] != _x_window_id(st["win"]["window"]):
+        try:
             self._make(st["win"])
+        except Exception:
+            self._destroy()
+            return
         if self.ow is None or self.target is None:
             return
         X, XS, C = lib["X"], lib["XS"], lib["C"]
         dpy = lib["dpy"]
+        now = time.monotonic()
+        if now - self.stack_at > 0.1:
+            # Keep the pointer directly above its own window's frame: it follows a
+            # moved target, stays on it when a click raises it, and is still
+            # covered when the user's window lies above the target.
+            self.stack_at = now
+            ch = _XWindowChanges()
+            ch.sibling = self.target[5]
+            ch.stack_mode = 0
+            X.XConfigureWindow(dpy, self.ow, (1 << 5) | (1 << 6), byref(ch))
+            X.XFlush(dpy)
         _, x0, y0, w, h, _frame_id = self.target
         p = st["pointer"]
         frm, to = st["from"], st["to"]

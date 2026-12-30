@@ -186,6 +186,7 @@ test("linux: helper sources exist and never write a fixed true for flew, did, le
   assert.ok(py.includes("_capture_png") && py.includes("XComposite"), "pictures are taken from the window's own pixmap on X11");
   assert.ok(py.includes("class _Overlay") && py.includes("XShapeCombineMask"), "the pointer is a shaped, click-through window");
   assert.ok(py.includes("override_redirect") && py.includes("stack_mode"), "the pointer is override-redirect and stacked above its own window only");
+  assert.ok(py.includes('("x", c_short)'), "XPoint uses two 16-bit shorts, so the pointer's shape polygon is right");
   assert.ok(py.includes("_front_hyprland") && py.includes("hyprctl") && py.includes("wtype"), "Hyprland front uses hyprctl and wtype");
   assert.ok(py.includes("_front_gnome") && py.includes("portal.py"), "GNOME front uses portal.py");
   assert.ok(py.includes("_tick_of") && py.includes('"mixed"') && py.includes('"on"') && py.includes('"off"'), "check and radio values are on, off or mixed");
