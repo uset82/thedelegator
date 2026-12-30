@@ -665,7 +665,7 @@ export function talk(ui, v) {
   const out = [];
   // Besides itself, a message shows names, and what its IDEs do now when it waits for them.
   const names = JSON.stringify(v.people);
-  const doing = JSON.stringify(v.team.members.map((m) => [m.name, m.state, m.held, m.wake, m.wakeMode]));
+  const doing = JSON.stringify(v.team.members.map((m) => [m.name, m.state, m.held, m.wake, m.wakeMode, m.wakeTierSay, m.alwaysAwake]));
   if (v.more) out.push(h("p", { class: "earlier", key: "earlier" }, button("earlier", "Show earlier messages")));
   let day = null;
   let before = null;
@@ -862,6 +862,9 @@ const WAKE = [
   ["skywake", "Pure code + SkyWake window fallback"],
 ];
 
+/** What the Auto-wake selector explains under it on the Team screen. */
+export const WAKE_HELP = "Auto-wake is on by default: pure code resumes its session first, and SkyWake can use its window as a fallback. Choose Manual only to opt out.";
+
 export const segments = (name, value, options, change, label) => h("div", { class: "segments", role: "radiogroup", "aria-label": label }, options.map(([id, say]) => h("label", null, h("input", { type: "radio", name, value: id, checked: id === value, "data-change": change }), h("span", null, say))));
 
 function memberRow(ui, v, extra, m) {
@@ -884,7 +887,7 @@ function memberRow(ui, v, extra, m) {
         field("Files it may edit", h("textarea", { name: "owns", rows: String(Math.max(2, m.files.length)), spellcheck: "false" }, m.files.join("\n")), "One per line, for example pages/**. Two IDEs can't have the same file."),
         field("Model", input("model", m.model, { placeholder: "Any" }), m.running ? `It runs ${m.running} now. TheDelegator can't switch it: with another model this IDE keeps its files, but doesn't lead or review.` : "Leave it empty unless only one model will do."),
         field("Its own folder", input("worktree", m.folder, { placeholder: "None, it works in the project folder" })),
-        field("Auto-wake", pick("wakeMode", m.wakeMode ?? "off", WAKE, "wake-mode", "Auto-wake", { agent: m.name }), "How this IDE is woken when a message waits for it. Pure code resumes its session first; SkyWake can use its window as a fallback."),
+        field("Auto-wake", pick("wakeMode", m.wakeMode ?? "skywake", WAKE, "wake-mode", "Auto-wake", { agent: m.name }), WAKE_HELP),
         h(
           "div",
           { class: "wake-controls" },

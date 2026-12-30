@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mentionsIn, partName, whoGets } from "../lib/mentions.mjs";
 import { read, readLine, shorten } from "../templates/ui/chat-text.js";
+import { WAKE_HELP } from "../templates/ui/chat-screens.js";
 
 const kinds = (text) => read(text).map((b) => b.kind);
 
@@ -100,4 +101,16 @@ test("who gets it is what the box says", () => {
   assert.deepEqual(to({ text: "@ada look", asker: "claude" }), { names: ["ada"], all: false, answers: false }, "another name is another message");
   assert.deepEqual(to({ text: "@all look", asker: "claude" }).answers, false);
   assert.deepEqual(to({ text: "@ada look", chat: "claude" }).names, ["claude"], "in a chat with one IDE, that one");
+});
+
+test("the Auto-wake helper copy is one plain line and says Auto-Wake is on by default", () => {
+  assert.match(WAKE_HELP, /on by default/i);
+  assert.match(WAKE_HELP, /Pure code/i);
+  assert.match(WAKE_HELP, /SkyWake/);
+  assert.match(WAKE_HELP, /Manual only/);
+  const blocks = read(WAKE_HELP);
+  assert.equal(blocks.length, 1, "one paragraph");
+  assert.equal(blocks[0].kind, "text");
+  assert.equal(blocks[0].line, WAKE_HELP, "no markdown, links or code change the copy");
+  assert.equal(shorten(blocks), null, "short enough to never be folded");
 });

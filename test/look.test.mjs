@@ -133,3 +133,16 @@ test("every text can be read on every surface, in light and in dark", () => {
     assert.ok(contrast("on-strong", "strong", dark) >= 4.5);
   }
 });
+
+test("the Auto-wake copy stays plain words and names the opt-out", () => {
+  const src = text("chat-screens.js");
+  const help = /export const WAKE_HELP = "([^"]+)"/.exec(src)?.[1];
+  assert.ok(help, "WAKE_HELP is there");
+  assert.match(help, /Auto-wake is on by default/i);
+  assert.match(help, /Pure code/i);
+  assert.match(help, /SkyWake/);
+  assert.match(help, /Manual only/);
+  assert.doesNotMatch(help, /<|`|\*|#|https?:/, "helper copy is plain text, not markup or a link");
+  assert.match(src, /pick\("wakeMode", m\.wakeMode \?\? "skywake"/, "the Auto-wake selector defaults to skywake");
+  for (const label of ["Manual only", "Pure code first", "Pure code + SkyWake window fallback"]) assert.ok(src.includes(label), label);
+});

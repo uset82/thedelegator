@@ -744,18 +744,20 @@ function wakeConsent(root, agents) {
 
 test("team members expose wakeMode, wakeTierSay and lastWake from consent and wake records", (t) => {
   const { view, root } = start(t);
+  // UP61-03: Auto-Wake is on by default (skywake), even with no consent entry.
   for (const m of view().team.members) {
-    assert.equal(m.wakeMode, "off");
-    assert.equal(m.wakeTierSay, "Poll-only");
+    assert.equal(m.wakeMode, "skywake");
+    assert.equal(m.wakeTierSay, "SkyWake ready");
     assert.equal(m.lastWake, null);
   }
 
-  // Legacy autoStart consent, granted before wake modes existed, means pure-code wake.
+  // Legacy autoStart consent, granted before wake modes existed, stays pure-code wake.
   wakeConsent(root, { ada: { autoStart: true, connector: "codex-app-server", project: root, threadId: "t1", grantedAt: "2026-01-01T00:00:00Z", pausedAt: null, revokedAt: null } });
   let members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
-  assert.deepEqual([members.ada.wakeMode, members.ada.wakeTierSay], ["pure-code", "Turn-end wake"]);
+  assert.deepEqual([members.ada.wakeMode, members.ada.wakeTierSay], ["pure-code", "Pure-code wake"]);
+  assert.deepEqual([members.linus.wakeMode, members.linus.wakeTierSay], ["skywake", "SkyWake ready"], "no consent entry keeps the default-on mode");
 
-  // Explicit modes win; an explicit "off" turns legacy consent off.
+  // Explicit modes win; an explicit "off" opts out.
   wakeConsent(root, {
     ada: { autoStart: true, connector: "codex-app-server", project: root, threadId: "t1", wakeMode: "skywake" },
     grace: { wakeMode: "pure-code" },
@@ -765,6 +767,24 @@ test("team members expose wakeMode, wakeTierSay and lastWake from consent and wa
   assert.deepEqual([members.ada.wakeMode, members.ada.wakeTierSay], ["skywake", "SkyWake ready"]);
   assert.deepEqual([members.grace.wakeMode, members.grace.wakeTierSay], ["pure-code", "Pure-code wake"]);
   assert.deepEqual([members.linus.wakeMode, members.linus.wakeTierSay], ["off", "Poll-only"]);
+
+  // Explicit opt-outs stay off: revoked, paused, autoStart false and "off".
+  wakeConsent(root, {
+    ada: { autoStart: true, wakeMode: "skywake", revokedAt: "2026-01-01T00:00:00Z" },
+    grace: { autoStart: true, wakeMode: "skywake", pausedAt: "2026-01-01T00:00:00Z" },
+    linus: { autoStart: false, wakeMode: "skywake" },
+  });
+  members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
+  for (const name of ["ada", "grace", "linus"]) {
+    assert.deepEqual([members[name].wakeMode, members[name].wakeTierSay], ["off", "Poll-only"], name);
+  }
+
+  // Back to explicit modes for the wake-record checks.
+  wakeConsent(root, {
+    ada: { autoStart: true, connector: "codex-app-server", project: root, threadId: "t1", wakeMode: "skywake" },
+    grace: { wakeMode: "pure-code" },
+    linus: { autoStart: true, wakeMode: "off" },
+  });
 
   // A recorded wake is only "verified awake" when its state says so.
   const wakes = join(root, ".delegator", "supervision", "wakes");
@@ -787,6 +807,13 @@ test("team members expose wakeMode, wakeTierSay and lastWake from consent and wa
   assert.equal(linus.wakeMode, "skywake");
   assert.equal(linus.wakeTierSay, "SkyWake ready");
   assert.equal(linus.lastWake, "Wake deferred via SkyWake");
+
+  // An unreadable consent file grants nothing: Auto-Wake stays off.
+  writeFileSync(join(root, ".delegator", "consent.json"), "{ not json", "utf8");
+  for (const m of view().team.members) {
+    assert.equal(m.wakeMode, "off", m.name);
+    assert.equal(m.wakeTierSay, "Poll-only", m.name);
+  }
 });
 
 test("OpenCode with its plugin or a live listening hook is Always-awake", (t) => {
@@ -797,13 +824,14 @@ test("OpenCode with its plugin or a live listening hook is Always-awake", (t) =>
   };
   const { view, root, where } = start(t, { manifest });
   const opencode = () => view().team.members.find((m) => m.name === "opencode");
-  assert.equal(opencode().wakeTierSay, "Poll-only", "no plugin yet");
+  assert.equal(opencode().wakeMode, "skywake", "default-on Auto-Wake");
+  assert.equal(opencode().wakeTierSay, "SkyWake ready", "no plugin yet");
   assert.equal(opencode().alwaysAwake, false);
 
   const plugin = join(root, ".opencode", "plugins", "thedelegator.mjs");
   mkdirSync(dirname(plugin), { recursive: true });
   writeFileSync(plugin, "// TheDelegator plugin\n", "utf8");
-  assert.equal(opencode().wakeMode, "off");
+  assert.equal(opencode().wakeMode, "skywake");
   assert.equal(opencode().wakeTierSay, "Always-awake");
   assert.equal(opencode().alwaysAwake, true);
 
@@ -824,7 +852,7 @@ test("Team member editor has Auto-wake, Test wake and Wake now; chats wake follo
   const plugin = join(root, ".opencode", "plugins", "thedelegator.mjs");
   mkdirSync(dirname(plugin), { recursive: true });
   writeFileSync(plugin, "// TheDelegator plugin\n", "utf8");
-  wakeConsent(root, { ada: { wakeMode: "skywake" }, grace: { wakeMode: "pure-code" } });
+  wakeConsent(root, { ada: { wakeMode: "skywake" }, grace: { wakeMode: "pure-code" }, linus: { autoStart: false, wakeMode: "off" } });
   const wakes = join(root, ".delegator", "supervision", "wakes");
   mkdirSync(wakes, { recursive: true });
   writeJson(join(wakes, "ada.json"), { events: [{ state: "verified_awake", tier: "skywake", at: "2026-01-01T00:01:00Z" }] });
@@ -857,12 +885,22 @@ test("Team member editor has Auto-wake, Test wake and Wake now; chats wake follo
   assert.ok(formNodes.some((n) => n.dataset?.act === "test-wake" && n.dataset?.agent === "ada" && n.textContent === "Test wake"));
   assert.ok(formNodes.some((n) => n.dataset?.act === "wake" && n.dataset?.agent === "ada" && n.textContent === "Wake now"));
   assert.ok(formNodes.some((n) => n.attributes?.class === "wake-last" && n.textContent === "Verified awake via SkyWake"));
+  assert.ok(
+    formNodes.some((n) => n.nodeName === "SMALL" && /Auto-wake is on by default/i.test(n.textContent) && /pure code/i.test(n.textContent) && /SkyWake/.test(n.textContent) && /Manual only/.test(n.textContent)),
+    "helper copy explains Auto-Wake is on by default and Manual only opts out",
+  );
 
   // Another member's editor shows its own saved mode.
   const gracePage = walk(teamPage({ ...ui, editing: "grace" }, v, { ides: [], tools: {} }));
   const graceSelect = gracePage.find((n) => n.nodeName === "SELECT" && n.attributes?.["data-change"] === "wake-mode");
   assert.equal(graceSelect.dataset?.agent, "grace");
   assert.equal(graceSelect.children.find((c) => c.nodeName === "OPTION" && "selected" in c.attributes)?.attributes.value, "pure-code");
+
+  // A member with no consent entry opens on the default-on mode.
+  const opencodePage = walk(teamPage({ ...ui, editing: "opencode" }, v, { ides: [], tools: {} }));
+  const opencodeSelect = opencodePage.find((n) => n.nodeName === "SELECT" && n.attributes?.["data-change"] === "wake-mode");
+  assert.equal(opencodeSelect.dataset?.agent, "opencode");
+  assert.equal(opencodeSelect.children.find((c) => c.nodeName === "OPTION" && "selected" in c.attributes)?.attributes.value, "skywake");
 
   // The chat header keeps the Wake it button for any wakeMode but off, even without legacy m.wake.
   const uiChat = { section: "chats", chat: "ada", dark: false, task: null };
