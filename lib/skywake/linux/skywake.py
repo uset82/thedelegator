@@ -6,9 +6,12 @@ Adapted from:
   - cua-driver/linux/* (MIT, Copyright (c) 2026 Cua AI, Inc.)
 Own work: the helper loop, the XInput2 master + XTEST `own` way, and the status job.
 
-The pointer overlay is not drawn yet; `flew` is false and step answers carry
-`flew: false`. GNOME/Hyprland paths that need tools not installed here answer
-with reasons instead of guessing.
+The pointer is drawn on X11 by a shaped, click-through overlay stacked directly
+above the target window's frame: a cairo cursor, trail, label, press and ripple.
+A step that asks for a pointer reports `flew` and `at`; without one `flew` stays
+false. The system's animation setting is not read here yet. GNOME/Hyprland
+paths that need tools not installed here answer with reasons instead of
+guessing.
 
 The X11 `own` way, as measured on Xvfb + openbox (30 December):
   - A second XInput2 master pair is made for ONE step with XIAddMaster, named
@@ -513,14 +516,33 @@ def _attrs(o):
         return {}
 
 
+def _hint_of(o):
+    """A field's grey hint: the same text the look reports as `hint`."""
+    attrs = _attrs(o)
+    return attrs.get("placeholder-text", "") or attrs.get("placeholder", "") or (str(o.get_description()) if o.get_description() else "")
+
+
 def _text_of(o):
     try:
         import gi
         gi.require_version("Atspi", "2.0")
         from gi.repository import Atspi
-        return str(Atspi.Text.get_text(o, 0, -1))
+        text = str(Atspi.Text.get_text(o, 0, -1))
     except Exception:
         return ""
+    # A text that is exactly the field's own hint counts as empty, in a look
+    # and in a step (docs/skywake.md). Only the hint counts, never the name:
+    # in doubt it is the user's text.
+    try:
+        role = _role_name(o)
+        field = role in ("password text", "entry") or (role == "text" and _state(o, "EDITABLE"))
+    except Exception:
+        field = False
+    if field:
+        hint = _hint_of(o)
+        if hint and text == hint:
+            return ""
+    return text
 
 
 def _tick_of(o):
@@ -599,7 +621,7 @@ def _control(o, pid, indices, frame):
         value = _state(o, "SELECTED")
     return {
         "id": _id_of(pid, indices), "role": role, "name": name if role != "field" else (name or attrs.get("placeholder-text", "") or ""),
-        "hint": attrs.get("placeholder-text", "") or attrs.get("placeholder", "") or (str(o.get_description()) if o.get_description() else ""),
+        "hint": _hint_of(o),
         "key": attrs.get("id", ""), "value": None if secret else value,
         "place": rel, "on": bool(enabled), "focused": _state(o, "FOCUSED"), "secret": secret, "can": can,
     }

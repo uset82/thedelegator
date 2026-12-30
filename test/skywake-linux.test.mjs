@@ -16,7 +16,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
@@ -224,6 +224,9 @@ test("linux: helper sources exist and never write a fixed true for flew, did, le
   assert.ok(py.includes("_front_gnome") && py.includes("portal.py"), "GNOME front uses portal.py");
   assert.ok(py.includes("_tick_of") && py.includes('"mixed"') && py.includes('"on"') && py.includes('"off"'), "check and radio values are on, off or mixed");
   assert.ok(py.includes("_exact_text"), "clear:true needs exactly the text afterwards (edges and line endings aside)");
+  assert.ok(py.includes("def _hint_of") && py.includes('"hint": _hint_of(o)'), "the look's hint and the text-equals-hint rule use the same text");
+  assert.ok(py.includes("hint and text == hint"), "a text that is exactly the field's hint counts as empty");
+  assert.equal(py.includes("pointer overlay is not drawn yet"), false, "the header no longer says the pointer isn't drawn");
   const portal = readFileSync(join(HERE, "portal.py"), "utf8");
   for (const needle of ["org.freedesktop.portal.RemoteDesktop", "persist_mode", "restore_token", "NotifyKeyboardKeysym", "wake-meta"]) {
     assert.ok(portal.includes(needle), `portal.py is missing ${needle}`);
@@ -392,7 +395,7 @@ test("live: the user types in the front GTK window while own types into the one 
     assert.equal(read(bOut), " own-\u00e9", "B has the accented text");
     assert.equal(read(aOut), "before-" + userText, "the front window kept every letter typed during the step");
     assert.equal(r.frontStayed, true, `frontStayed: ${JSON.stringify(r)}`);
-    assert.equal(r.flew, false, "the pointer is not drawn yet");
+    assert.equal(r.flew, false, "a step without a pointer reports flew false");
 
     await sleep(200);
     const focus = xdo(["getwindowfocus"]).stdout.trim();
@@ -680,6 +683,188 @@ test("live: front waits for the user's pause, types by keyboard, reads back and 
       } catch {}
     }
     await sleep(150);
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  }
+});
+
+// A GTK entry whose placeholder is its hint, and a Chromium input whose
+// placeholder is its name: only a text equal to the hint counts as empty.
+const HINT_PAGE = `<!doctype html>
+<html><head><meta charset="utf-8"><title>SW20-Hint</title></head>
+<body>
+<h1>Hint test</h1>
+<input id="name" type="text" placeholder="Your name" autofocus>
+<button id="save">Save</button>
+<textarea id="note" placeholder="Write a note"></textarea>
+</body></html>
+`;
+
+function chromiumBinary() {
+  const wanted = process.env.SKYWAKE_CHROMIUM || process.env.CHROMIUM || process.env.CHROME_PATH;
+  if (wanted && existsSync(wanted)) return wanted;
+  const candidates = ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/snap/bin/chromium"];
+  const cache = join(homedir(), ".cache", "ms-playwright");
+  if (existsSync(cache)) {
+    for (const dir of readdirSync(cache).filter((n) => /^chromium-/.test(n)).sort().reverse()) {
+      for (const rel of ["chrome-linux64/chrome", "chrome-linux/chrome"]) candidates.push(join(cache, dir, rel));
+    }
+  }
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+test("live: a field's hint text reads empty (GTK); Chromium's placeholder is its name, not its hint", { skip: !LIVE, timeout: 90000 }, async (t) => {
+  const tools = liveTools();
+  const chrome = chromiumBinary();
+  if (!tools.py || !tools.xdotool || !tools.display) {
+    t.skip(`needs python3+gi, xdotool and an X11 DISPLAY (${JSON.stringify(tools)})`);
+    return;
+  }
+  if (!chrome) {
+    t.skip("needs Chromium for the placeholder check (set SKYWAKE_CHROMIUM to its path)");
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "skywake-hint-"));
+  const winPy = join(dir, "win.py");
+  writeFileSync(winPy, GTK_WINDOW);
+  const page = join(dir, "hint.html");
+  writeFileSync(page, HINT_PAGE);
+  const out = join(dir, "gtk.txt");
+  const profile = join(dir, "chrome-profile");
+  const env = { ...process.env, GDK_BACKEND: "x11" };
+  delete env.WAYLAND_DISPLAY;
+  // Chromium asks the session's accessibility bus; tell it where that is when dbus knows.
+  const a11y = spawnSync(
+    "python3",
+    ["-c", "import dbus; b=dbus.SessionBus(); print(b.call_blocking('org.a11y.Bus','/org/a11y/bus','org.a11y.Bus','GetAddress','',(),timeout=2.0))"],
+    { encoding: "utf8", env },
+  );
+  if (a11y.status === 0 && a11y.stdout.trim()) env.AT_SPI_BUS_ADDRESS = a11y.stdout.trim();
+  const xdo = (args) => spawnSync("xdotool", args, { encoding: "utf8", env });
+  const procs = [];
+  let helper = null;
+  try {
+    procs.push(spawn("python3", [winPy, "SW20-HintG", out], { env, stdio: "ignore" }));
+    await sleep(700);
+    procs.push(
+      spawn(
+        chrome,
+        [
+          "--no-sandbox",
+          "--force-renderer-accessibility",
+          "--enable-features=Accessibility",
+          `--user-data-dir=${profile}`,
+          "--no-first-run",
+          "--no-default-browser-check",
+          "--disable-gpu",
+          "--disable-dev-shm-usage",
+          "--window-size=900,600",
+          "--window-position=100,80",
+          `file://${page}`,
+        ],
+        { env, stdio: "ignore" },
+      ),
+    );
+    helper = spawn(mod.helper().command, mod.helper().args, { env: { ...process.env, ...mod.helper().env }, stdio: ["pipe", "pipe", "pipe"] });
+    const queue = [];
+    createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
+    let seq = 0;
+    const ask = async (job, waitMs = 12000) => {
+      helper.stdin.write(`${JSON.stringify({ v: 2, id: `h${++seq}`, ...job })}\n`);
+      const end = Date.now() + waitMs;
+      while (Date.now() < end) {
+        if (queue.length) return JSON.parse(queue.shift());
+        await sleep(20);
+      }
+      throw new Error("helper gave no answer");
+    };
+    const find = async (match, label) => {
+      const end = Date.now() + 20000;
+      while (Date.now() < end) {
+        const r = await ask({ mode: "windows" });
+        const w = (r.windows ?? []).find(match);
+        if (w) return w;
+        await sleep(250);
+      }
+      throw new Error(`${label} did not appear`);
+    };
+    const fieldNamed = (look, name) => (look.controls ?? []).find((c) => c.role === "field" && c.name === name);
+
+    // GTK: placeholder-text is the field's hint, and text equal to it is empty.
+    const g = await find((w) => w.title === "SW20-HintG", "GTK window");
+    const gl0 = await ask({ mode: "look", window: g.window, most: 50, hidden: false, picture: null });
+    assert.equal(gl0.ok, true, `GTK look: ${JSON.stringify(gl0)}`);
+    const gf = fieldNamed(gl0, "type here");
+    assert.ok(gf, "the GTK entry is found");
+    assert.equal(gf.hint, "type here", "GTK exposes the placeholder as the hint");
+    assert.equal(gf.value, "", "an empty GTK entry is empty");
+    const gt = await ask({
+      mode: "step", do: "type", window: g.window,
+      control: { id: gf.id, role: gf.role, name: gf.name, place: gf.place },
+      text: "type here", clear: false, enter: false, ways: ["own"], quietMs: 100,
+      waitQuietMs: 0, stop: join(dir, "no-stop"), timeoutMs: 8000,
+    });
+    assert.equal(gt.ok, true, `GTK type answer: ${JSON.stringify(gt)}`);
+    await sleep(350);
+    assert.equal(readFileSync(out, "utf8"), "type here", "the GTK entry really holds its hint text");
+    const gl = await ask({ mode: "look", window: g.window, most: 50, hidden: false, picture: null });
+    const gf2 = fieldNamed(gl, "type here");
+    assert.ok(gf2, "the GTK entry is found after typing");
+    assert.equal(gf2.hint, "type here");
+    assert.equal(gf2.value, "", "a text exactly equal to the hint reads empty in a look");
+    const gp = await ask({
+      mode: "step", do: "press", key: "home", window: g.window,
+      control: { id: gf2.id, role: gf2.role, name: gf2.name, place: gf2.place },
+      ways: ["own"], quietMs: 100, waitQuietMs: 0, stop: join(dir, "no-stop"), timeoutMs: 8000,
+    });
+    assert.equal(gp.ok, true, `GTK press answer: ${JSON.stringify(gp)}`);
+    assert.equal(gp.value, "", "a text exactly equal to the hint reads empty in a step too");
+
+    // Chromium: the placeholder is the control's name and its hint is empty, so
+    // the same words typed by the user are the user's text (only the hint counts).
+    const c = await find((w) => /chrom/i.test(w.program ?? "") && (w.title ?? "").startsWith("SW20-Hint"), "Chromium window");
+    let cf = null;
+    for (let i = 0; i < 20 && !cf; i++) {
+      const cl = await ask({ mode: "look", window: c.window, most: 80, hidden: i > 0, picture: null });
+      cf = fieldNamed(cl, "Your name");
+      if (!cf) await sleep(300);
+    }
+    assert.ok(cf, "the Chromium input with a placeholder is found by its name");
+    assert.equal(cf.hint, "", "Chromium's placeholder is the control's name, not its hint");
+    assert.equal(cf.value, "");
+    const cwid = c.window.split(":").pop();
+    assert.equal(xdo(["windowactivate", "--sync", cwid]).status, 0, "Chromium window can be activated");
+    await sleep(400);
+    xdo(["type", "--delay", "50", "Your name"]);
+    let cf2 = null;
+    for (let i = 0; i < 20 && !cf2; i++) {
+      await sleep(250);
+      const cl = await ask({ mode: "look", window: c.window, most: 80, hidden: false, picture: null });
+      const f = fieldNamed(cl, "Your name");
+      if (f && f.value === "Your name") cf2 = f;
+    }
+    assert.ok(cf2, "the Chromium field's typed value was read back");
+    assert.equal(cf2.value, "Your name", "the same words as Chromium's placeholder stay the user's text, because its hint is empty");
+
+    const helperDone = new Promise((done) => helper.on("exit", done));
+    helper.stdin.end();
+    const rc = await helperDone;
+    helper = null;
+    assert.equal(rc, 0, "the helper ended cleanly when its input closed");
+  } finally {
+    for (const p of procs) {
+      try {
+        p.kill();
+      } catch {}
+    }
+    if (helper) {
+      try {
+        helper.kill();
+      } catch {}
+    }
+    await sleep(250);
+    spawnSync("pkill", ["-f", profile], { encoding: "utf8" });
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {}
