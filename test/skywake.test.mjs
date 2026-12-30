@@ -15,7 +15,7 @@ import { REASONS, buildSafeWakeText, openHands, skywakeFlights, skywakeFly, stop
 import { lineFile } from "../lib/skywake/flights.mjs";
 import { COLOURS, colourOf, flightMs, pointAt, pointerFor } from "../lib/skywake/pointer.mjs";
 import { asciiJson, openHelper, runProgram } from "../lib/skywake/run.mjs";
-import { TARGETS, draftIn, findChatBox, isElsewhere, isGrey, isIde, programIs, targetFor, windowOf } from "../lib/skywake/targets.mjs";
+import { TARGETS, draftIn, findChatBox, isElsewhere, isIde, programIs, targetFor, windowOf } from "../lib/skywake/targets.mjs";
 import { noteWindow } from "../lib/presence.mjs";
 import { fileKey } from "../lib/store.mjs";
 import { IDES } from "../lib/team.mjs";
@@ -187,6 +187,8 @@ describe("which IDE, which chat box", () => {
         const button = control("button", name, { place: [750, 645, 30, 30] });
         const r = findChatBox([...others, box, button], about);
         assert.deepEqual([r.box?.id, r.send?.id ?? null, r.stop?.id ?? null], [box.id, name === "Send" ? button.id : null, name === "Stop" ? button.id : null], `${JSON.stringify(value)} ${name}`);
+        // Only its grey text makes it empty. The hands always get that text as the hint, also when the box has to be emptied first.
+        assert.deepEqual([r.box.value, r.box.hint], [value.includes(GREY) ? "" : value, GREY], JSON.stringify(value));
       }
     }
     const alone = control("field", "", { value: GREY, place: [40, 600, 708, 64] });
@@ -250,10 +252,12 @@ describe("which IDE, which chat box", () => {
     assert.equal(draftIn(control("field", "Reply", { value: "Reply to him tomorrow" }), ["Reply"]), "Reply to him tomorrow");
     assert.equal(draftIn(control("field", "my text", { value: "my text" }), ["Reply"]), "my text", "in doubt it is the user's");
     // A program that hands out its grey text as if somebody had typed it: only the whole text counts.
-    const { grey } = TARGETS.workbuddy.box;
-    for (const value of [GREY, `\u200b${GREY}\n`]) assert.deepEqual([draftIn(control("field", "", { value }), [], grey), isGrey({ value }, grey)], ["", true]);
-    for (const mine of ["Ask anything", `${GREY} And fix the login.`, "x"]) assert.deepEqual([draftIn(control("field", "", { value: mine }), [], grey), isGrey({ value: mine }, grey)], [mine, false]);
-    assert.equal(isGrey(null, grey) || isGrey({ value: GREY }), false);
+    const about = TARGETS.workbuddy.box;
+    const send = control("button", "Send", { place: [745, 605, 30, 30] });
+    const draft = (value, table = about) => draftIn(findChatBox([control("field", "", { value }), send], table).box, table.words);
+    for (const value of [GREY, `\u200b${GREY}\n`]) assert.equal(draft(value), "", JSON.stringify(value));
+    for (const mine of ["Ask anything", `${GREY} And fix the login.`, `Please: ${GREY}`, "x"]) assert.equal(draft(mine), mine);
+    assert.equal(draft(GREY, TARGETS.stepcode.box), GREY, "in any other program it is the user's text");
   });
 });
 
@@ -321,7 +325,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.deepEqual(world.sent, [LINE]);
     const [job] = world.steps("type");
     assert.equal(job.window, world.windows[1].window, "only the IDE's own window");
-    assert.deepEqual(Object.keys(job.control).sort(), ["id", "name", "place", "role"]);
+    assert.deepEqual(Object.keys(job.control).sort(), ["hint", "id", "name", "place", "role"]);
     assert.equal(job.pointer.label, "Delegator → OpenCode");
     assert.equal(job.pointer.fill, "#F7B844");
     assert.ok(job.stop && job.timeoutMs >= 10_000);
@@ -473,13 +477,13 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.equal(world.windows[0].controls[0].value, "", "nothing of ours is left behind");
   });
 
-  test("WorkBuddy's grey text is no draft: the line goes in without clearing, and nothing is remembered as left behind", async () => {
-    // Its hands never see that box empty: whatever they clear, the grey text shows up again.
-    const buddy = (ways) => {
+  test("WorkBuddy's grey text is no draft: the hands get it as the hint, and only the line is sent", async () => {
+    // An empty box shows its grey text, and a text that isn't replaced stands before the new one. Hands that don't know the hint never see the box empty.
+    const buddy = (ways, { blunt = false } = {}) => {
       let text = "";
-      const box = Object.defineProperty(control("field", "", { place: [40, 600, 708, 64] }), "value", { enumerable: true, get: () => text || GREY, set: (v) => void (text = v.replace(GREY, "")) });
+      const box = Object.defineProperty(control("field", "", { place: [40, 600, 708, 64] }), "value", { enumerable: true, get: () => text || GREY, set: (v) => void (text = v) });
       const world = desktop([windowWith("WorkBuddyAI-app", "WorkBuddy AI", [box, control("button", "Send", { place: [750, 645, 30, 30] })], { ways })], {
-        answer: (job) => (job.do === "type" && job.clear ? ((text = ""), { ok: false, reason: "no_way", detail: "The field isn't empty." }) : null),
+        answer: (job) => (job.do === "type" && job.clear && (blunt || job.control.hint !== GREY) ? { ok: false, reason: "no_way", detail: "The old text could not be removed." } : null),
       });
       const ctx = team(world);
       return { world, ctx, box, fly: () => skywakeFly(ctx, { agent: "workbuddy", ide: "workbuddy" }) };
@@ -487,7 +491,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     const line = buildSafeWakeText("workbuddy");
     const good = buddy();
     let r = await good.fly();
-    assert.deepEqual([r.ok, r.sent, good.world.sent, good.world.steps("type").map((j) => j.clear)], [true, true, [line], [false]]);
+    assert.deepEqual([r.ok, r.sent, good.world.sent, good.world.steps("type").map((j) => [j.ways, j.clear, j.control.hint])], [true, true, [line], [[["own"], true, GREY]]]);
     good.box.value = "half a thought";
     r = await good.fly();
     assert.deepEqual([r.reason, good.box.value, good.world.sent.length], ["draft_waiting", "half a thought", 1]);
@@ -495,8 +499,13 @@ describe("waking an IDE", { concurrency: true }, () => {
     const deaf = buddy({ direct: "deaf", own: "deaf", front: "deaf" });
     r = await deaf.fly();
     assert.deepEqual([r.reason, deaf.world.sent, deaf.box.value], ["not_sent", [], GREY]);
-    assert.deepEqual(deaf.world.steps("type").map((j) => (j.text === "" ? "back" : `line ${j.clear}`)), ["line false", "back", "line false", "back", "line false", "back"]);
+    // Its editor keeps the text itself, so only keys go in. A button may still be pressed directly.
+    assert.deepEqual(deaf.world.steps("type").map((j) => [j.text === "" ? "back" : "line", ...j.ways]), [["line", "own"], ["back", "own"], ["line", "front"], ["back", "own"]]);
+    assert.deepEqual(deaf.world.steps("click").map((j) => j.ways), [["direct", "own"], ["direct", "own"]]);
     assert.deepEqual(JSON.parse(readFileSync(lineFile(deaf.ctx, "workbuddy"), "utf8")).rests, []);
+    const blunt = buddy({}, { blunt: true });
+    r = await blunt.fly();
+    assert.deepEqual([r.ok, r.sent, blunt.world.sent, blunt.box.value], [false, false, [], GREY], "hands that can't replace it send nothing at all");
   });
 
   test("the front is the last way, and only that one waits long for the user's pause", async () => {
