@@ -229,7 +229,7 @@ export function helper({ env = process.env } = {}) {}
 
 1. Find the IDE's window by its program. None: `window_closed`.
 2. Look, and find the chat box with the words of `targets.mjs`. None: `no_chat_box`, and **nothing is typed**.
-3. A Stop button beside it: the IDE is working already. `busy`, and nothing is typed. Text in the box that isn't its own hint: `draft_waiting`.
+3. A Stop button beside it: the IDE is working already. `busy`, and nothing is typed. After 15 minutes without a sign of life the caller says `evenBusy`, because a window can look busy when the turn has long ended. If it does work, the line waits in its queue. Text in the box that isn't its own hint: `draft_waiting`.
 4. `type` with `enter: true`, one way after the other. If the text stays: press its Send button. If it still stays: take our own text out again and try the next way.
 5. Reserve: `front`, only when the user pauses.
 
@@ -243,8 +243,9 @@ export async function skywakeStatus({ fresh = false, wait = true } = {}) {}
 // → { version: "2.0", system: "windows", systemLabel: "Windows", pc: "DESKTOP-1", display, ready, ways, missing: [] }
 // Asking takes a second or two. A page never waits for it: with wait: false it gets what is known at once,
 // the first time `missing` with the id "looking", and asks again a moment later.
-export async function skywakeFly(ctx, { agent, ide, mode = "wake", text = null, signal } = {}) {}
+export async function skywakeFly(ctx, { agent, ide, mode = "wake", text = null, evenBusy = false, signal } = {}) {}
 // mode "look": touches nothing. "demo": only flies. "wake": writes the line and sends it.
+// evenBusy: also when it seems to be working. For an IDE without a sign of life for 15 minutes.
 // → { ok, reason, detail, way, flew, sent, windowOpen, agent, ide, label, tier: "skywake", system, systemLabel, pc, at, ms }
 // windowOpen: true, false, or null when nobody could look. Only false allows waking by code, whatever the reason is.
 export function skywakeFlights(ctx) {}

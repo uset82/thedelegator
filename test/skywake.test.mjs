@@ -308,6 +308,13 @@ describe("waking an IDE", { concurrency: true }, () => {
     let r = await wake(team(world));
     assert.deepEqual([r.ok, r.reason, r.windowOpen, world.steps().length], [false, "busy", true, 0]);
     assert.match(r.detail, /in the middle of its work: its button says “Stop”/);
+    // No sign of life for a long time: the window may only look busy.
+    r = await wake(team(world), { evenBusy: true });
+    assert.deepEqual([r.ok, r.sent, world.sent], [true, true, [LINE]]);
+    world.windows[0].controls[0].value = "half a thought";
+    r = await wake(team(world), { evenBusy: true });
+    assert.equal(r.reason, "draft_waiting", "the user's own text is safe all the same");
+    world.windows[0].controls[0].value = "";
     button.place = [900, 10, 30, 30];
     r = await wake(team(world));
     assert.equal(r.ok, true, "a Stop button somewhere else means something else");
