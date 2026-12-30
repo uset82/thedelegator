@@ -6,11 +6,11 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { cancelRequest, postMessage, routeMessage } from "../lib/chat.mjs";
 import { earlierUse, noteUse, recentChecks, targetOf, useKey } from "../lib/evidence.mjs";
-import { detectNimwing, discoverWakeTargets, serversOf } from "../lib/ide-settings.mjs";
+import { WAKE_TARGETS_TTL_MS, detectNimwing, discoverWakeTargets, serversOf } from "../lib/ide-settings.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { answerMeans, readPermission } from "../lib/permissions.mjs";
 import { actsBy, checkGuide, connectionDiagnostics, connections, findRea, judgeTool, learnLabels, readLabels, renderTools, setupCommand } from "../lib/real-tools.mjs";
@@ -620,4 +620,75 @@ test("a short text keeps names whole and drops only markdown", () => {
   assert.equal(snippet("C# and issue #12: a > b, __init__.py, 2 * 3 * 4"), "C# and issue #12: a > b, __init__.py, 2 * 3 * 4");
   assert.equal(snippet("one ```js\ncode\n``` two"), "one two");
   assert.equal(snippet("x".repeat(100), 10), `${"x".repeat(9)}…`);
+});
+
+test("SW20-12: wake targets are kept for 60 s by their whole input; another home or env never gets them, connecting an IDE is seen at once", (t) => {
+  const p = makeProject(t, { manifest: null });
+  const put = (file, text = "") => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return file;
+  };
+  const repo = join(p.root, ".repo");
+  mkdirSync(repo, { recursive: true });
+  const homeA = join(p.root, ".home-a");
+  const homeB = join(p.root, ".home-b");
+  const baseEnv = (home) => ({ ProgramFiles: join(home, "ProgramFiles"), LOCALAPPDATA: join(home, "AppData", "Local"), APPDATA: join(home, "AppData", "Roaming"), PATH: "", PATHEXT: ".exe;.cmd;.bat" });
+  const envA = baseEnv(homeA);
+  const envB = baseEnv(homeB);
+  const manifest = { agents: { cur: { ide: "cursor", role: "builder", branch: "main", owns: [] } } };
+  const exeA = put(join(homeA, ".local", "bin", "cursor.exe"));
+  const exeB = put(join(homeB, ".local", "bin", "cursor.exe"));
+  const t0 = 1_900_000_000_000;
+  const ask = (more = {}) => discoverWakeTargets(manifest, { repoRoot: repo, home: homeA, env: envA, platform: "win32", now: t0, ...more });
+
+  // The same input gets the kept answer for 60 s: a file that vanished behind
+  // its back is not seen until the minute is over (or someone asks fresh).
+  assert.equal(ask().cur.tier2Binary, exeA);
+  rmSync(exeA);
+  assert.equal(ask().cur.tier2Binary, exeA, "kept for the same input inside 60 s");
+  assert.equal(ask({ now: t0 + WAKE_TARGETS_TTL_MS }).cur.tier2Binary, null, "after 60 s the disk is asked again");
+  put(exeA);
+  assert.equal(ask({ now: t0 + 2 * WAKE_TARGETS_TTL_MS }).cur.tier2Binary, exeA);
+  rmSync(exeA);
+  assert.equal(ask({ now: t0 + 2 * WAKE_TARGETS_TTL_MS, fresh: true }).cur.tier2Binary, null, "fresh asks the disk at once");
+  assert.equal(ask({ now: t0 + 2 * WAKE_TARGETS_TTL_MS }).cur.tier2Binary, null, "and the fresh answer is what is kept next");
+
+  // Another home, env or PATH is another input: never somebody else's kept answer.
+  assert.equal(discoverWakeTargets(manifest, { repoRoot: repo, home: homeB, env: envB, platform: "win32", now: t0 }).cur.tier2Binary, exeB, "own home");
+  put(exeA);
+  const binA = put(join(p.root, "path-a", "cursor.exe"));
+  const binB = put(join(p.root, "path-b", "cursor.exe"));
+  assert.equal(ask({ now: t0, env: { ...envA, PATH: join(p.root, "path-a") } }).cur.tier2Binary, binA, "PATH a");
+  assert.equal(ask({ now: t0, env: { ...envA, PATH: join(p.root, "path-b") } }).cur.tier2Binary, binB, "PATH b is its own input");
+
+  // The members and their ides are part of the input too.
+  const other = discoverWakeTargets({ agents: { wb: { ide: "workbuddy", role: "builder", branch: "main", owns: [] } } }, { repoRoot: repo, home: homeA, env: envA, platform: "win32", now: t0 });
+  assert.deepEqual(Object.keys(other), ["wb"]);
+  assert.equal("cur" in other, false);
+  assert.equal(other.wb.windowProcessNames.includes("WorkBuddyAI.exe"), true);
+
+  // Connecting an IDE is seen at once, in the same process and input, without
+  // waiting for the 60 s: an install writes hooks.json and the hook files.
+  const m2 = { agents: { cl: { ide: "claude_code", role: "builder", branch: "main", owns: [] }, cur: { ide: "cursor", role: "builder", branch: "main", owns: [] } } };
+  const p2 = makeProject(t, { manifest: m2 });
+  const home2 = join(p2.root, ".home");
+  const env2 = baseEnv(home2);
+  const ctx2 = { repoRoot: p2.root, storageDir: p2.storageDir };
+  const where2 = { home: home2, repoRoot: p2.root, env: env2, platform: "win32" };
+  const read2 = (more = {}) => discoverWakeTargets(m2, { repoRoot: p2.root, home: home2, env: env2, platform: "win32", now: t0, ...more });
+  assert.deepEqual([read2().cl.tier1Available, read2().cur.tier1Available], [false, false]);
+  applyPlan({ ...ctx2, plan: planHooks({ ...ctx2, manifest: m2, where: where2 }) });
+  const connected = read2();
+  assert.equal(connected.cl.tier1Available, true, "the Claude hook file appears at once");
+  assert.equal(connected.cl.tier1PluginOrHook, join(p2.root, ".claude", "settings.local.json"));
+  assert.equal(connected.cur.tier1Available, true, "the Cursor hook file appears at once");
+  assert.equal(connected.cur.tier1PluginOrHook, join(p2.root, ".cursor", "hooks.json"));
+
+  // A hook file written by hand (no install record) is seen at once too.
+  const manual = makeProject(t, { manifest: m2 });
+  const readManual = () => discoverWakeTargets(m2, { repoRoot: manual.root, home: manual.root, env: env2, platform: "win32", now: t0 });
+  assert.equal(readManual().cl.tier1Available, false);
+  put(join(manual.root, ".claude", "settings.local.json"), "node hook.mjs --ide=claude_code --event=end");
+  assert.equal(readManual().cl.tier1Available, true, "a hook file connected outside install-hooks is seen at once");
 });

@@ -715,6 +715,32 @@ test("SW20-08: the page shows flights and last flights, stops one or all, and br
   }
 });
 
+test("SW20-12: the chat asks connections() once and not the Team screen's diagnostics; a check saved after a warm view shows at once", async (t) => {
+  const { get, as } = await open(t);
+  const first = (await get("/api/chat")).json;
+  assert.ok(first.team.members.length > 0);
+  for (const m of first.team.members) {
+    assert.equal("connection" in m, false, `${m.name}: the chat doesn't ask for Team-screen diagnostics`);
+    assert.equal(typeof m.reaMode, "string", `${m.name}: reaMode still comes from the one connections() answer`);
+  }
+  const team = (await get("/api/team")).json;
+  for (const m of first.team.members) {
+    assert.ok(team.diagnostics[m.name], `${m.name}: /api/team carries the diagnostics`);
+    assert.ok(team.tools[m.name].connection, `${m.name}: /api/team tools carry the connection`);
+    assert.equal(team.tools[m.name].connection.wakeCapabilities.tier1.available, team.diagnostics[m.name].wakeCapabilities.tier1.available);
+  }
+
+  // A check saved after the checks folder was already read must show at once.
+  const one = as("ada", "First answer.", { checked: { tool: "node --test one.mjs", source: "one.mjs", result: "1 passed" } });
+  let view = (await get("/api/chat")).json;
+  assert.match(JSON.stringify(view.items.find((i) => i.id === one.id)), /Checked one\.mjs/);
+  const two = as("ada", "Second answer.", { checked: { tool: "node --test two.mjs", source: "two.mjs", result: "2 passed" } });
+  view = (await get("/api/chat")).json;
+  const item = view.items.find((i) => i.id === two.id);
+  assert.ok(item, "the new answer is there");
+  assert.match(JSON.stringify(item), /Checked two\.mjs/, "a check saved after a warm view shows at once");
+});
+
 test("SW20-08: a slow SkyWake status never holds GET /api/chat, and the open page hears the real one without asking again", async (t) => {
   const project = makeProject(t, { manifest: led() });
   const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest(), bus: project.bus() };
