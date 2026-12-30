@@ -73,7 +73,8 @@ export function helper({ env = process.env } = {}) {}
 // → { command: "C:\\Windows\\...\\powershell.exe", args: [...], env: {} }
 ```
 
-- `display` is `windows`, `mac`, `x11`, `gnome`, `hyprland`, `wayland` or `none`. `none` means that there is no screen at all, for example over SSH.
+- `display` is `windows`, `mac`, `x11`, `gnome`, `hyprland`, `wayland` or `none`. `none` means that there is no screen at all, for example over SSH, and `missing` then has the id `display`. The core believes it only with that id, because then waking by code is allowed.
+- **A helper that failed or was too slow** doesn't know whether there is a screen. It keeps the `display` of its system, with the id `helper_failed`. The core waits up to 25 seconds for this answer: on a full PC the helper needs that long to start.
 - `ways` in the order from above.
 - `missing[].say` is one plain sentence for the user. `fix` is the command to run or the switch to turn on. When it isn't ready, there is always something in `missing`.
 - **A locked screen** keeps its `display`, and `missing` has the id `screen_locked`. `windows` still answers then: the IDE's window is there, so nobody starts a hidden copy of it.
@@ -232,7 +233,7 @@ export function helper({ env = process.env } = {}) {}
 - A field that a helper doesn't know or doesn't find never stops a step.
 - `from` in the job is where it was last. Null: it comes in from the nearest edge of the window.
 
-**It belongs to its window.** It is drawn just above the window it works in, not above everything. If the user's window covers that one, the pointer is covered too. Clicks pass through it, it never takes the focus, stays out of the task bar and can be seen in recordings. If the user has switched off animations in the system, it doesn't fly and `flew` is false.
+**It belongs to its window.** It is drawn just above the window it works in, not above everything. If the user's window covers that one, the pointer is covered too. Clicks pass through it, it never takes the focus, stays out of the task bar and can be seen in recordings. If the user has switched off animations in the system, it doesn't fly and `flew` is false. On Linux that is the switch of GNOME and the desktops that share it (`org.gnome.desktop.interface enable-animations`); a desktop without it gets the pointer.
 
 ## Waking with the same hands
 
@@ -240,7 +241,7 @@ export function helper({ env = process.env } = {}) {}
 
 1. Find the IDE's window by its program. None: `window_closed`.
 2. Look, and find the chat box with the words of `targets.mjs`. None: `no_chat_box`, and **nothing is typed**.
-3. A Stop button beside it: the IDE is working already. `busy`, and nothing is typed. After 15 minutes without a sign of life the caller says `evenBusy`, because a window can look busy when the turn has long ended. If it does work, the line waits in its queue. Text in the box that isn't its own hint: `draft_waiting`. Lines of our own don't count as that. The core remembers them before they are typed, because a covered window may show one only later, and Stop may leave only the beginning of one. The beginning of a line that was never typed is the user's. In doubt it is the user's text.
+3. A Stop button beside it: the IDE is working already. `busy`, and nothing is typed. After 15 minutes without a sign of life the caller says `evenBusy`, because a window can look busy when the turn has long ended. If it does work, the line waits in its queue, and one line there is enough: as long as nothing was heard from it since, the next try writes nothing and ends with `not_sent`. So after three tries the user learns that it may be asking something. Text in the box that isn't its own hint: `draft_waiting`. Lines of our own don't count as that. The core remembers them before they are typed, because a covered window may show one only later, and Stop may leave only the beginning of one. The beginning of a line that was never typed is the user's. In doubt it is the user's text.
 4. Does a line of ours from an earlier try still stand in the box? Then its Send button, and nothing is typed.
    `type` with `enter: true`, one way after the other. Then the core looks itself, whatever the helper saw: while more letters come it waits, and if exactly our line stands there it presses the Send button. It waits up to 15 seconds until the line has left. If the line still stays: take our own text out again and try the next way.
 5. Reserve: `front`, only when the user pauses.
@@ -276,7 +277,7 @@ export function closeSkywake() {}                 // when the Delegator's server
 
 `ctx` is `{ repoRoot, storageDir, manifest, bus }`, as in `judgeTool` of `lib/real-tools.mjs`. Nothing here throws for something that can happen: it comes back as a reason.
 
-One IDE per window and one flight per IDE, also between the hub, the tools and the command line: the core keeps both in files. A flight ends after a minute without a step.
+One IDE per window and one flight per IDE, also between the hub, the tools and the command line: the core keeps both in files. A flight ends after a minute and a half without a step.
 
 ## The two tools of every IDE
 

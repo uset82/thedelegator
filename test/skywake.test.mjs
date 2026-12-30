@@ -15,6 +15,7 @@ import { REASONS, buildSafeWakeText, openHands, skywakeFlights, skywakeFly, stop
 import { COLOURS, colourOf, flightMs, pointAt, pointerFor } from "../lib/skywake/pointer.mjs";
 import { asciiJson, openHelper, runProgram } from "../lib/skywake/run.mjs";
 import { TARGETS, draftIn, findChatBox, isIde, programIs, targetFor, windowOf } from "../lib/skywake/targets.mjs";
+import { noteWindow } from "../lib/presence.mjs";
 import { fileKey } from "../lib/store.mjs";
 import { IDES } from "../lib/team.mjs";
 import { childEnv } from "./helpers.mjs";
@@ -318,6 +319,46 @@ describe("waking an IDE", { concurrency: true }, () => {
     button.place = [900, 10, 30, 30];
     r = await wake(team(world));
     assert.equal(r.ok, true, "a Stop button somewhere else means something else");
+  });
+
+  test("one line in the queue of a busy IDE is enough, until it gives a sign of life", async () => {
+    const world = desktop([chat()]);
+    const [, button] = world.windows[0].controls;
+    button.name = "Stop";
+    const ctx = team(world);
+    const again = () => wake(ctx, { evenBusy: true });
+    let r = await again();
+    assert.deepEqual([r.ok, r.sent, world.sent.length], [true, true, 1]);
+    assert.match(r.detail, /so the line waits in its queue/);
+    for (let i = 0; i < 3; i++) r = await again();
+    assert.deepEqual([r.ok, r.sent, r.reason, r.windowOpen, world.sent.length], [false, false, "not_sent", true, 1], "a whole night doesn't fill its queue");
+    assert.match(r.detail, /The line of \d\d:\d\d still waits in its queue.*may be asking you something/);
+    assert.equal(REASONS.not_sent.counts, true, "so the user hears of it after three tries");
+    // Its turn is over, whatever became of the line.
+    button.name = "Send";
+    r = await wake(ctx);
+    assert.deepEqual([r.ok, world.sent.length], [true, 2]);
+    assert.doesNotMatch(r.detail, /queue/);
+    button.name = "Stop";
+    r = await again();
+    assert.deepEqual([r.ok, world.sent.length], [true, 3], "that one waits in the queue now");
+    // It moved since then, so that line was read. A new one may wait.
+    noteWindow(ctx, { agent: "opencode", session: "s1", turn: "working", now: Date.now() + 1000 });
+    r = await again();
+    assert.deepEqual([r.ok, world.sent.length], [true, 4]);
+  });
+
+  test("a helper that failed is no PC without a screen, so nobody starts a hidden copy", async () => {
+    const cant = (id) => ({ ready: false, display: "none", ways: [], missing: [{ id, say: "It says so.", fix: "Do this." }] });
+    const world = desktop([chat()]);
+    world.helper.status = cant("helper_failed");
+    let r = await wake(team(world));
+    assert.deepEqual([r.reason, r.windowOpen, world.steps().length], ["failed", true, 0]);
+    assert.equal(r.detail, "It says so. Do this.");
+    const before = world.jobs.length;
+    world.helper.status = cant("display");
+    r = await wake(team(world));
+    assert.deepEqual([r.reason, r.windowOpen, world.jobs.length - before], ["screen_locked", false, 0], "over SSH there really is none");
   });
 
   test("an IDE that shows its controls only at the second look is woken too", async () => {
