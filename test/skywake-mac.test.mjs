@@ -96,13 +96,14 @@ test("plain half recognizes user activity and status without macOS", () => {
   assert.deepEqual(plain.statusDecision({ trusted: true, locked: false }), {
     ready: true, display: "mac", ways: ["direct", "own", "front"], missing: [],
   });
+  assert.equal(plain.statusDecision({ trusted: false, locked: false }).display, "mac");
   assert.deepEqual(plain.statusDecision({ trusted: false, locked: false }).missing[0], {
     id: "accessibility",
     say: "macOS must allow TheDelegator to control other apps.",
     fix: "System Settings, Privacy & Security, Accessibility: switch on the app that runs the hub",
   });
-  assert.equal(plain.statusDecision({ trusted: true, locked: true }).ready, false);
-  assert.equal(plain.statusDecision({ trusted: true, locked: false, noSession: true }).ready, false);
+  assert.equal(plain.statusDecision({ trusted: true, locked: true }).missing[0].id, "screen_locked");
+  assert.equal(plain.statusDecision({ trusted: true, locked: false, noSession: true }).missing[0].id, "display");
 });
 
 test("plain half prioritises useful controls and refuses unsafe own-key scope", () => {
@@ -123,6 +124,46 @@ test("plain half writes protocol answers as ASCII-only JSON", () => {
   assert.deepEqual(JSON.parse(wire), answer);
   assert.equal(wire.includes("\\u00e9"), true);
   assert.equal(wire.includes("\\ud83d\\ude00"), true);
+});
+
+test("agreement repairs: window-relative places and array pointer origins", () => {
+  assert.deepEqual(plain.controlPlace(
+    { x: 510, y: 210 }, { width: 100, height: 20 }, [500, 200, 800, 600], 1,
+  ), [10, 10, 100, 20]);
+  assert.deepEqual(plain.entryPoint([12, 34], { x: 90, y: 80 }, [0, 0, 100, 100]), { x: 12, y: 34 });
+});
+
+test("agreement repairs: status keeps mac and always names what is missing", () => {
+  assert.deepEqual(plain.statusDecision({ trusted: false, locked: false }), {
+    ready: false, display: "mac", ways: [], missing: [{
+      id: "accessibility",
+      say: "macOS must allow TheDelegator to control other apps.",
+      fix: "System Settings, Privacy & Security, Accessibility: switch on the app that runs the hub",
+    }],
+  });
+  assert.deepEqual(plain.statusDecision({ trusted: true, locked: true }), {
+    ready: false, display: "mac", ways: [], missing: [{
+      id: "screen_locked", say: "The screen is locked.", fix: "Unlock the Mac and try again.",
+    }],
+  });
+  assert.deepEqual(plain.statusDecision({ trusted: true, locked: false, noSession: true }), {
+    ready: false, display: "none", ways: [], missing: [{
+      id: "display", say: "The Mac has no active display session.", fix: "Run TheDelegator in the Mac desktop session.",
+    }],
+  });
+});
+
+test("agreement repairs: text and tick decisions use raw measured values", () => {
+  assert.equal(plain.normalizeText(" \u200b hello \r\n"), "hello");
+  assert.equal(plain.exactText("  result\u200b ", "result"), true);
+  assert.equal(plain.exactText("old result", "result"), false);
+  assert.equal(plain.textChanged("before", "before after", "after"), true);
+  assert.equal(plain.textChanged("before", "before", "after"), false);
+  assert.equal(plain.tickValue(1), "on");
+  assert.equal(plain.tickValue(0), "off");
+  assert.equal(plain.tickValue(2), "mixed");
+  assert.equal(plain.shownValue("Ask anything", "Ask anything"), "");
+  assert.equal(plain.shownValue("Ask anything", "draft"), "draft");
 });
 
 test("Mac bridge keeps native calls replaceable and uses no private frameworks", () => {
@@ -169,31 +210,51 @@ test("Mac status uses the injected runner for allowed, denied, locked and no ans
     };
     assert.deepEqual(await mac.status({ run }), { ready: true, display: "mac", ways: ["direct", "own", "front"], missing: [] });
     assert.deepEqual(await mac.status({ run: async () => ({ code: 0, stdout: JSON.stringify({ trusted: false, locked: false }) }) }), {
-      ready: false, display: "none", ways: [], missing: [{
+      ready: false, display: "mac", ways: [], missing: [{
         id: "accessibility",
         say: "macOS must allow TheDelegator to control other apps.",
         fix: "System Settings, Privacy & Security, Accessibility: switch on the app that runs the hub",
       }],
     });
     assert.deepEqual(await mac.status({ run: async () => ({ code: 0, stdout: JSON.stringify({ trusted: true, locked: true }) }) }), {
-      ready: false, display: "none", ways: [], missing: [],
+      ready: false, display: "mac", ways: [], missing: [{
+        id: "screen_locked", say: "The screen is locked.", fix: "Unlock the Mac and try again.",
+      }],
+    });
+    assert.deepEqual(await mac.status({ run: async () => ({ code: 0, stdout: JSON.stringify({ trusted: true, locked: false, noSession: true }) }) }), {
+      ready: false, display: "none", ways: [], missing: [{
+        id: "display", say: "The Mac has no active display session.", fix: "Run TheDelegator in the Mac desktop session.",
+      }],
     });
     assert.deepEqual(await mac.status({ run: async () => ({ code: 1, stdout: "", stderr: "no session" }) }), {
-      ready: false, display: "none", ways: [], missing: [],
+      ready: false, display: "mac", ways: [], missing: [{
+        id: "helper_failed", say: "SkyWake's Mac helper could not be started.", fix: "Check that /usr/bin/osascript is available, then try again.",
+      }],
     });
     assert.deepEqual(await mac.status({ run: async () => { throw new Error("missing runner"); } }), {
-      ready: false, display: "none", ways: [], missing: [],
+      ready: false, display: "mac", ways: [], missing: [{
+        id: "helper_failed", say: "SkyWake's Mac helper could not be started.", fix: "Check that /usr/bin/osascript is available, then try again.",
+      }],
     });
   });
 });
 
-test("Mac status is unavailable on non-Mac systems without starting anything", async () => {
+test("Mac status is unavailable on non-Mac systems without a runner", async () => {
   if (process.platform === "darwin") return;
-  let calls = 0;
-  const result = await mac.status({ run: async () => { calls += 1; } });
-  assert.equal(calls, 0);
+  const result = await mac.status();
   assert.equal(result.ready, false);
-  assert.equal(result.missing[0].id, "supported_os");
+  assert.equal(result.display, "mac");
+  assert.equal(result.missing[0].id, "helper_failed");
+});
+
+test("Mac status runs a pretend osascript on a non-Mac PC", async () => {
+  let calls = 0;
+  const result = await mac.status({ run: async () => {
+    calls += 1;
+    return { code: 0, stdout: JSON.stringify({ trusted: true, locked: false, noSession: false }) };
+  } });
+  assert.equal(calls, 1);
+  assert.deepEqual(result, { ready: true, display: "mac", ways: ["direct", "own", "front"], missing: [] });
 });
 
 const LIVE_FIXTURE = String.raw`
