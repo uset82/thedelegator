@@ -77,8 +77,14 @@ being built. Its own files stay in `.delegator/`.
   share with remote interaction. A missing privilege keeps wake in dry-run
   and **#team** shows what is missing. Wake uses allowlisted IDE process names,
   `sameTarget` window id or HWND plus PID, user mouse or key abort,
-  and zero approval clicks. The Second Leader watches its own track and
-  leaves the Main Plan with the main delegator.
+  and zero approval clicks. **#team** shows the original SkyWake logo from
+  `templates/ui/logos/skywake.svg` on the SkyWake card and next to last-wake
+  chips for Opensky or SkyWake. Win32 SkyWake and the Opensky Windows overlay
+  fly a click-through original pointer. The overlay hides when drive ends or
+  you move the mouse. Wake receipts store `pointerFlown` and the wake tier.
+  Dry-run, abort, and failed wakes keep `pointerFlown` false. The Second
+  Leader watches its own track and leaves the Main Plan with the main
+  delegator.
 
 ## Storage
 

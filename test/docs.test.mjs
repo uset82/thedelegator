@@ -171,6 +171,20 @@ test("operating docs describe SkyWake 1.0 Opensky hands, privileges, escalation,
   }
 });
 
+test("operating docs describe original SkyWake logo, flying mouse, and pointerFlown receipts", () => {
+  for (const doc of ["docs/supervisor.md", "docs/v2-contract.md", "taskplan.md", "HANDOFF.md"]) {
+    const text = read(doc);
+    assert.match(text, /original SkyWake logo/i, doc);
+    assert.match(text, /templates\/ui\/logos\/skywake\.svg/, doc);
+    assert.match(text, /last-wake/, doc);
+    assert.match(text, /click-through/, doc);
+    assert.match(text, /Win32 SkyWake/, doc);
+    assert.match(text, /Opensky Windows overlay/, doc);
+    assert.match(text, /pointerFlown/, doc);
+    assert.match(text, /wake\s+tier/, doc);
+  }
+});
+
 test("no document names a boss for you", () => {
   for (const doc of DOCS) {
     const text = read(doc);

@@ -71,8 +71,13 @@ in dry-run and **#team** shows what is missing.
 
 Wake targets allowlisted IDE process names only, re-checks `sameTarget`
 window id or HWND plus PID, abort when the user moves the mouse or types, and
-never clicks approval buttons. The Second Leader watches its own track and
-leaves the Main Plan with the main delegator.
+never clicks approval buttons. **#team** shows the original SkyWake logo from
+`templates/ui/logos/skywake.svg` on the SkyWake card and next to last-wake
+chips for Opensky or SkyWake. Win32 SkyWake and the Opensky Windows overlay
+fly a click-through original pointer. The overlay hides when drive ends or
+you move the mouse. Wake receipts store `pointerFlown` and the wake tier.
+Dry-run, abort, and failed wakes keep `pointerFlown` false. The Second Leader
+watches its own track and leaves the Main Plan with the main delegator.
 
 ## Parallel tracks
 
