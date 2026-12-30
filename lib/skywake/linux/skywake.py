@@ -1289,6 +1289,60 @@ class _Own:
         self._chord((), kc)
         return True
 
+    def combo(self, name):
+        """A key with modifiers: enter, tab, shift+tab, mod+a, ctrl+l, alt+F4..."""
+        parts = [p.strip().lower() for p in str(name or "").split("+") if p.strip()]
+        if not parts:
+            return False
+        mods = []
+        for p in parts[:-1]:
+            m = {"mod": "ctrl", "ctrl": "ctrl", "control": "ctrl", "shift": "shift", "alt": "alt"}.get(p)
+            if not m:
+                return False
+            mods.append(m)
+        last = parts[-1]
+        table = {
+            "enter": 0xFF0D, "tab": 0xFF09, "escape": 0xFF1B, "backspace": 0xFF08, "delete": 0xFFFF,
+            "space": 0x20, "up": 0xFF52, "down": 0xFF54, "left": 0xFF51, "right": 0xFF53,
+            "home": 0xFF50, "end": 0xFF57, "pageup": 0xFF55, "pagedown": 0xFF56,
+        }
+        if last in table:
+            kc = self._key(table[last])
+            if not kc:
+                return False
+            self._chord(mods, kc)
+            return True
+        if len(last) == 1:
+            cp = ord(last)
+            if cp > 0x7E:
+                if mods:
+                    return False
+                return self._unicode(cp)
+            got = self._mapping().get(cp)
+            if not got:
+                return False
+            for m in got[1]:
+                if m not in mods:
+                    mods.append(m)
+            self._chord(mods, got[0])
+            return True
+        return False
+
+    def scroll(self, x, y, amount):
+        """Wheel down (positive amount) or up, with the second pointer over (x, y)."""
+        if not amount:
+            return False
+        self.XT.XTestFakeMotionEvent(self.d, -1, int(x), int(y), 0)
+        self.X11.XSync(self.d, 0)
+        time.sleep(0.06)
+        button = 5 if amount > 0 else 4
+        for _ in range(min(abs(int(amount)), 80)):
+            self.XT.XTestFakeButtonEvent(self.d, button, 1, 0)
+            self.XT.XTestFakeButtonEvent(self.d, button, 0, 0)
+            self.X11.XSync(self.d, 0)
+            time.sleep(0.02)
+        return True
+
     def close(self):
         try:
             self.end()
@@ -1328,6 +1382,50 @@ def _front_detail(post, pre, target):
     return ""
 
 
+def _tree_signature(win, seconds=1.2):
+    """What the whole window says about itself: role, name and text of every
+    node, labels included. Used to see whether a click changed something."""
+    out = []
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+        app, wnode = _app_for_window(win)
+        if wnode is None:
+            return out
+        end = time.monotonic() + seconds
+
+        def walk(node, depth):
+            if len(out) >= 200 or time.monotonic() > end:
+                return
+            try:
+                role = node.get_role_name()
+                name = node.get_name() or ""
+                text = ""
+                try:
+                    text = Atspi.Text.get_text(node, 0, -1) or ""
+                except Exception:
+                    pass
+                out.append((role, name, str(text)[:160]))
+            except Exception:
+                return
+            if depth < 12:
+                try:
+                    n = node.get_child_count()
+                except Exception:
+                    n = 0
+                for i in range(min(n, 40)):
+                    try:
+                        walk(node.get_child_at_index(i), depth + 1)
+                    except Exception:
+                        continue
+
+        walk(wnode, 0)
+    except Exception:
+        return out
+    return out
+
+
 def step_own(job, win, old, obj):
     """One step by the second XInput2 master pair. See the file's top comment."""
     base = {"way": "own", "flew": False, "at": None, "ms": 0}
@@ -1337,9 +1435,14 @@ def step_own(job, win, old, obj):
     wid = _x_window_id(win["window"])
     do = job.get("do")
     frame = _frame_of(win)
-    place = old.get("place") or [0, 0, 0, 0]
-    sx = int(frame[0] + place[0] + place[2] / 2)
-    sy = int(frame[1] + place[1] + place[3] / 2)
+    place = (old or {}).get("place")
+    if place:
+        sx = int(frame[0] + place[0] + place[2] / 2)
+        sy = int(frame[1] + place[1] + place[3] / 2)
+    else:
+        wp = win.get("place") or [0, 0, 0, 0]
+        sx = int(wp[0] + wp[2] / 2)
+        sy = int(wp[1] + wp[3] / 2)
     pre = _snapshot()
     pre["user"] = _window_of(pre["focus"])
     pre["in_target"] = pre["user"] == wid
@@ -1457,9 +1560,12 @@ def step_own(job, win, old, obj):
             return _own_finish(job, win, pre, state, o)
         if do == "click":
             state["clicked"] = True
+            before_c = _tree_signature(win)
             o.begin()
             o.click(sx, sy)
             time.sleep(0.25)
+            if _snapshot()["stack"] != pre["stack"]:
+                state["raised"] = True
             cur = _resolve(old["id"])
             if cur is None:
                 state["result"] = {"ok": False, "reason": "changed", "detail": "The control isn't there any more."}
@@ -1468,11 +1574,68 @@ def step_own(job, win, old, obj):
                 changed = bool(_state(cur, "CHECKED")) != bool(old.get("value"))
                 state["result"] = {"ok": True, "did": changed, "detail": "pressed with the second pointer" if changed else "The box didn't change."}
                 return _own_finish(job, win, pre, state, o)
-            before_c = _walk_controls(*_window_node(win), 80, time.monotonic() + 1.0, False)[0]
-            after_c = _walk_controls(*_window_node(win), 80, time.monotonic() + 1.0, False)[0]
-            sig = lambda cs: [(c["role"], c["name"], c.get("value")) for c in cs]
-            changed = sig(before_c) != sig(after_c)
+            after_c = _tree_signature(win)
+            changed = before_c != after_c
             state["result"] = {"ok": True, "did": changed, "detail": "clicked with the second pointer" if changed else "The click went in; nothing visibly changed."}
+            return _own_finish(job, win, pre, state, o)
+        if do == "press":
+            import gi
+            gi.require_version("Atspi", "2.0")
+            from gi.repository import Atspi
+            key = clean(job.get("key"))
+            before = _text_of(obj) if obj is not None else None
+            focused = True
+            if obj is not None:
+                cur = _resolve(old["id"])
+                focused = cur is not None and _state(cur, "FOCUSED")
+                if not focused:
+                    try:
+                        Atspi.Component.grab_focus(obj)
+                    except Exception:
+                        pass
+                    end = time.monotonic() + 0.8
+                    while time.monotonic() < end:
+                        cur = _resolve(old["id"])
+                        if cur is not None and _state(cur, "FOCUSED"):
+                            focused = True
+                            break
+                        time.sleep(0.06)
+                    if focused and not pre["in_target"] and _core_focus_id() != pre["focus"]:
+                        _set_input_focus(pre["focus"] if pre.get("focus") not in (0, 1) else pre["user"])
+                        time.sleep(0.12)
+                        cur = _resolve(old["id"])
+                        back = _window_of(_core_focus_id()) == pre.get("user")
+                        focused = bool(cur is not None and _state(cur, "FOCUSED") and back)
+                if old["role"] == "field" and not focused:
+                    state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": before}
+                    return _own_finish(job, win, pre, state, o)
+            o.begin()
+            o.focus(wid)
+            if _stop(job):
+                state["result"] = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped."}
+                return _own_finish(job, win, pre, state, o)
+            if not pre["in_target"] and _focus_in(wid):
+                state["took"] = True
+                state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
+                return _own_finish(job, win, pre, state, o)
+            sent = o.combo(key)
+            time.sleep(0.12)
+            cur = _resolve(old["id"]) if obj is not None else None
+            after = _text_of(cur) if cur is not None else before
+            text_key = key in ("enter", "backspace", "delete", "space", "mod+a", "mod+l") or (len(key) == 1 and key not in ("tab",))
+            changed = (after or "") != (before or "")
+            if text_key:
+                did = bool(sent and changed)
+            else:
+                did = bool(sent)
+            state["result"] = {"ok": bool(sent), "did": did, "value": after, "detail": "" if (text_key and changed) else "sent, not seen"}
+            return _own_finish(job, win, pre, state, o)
+        if do == "scroll":
+            amount = int(job.get("amount") or 0)
+            o.begin()
+            sent = o.scroll(sx, sy, amount)
+            time.sleep(0.2)
+            state["result"] = {"ok": bool(sent), "did": bool(sent), "detail": "scrolled with the second pointer" if sent else "Nothing to scroll."}
             return _own_finish(job, win, pre, state, o)
         state["result"] = {"ok": False, "reason": "no_way", "detail": "This step needs the front way on Linux."}
         return _own_finish(job, win, pre, state, o)
@@ -1511,19 +1674,24 @@ def _own_finish(job, win, pre, state, o):
             extra.append("The keyboard focus was put back into the user's window.")
         # else: the user went to another window; touch nothing.
     stack_same = post["stack"] == pre["stack"]
+    raised = bool(state.get("raised")) or not stack_same
     if not stack_same and pre.get("user") and not state.get("took") and pre["user"] != target:
         # A click with the second pointer raised the target: put it below the
         # user's window again (XConfigureWindow, sibling user's frame, Below).
         if _lower_below(target, pre["user"]):
-            extra.append("The click raised the window; it was put back below the user's window.")
+            extra.append("The window was raised during the step; it was put back below the user's window.")
             time.sleep(0.1)
             post = _snapshot()
             stack_same = post["stack"] == pre["stack"]
+    if raised and stack_same and not any("was raised during the step" in e for e in extra):
+        extra.append("The window was raised during the step; the user's window is in front again.")
     focus_stayed = (post_user == pre.get("user")) if pre.get("user") else True
     if state.get("took"):
         focus_stayed = False
         extra.append("The user came into that window during the step.")
-    front_stayed = bool(focus_stayed and stack_same)
+    # A click that raised the target changed the front during the step; it is
+    # put back at once, but the answer still says frontStayed false (condition 4).
+    front_stayed = bool(focus_stayed and stack_same and not raised)
     if front_stayed:
         marker = _front_detail(post, pre, target)
         if marker:
@@ -1616,19 +1784,24 @@ def handle_step(job):
     if mode == "fly":
         base.update({"ok": True, "way": "own", "did": False, "detail": "Nothing was touched. The pointer isn't drawn on Linux yet."})
         return base
-    if not control:
+    # press and scroll may name no control: the key goes to the window, the
+    # wheel turns in its middle.
+    if not control and mode not in ("press", "scroll"):
         base.update({"ok": False, "reason": "changed", "detail": "No control was named for this step."})
         return base
-    obj = _resolve(control.get("id"))
-    if obj is None:
-        base.update({"ok": False, "reason": "changed", "detail": "The control isn't there any more."})
-        return base
-    pid = int(win["window"].split(":")[1]) if win["window"].split(":")[1].isdigit() else 0
-    frame = _frame_of(win)
-    cur = _control(obj, pid, [int(x) for x in str(control.get("id")).split(":")[1].split(".")], frame) if str(control.get("id")).split(":")[1].replace(".", "").isdigit() else None
-    if cur is None or not _fit(control, cur):
-        base.update({"ok": False, "reason": "changed", "detail": "The control moved or changed since the look."})
-        return base
+    cur = None
+    obj = None
+    if control:
+        obj = _resolve(control.get("id"))
+        if obj is None:
+            base.update({"ok": False, "reason": "changed", "detail": "The control isn't there any more."})
+            return base
+        pid = int(win["window"].split(":")[1]) if win["window"].split(":")[1].isdigit() else 0
+        frame = _frame_of(win)
+        cur = _control(obj, pid, [int(x) for x in str(control.get("id")).split(":")[1].split(".")], frame) if str(control.get("id")).split(":")[1].replace(".", "").isdigit() else None
+        if cur is None or not _fit(control, cur):
+            base.update({"ok": False, "reason": "changed", "detail": "The control moved or changed since the look."})
+            return base
     ways = job.get("ways") or (["direct", "own", "front"] if status()["display"] == "x11" else ["direct", "front"])
     starts = time.monotonic()
     last = None
