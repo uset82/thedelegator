@@ -211,6 +211,7 @@ namespace SkyWake
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder sb, int max);
     [DllImport("user32.dll")] public static extern int GetWindowTextLengthW(IntPtr h);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -433,7 +434,8 @@ namespace SkyWake
       }
       catch (Exception ex)
       {
-        return Json.Stringify(Fail(id, "failed", ex.Message));
+        string say = ex is TimeoutException ? HungSay : ex.Message;
+        return Json.Stringify(Fail(id, "failed", say));
       }
     }
 
@@ -527,17 +529,28 @@ namespace SkyWake
 
     class UiRow
     {
-      public string id, role, name, hint, key, value;
+      public string id, role, name, hint, key, value, raw;
       public bool secret, on, focused, writable;
       public int sx, sy, sw, sh, order;
       public IntPtr native;
     }
 
-    static T Mta<T>(Func<T> fn)
+    T Mta<T>(Func<T> fn)
     {
       T result;
-      if (!TryMta(fn, Timeout.Infinite, out result)) throw new TimeoutException("MTA task did not finish");
+      if (!TryMta(fn, Math.Max(1, uiaMs), out result)) throw new TimeoutException(HungSay);
       return result;
+    }
+
+    bool UiaAnswers(IntPtr hwnd, int ms)
+    {
+      string name = null;
+      return TryMta(delegate()
+      {
+        AutomationElement root = AutomationElement.FromHandle(hwnd);
+        if (root == null) return "";
+        return root.Current.Name ?? "";
+      }, Math.Max(1, ms), out name);
     }
 
     static bool TryMta<T>(Func<T> fn, int timeoutMs, out T result)
@@ -685,7 +698,8 @@ namespace SkyWake
       catch { return ""; }
     }
 
-    List<UiRow> Snap(IntPtr hwnd) { return Snap(hwnd, Timeout.Infinite); }
+    int uiaMs = 8000;
+    List<UiRow> Snap(IntPtr hwnd) { return Snap(hwnd, Math.Max(1, uiaMs)); }
 
     List<UiRow> Snap(IntPtr hwnd, int timeoutMs)
     {
@@ -722,7 +736,8 @@ namespace SkyWake
             r.on = info.IsEnabled;
             r.focused = info.HasKeyboardFocus;
             r.writable = writable;
-            r.value = r.secret ? null : (role == "field" ? (val ?? "") : null);
+            r.raw = r.secret ? null : (val ?? "");
+            r.value = r.secret ? null : (role == "field" ? ShownValue(r.raw, r.hint) : null);
             if (!r.secret && (role == "check" || role == "radio"))
             {
               object cp;
@@ -791,6 +806,9 @@ namespace SkyWake
       if (!ParseToken(Str(job, "window"), out hwnd, out pid)) return Fail(id, "window_closed", "There is no such window.");
       EnsureVisible(hwnd);
       if (!Native.IsWindow(hwnd)) return Fail(id, "window_closed", "There is no such window.");
+      if (Native.IsHungAppWindow(hwnd)) return Fail(id, "failed", HungSay);
+      uiaMs = 7000;
+      if (!UiaAnswers(hwnd, 4000)) return Fail(id, "failed", HungSay);
       int most = Int(job, "most", 200);
       bool hidden = Flag(job, "hidden", false);
       string picPath = Str(job, "picture", "");
@@ -801,7 +819,7 @@ namespace SkyWake
       if (IsWebWindow(hwnd)) KickFields(hwnd);
       int leftMs = Math.Max(1, (int)(lookDeadline - DateTime.UtcNow).TotalMilliseconds);
       List<UiRow> rows = Snap(hwnd, leftMs);
-      if (rows == null) return Fail(id, "failed", "look timed out after 8 seconds: the window did not answer UI Automation.");
+      if (rows == null) return Fail(id, "failed", HungSay);
       bool lookTimedOut = false;
       DateTime until = DateTime.UtcNow.AddMilliseconds(hidden ? 3000 : chromium ? 2000 : 0);
       while ((hidden || chromium) && DateTime.UtcNow < until && DateTime.UtcNow < lookDeadline)
@@ -840,7 +858,7 @@ namespace SkyWake
       a["more"] = Math.Max(0, rows.Count - take);
       a["controls"] = ctrls;
       string detail = hidden ? "hidden: asked WM_GETOBJECT on window and children; found " + rows.Count.ToString(CultureInfo.InvariantCulture) + " controls" : "";
-      if (rows.Count == 0 && lookTimedOut) return Fail(id, "failed", "look timed out after 8 seconds: the window did not answer UI Automation.");
+      if (rows.Count == 0 && lookTimedOut) return Fail(id, "failed", HungSay);
       if (lookTimedOut) detail = (detail.Length > 0 ? detail + "; " : "") + "look timed out; partial controls returned";
       if (picPath != null)
       {
@@ -935,7 +953,7 @@ namespace SkyWake
 
     class StepResult
     {
-      public bool did, frontStayed, gaveBack, hardStop;
+      public bool did, frontStayed, gaveBack, hardStop, broughtFront;
       public bool? entered;
       public string way, reason, detail = "", value;
       public object left;
@@ -958,7 +976,56 @@ namespace SkyWake
       return s.Substring(a, b - a);
     }
     static bool SameText(string a, string b) { return NormText(a) == NormText(b); }
+    static string ShownValue(string val, string hint)
+    {
+      string v = val ?? "";
+      if (hint != null && hint.Length > 0 && v == hint) return "";
+      return v;
+    }
     static string CheckValue(int n) { return n == 1 ? "on" : n == 2 ? "mixed" : n == 0 ? "off" : "mixed"; }
+    const string HungSay = "This program doesn't respond. Close it and open it again.";
+    const string TickStuck = "It was pressed once, but its tick didn't change.";
+    static string TypeBefore(string raw, string hint)
+    {
+      string v = raw ?? "";
+      if (hint != null && hint.Length > 0 && v == hint) return "";
+      return v;
+    }
+    static string RawOf(UiRow r) { return r == null ? "" : (r.raw ?? r.value ?? ""); }
+    bool FieldCleared(IntPtr hwnd, UiRow r, string av)
+    {
+      if (IsEmptyText(av)) return true;
+      if (r != null && r.native != IntPtr.Zero && Native.ClassOf(r.native).IndexOf("Chrome", StringComparison.OrdinalIgnoreCase) < 0)
+        return IsEmptyText(ClassicText(r.native));
+      return false;
+    }
+    bool FieldHoldsText(IntPtr hwnd, UiRow r)
+    {
+      string raw = RawOf(r);
+      if (!IsEmptyText(raw)) return true;
+      if (r != null && r.native != IntPtr.Zero && Native.ClassOf(r.native).IndexOf("Chrome", StringComparison.OrdinalIgnoreCase) < 0)
+        return !IsEmptyText(ClassicText(r.native));
+      return false;
+    }
+    string TickFresh(IntPtr hwnd, string id, bool kick)
+    {
+      if (kick) KickControl(hwnd, id, 300);
+      UiRow r = FindFresh(hwnd, id);
+      return r == null ? null : r.value;
+    }
+    bool WaitTickChanged(IntPtr hwnd, string id, string before, int seeMs, bool kick, out string after)
+    {
+      after = before;
+      DateTime until = DateTime.UtcNow.AddMilliseconds(Math.Max(1, seeMs));
+      while (true)
+      {
+        after = TickFresh(hwnd, id, kick);
+        if (after != null && before != null && after != before) return true;
+        if (DateTime.UtcNow >= until) return false;
+        Thread.Sleep(80);
+      }
+    }
+    static bool IsTickRole(string role) { return role == "check" || role == "radio"; }
 
     static bool IsWebWindow(IntPtr hwnd)
     {
@@ -1001,7 +1068,8 @@ namespace SkyWake
 
     void KickFields(IntPtr hwnd)
     {
-      Mta(delegate()
+      int ignored;
+      if (!TryMta(delegate()
       {
         try
         {
@@ -1032,7 +1100,7 @@ namespace SkyWake
         }
         catch {}
         return 0;
-      });
+      }, Math.Max(1, uiaMs), out ignored)) throw new TimeoutException(HungSay);
       Thread.Sleep(300);
     }
 
@@ -1126,7 +1194,108 @@ namespace SkyWake
       return false;
     }
 
-    StepResult DirectStep(IntPtr hwnd, Dictionary<string, object> control, string doWhat, string text, bool clear, bool enterKey, int times, int amount, int seeMs)
+    bool RestoreFront(IntPtr userFront)
+    {
+      if (userFront == IntPtr.Zero) return false;
+      if (Native.GetForegroundWindow() == userFront) return false;
+      if (Native.IsWindow(userFront)) Native.Activate(userFront);
+      return true;
+    }
+
+    static string TickOfElement(AutomationElement el, bool web)
+    {
+      try
+      {
+        if (web)
+        {
+          object sp;
+          if (el.TryGetCurrentPattern(ScrollItemPattern.Pattern, out sp)) ((ScrollItemPattern)sp).ScrollIntoView();
+        }
+      }
+      catch {}
+      try
+      {
+        object tp;
+        if (el.TryGetCurrentPattern(TogglePattern.Pattern, out tp))
+          return CheckValue((int)((TogglePattern)tp).Current.ToggleState);
+      }
+      catch {}
+      try
+      {
+        object sip;
+        if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out sip))
+          return ((SelectionItemPattern)sip).Current.IsSelected ? "on" : "off";
+      }
+      catch {}
+      return null;
+    }
+
+    string ScrollSignature(IntPtr hwnd, AutomationElement target)
+    {
+      try
+      {
+        object p;
+        if (target != null && target.TryGetCurrentPattern(ScrollPattern.Pattern, out p))
+        {
+          ScrollPattern sp = (ScrollPattern)p;
+          return "p:" + sp.Current.VerticalScrollPercent.ToString("0.###", CultureInfo.InvariantCulture) + "," + sp.Current.HorizontalScrollPercent.ToString("0.###", CultureInfo.InvariantCulture);
+        }
+      }
+      catch {}
+      List<UiRow> rows = Snap(hwnd);
+      if (rows == null) return "";
+      StringBuilder b = new StringBuilder();
+      foreach (UiRow r in rows) b.Append(r.id).Append('@').Append(r.sx).Append(',').Append(r.sy).Append(';');
+      return b.ToString();
+    }
+
+    int DirectScrollWindow(IntPtr hwnd, List<UiRow> rows, int amount, int seeMs, IntPtr userFront, StepResult res)
+    {
+      AutomationElement root = AutomationElement.FromHandle(hwnd);
+      AutomationElement best = null;
+      int bestArea = -1;
+      bool bestDoc = false;
+      CacheRequest cr = MakeCache();
+      using (cr.Activate())
+      {
+        AutomationElementCollection all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+        foreach (AutomationElement el in all)
+        {
+          try
+          {
+            object p;
+            if (!el.TryGetCurrentPattern(ScrollPattern.Pattern, out p)) continue;
+            ScrollPattern sp = (ScrollPattern)p;
+            if (!sp.Current.VerticallyScrollable && !sp.Current.HorizontallyScrollable) continue;
+            Rect br = el.Current.BoundingRectangle;
+            int area = (int)Math.Max(0, br.Width) * (int)Math.Max(0, br.Height);
+            bool doc = el.Current.ControlType == ControlType.Document;
+            if (best == null || (doc && !bestDoc) || (doc == bestDoc && area > bestArea))
+            {
+              best = el; bestArea = area; bestDoc = doc;
+            }
+          }
+          catch {}
+        }
+      }
+      if (best == null) { res.detail = "Nothing moved. It is at its end already, or it can't scroll."; res.did = false; return 0; }
+      string beforeSig = ScrollSignature(hwnd, best);
+      string sv;
+      bool moved = TryScroll(best, amount, out sv);
+      res.value = sv;
+      if (RestoreFront(userFront)) res.broughtFront = true;
+      DateTime until = DateTime.UtcNow.AddMilliseconds(seeMs);
+      while (!moved && DateTime.UtcNow < until)
+      {
+        Thread.Sleep(80);
+        if (ScrollSignature(hwnd, best) != beforeSig) { moved = true; break; }
+      }
+      res.did = moved;
+      if (!moved) res.detail = "Nothing moved. It is at its end already, or it can't scroll.";
+      return 0;
+    }
+
+    StepResult DirectStep(IntPtr hwnd, Dictionary<string, object> control, string doWhat, string text, bool clear, bool enterKey, int times, int amount, int seeMs, IntPtr userFront, bool frontAsked)
     {
       StepResult res = new StepResult();
       res.way = "direct";
@@ -1136,6 +1305,12 @@ namespace SkyWake
         Mta(delegate()
         {
           List<UiRow> rows = Snap(hwnd);
+          if (rows == null) { res.reason = "failed"; res.detail = HungSay; res.hardStop = true; return 0; }
+          if (doWhat == "scroll" && (control == null || Str(control, "id").Length == 0))
+          {
+            return DirectScrollWindow(hwnd, rows, amount, seeMs, userFront, res);
+          }
+          if (control == null) { res.reason = "changed"; res.detail = "The control isn't the same any more."; res.hardStop = true; return 0; }
           string wanted = Str(control, "id");
           UiRow row = null;
           foreach (UiRow r in rows) if (r.id == wanted) { row = r; break; }
@@ -1169,10 +1344,14 @@ namespace SkyWake
             try { vp = (ValuePattern)target.GetCurrentPattern(ValuePattern.Pattern); } catch { res.detail = "No fill pattern"; return 0; }
             bool ro;
             string cur;
+            string hint = "";
+            try { hint = (target.Current.HelpText ?? "").Trim(); } catch {}
             try { ro = vp.Current.IsReadOnly; cur = vp.Current.Value ?? ""; } catch (Exception ex) { res.detail = ex.Message; return 0; }
             if (ro) { res.detail = "Field is read only"; return 0; }
-            string want = clear ? text : cur + text;
+            string before = clear ? cur : TypeBefore(cur, hint);
+            string want = clear ? text : before + text;
             try { vp.SetValue(want); } catch (Exception ex) { res.detail = ex.Message; return 0; }
+            if (RestoreFront(userFront)) res.broughtFront = true;
             string after = "";
             DateTime readUntil = DateTime.UtcNow.AddMilliseconds(seeMs);
             while (DateTime.UtcNow < readUntil)
@@ -1185,15 +1364,15 @@ namespace SkyWake
               catch {}
               Thread.Sleep(300);
               try { after = vp.Current.Value ?? ""; } catch {}
-              bool okNow = clear ? (text.Length == 0 ? IsEmptyText(after) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, cur));
+              bool okNow = clear ? (text.Length == 0 ? (IsEmptyText(after) || after == hint) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, before));
               if (okNow) break;
               Thread.Sleep(100);
             }
-            res.value = after;
-            res.did = clear ? (text.Length == 0 ? IsEmptyText(after) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, cur));
+            res.value = ShownValue(after, hint);
+            res.did = clear ? (text.Length == 0 ? (IsEmptyText(after) || after == hint) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, before));
             if (!res.did && clear && text.Length > 0 && after != null && NormText(after).EndsWith(NormText(text)))
             {
-              try { vp.SetValue(cur); res.detail = "Text not replaced exactly; old text put back with ValuePattern"; }
+              try { vp.SetValue(cur); RestoreFront(userFront); res.detail = "Text not replaced exactly; old text put back with ValuePattern"; }
               catch { res.detail = "Text not replaced exactly; old text could not be put back"; }
               return 0;
             }
@@ -1210,6 +1389,7 @@ namespace SkyWake
                   if (target.TryGetCurrentPattern(ScrollItemPattern.Pattern, out sp)) ((ScrollItemPattern)sp).ScrollIntoView();
                   Thread.Sleep(150);
                   target.SetFocus();
+                  if (RestoreFront(userFront)) res.broughtFront = true;
                   Thread.Sleep(120);
                   AutomationElement fe = AutomationElement.FocusedElement;
                   if (fe != null && IdOf(fe) == wanted) { focusOk = true; break; }
@@ -1224,51 +1404,65 @@ namespace SkyWake
           }
           if (doWhat == "click")
           {
+            bool tick = IsTickRole(row.role);
+            bool web = IsWebWindow(hwnd);
+            string beforeTick = tick ? TickOfElement(target, web) : null;
+            if (tick && row.role == "radio" && beforeTick == "on")
+            {
+              res.did = beforeTick == "on"; res.value = "on"; res.detail = "";
+              return 0;
+            }
             int repeat = Math.Max(1, Math.Min(2, times));
             bool did = false;
-            bool toggle = false;
             for (int k = 0; k < repeat && !did; k++)
             {
               bool accepted = TryInvoke(target);
               if (accepted) { did = accepted; break; }
               accepted = TryToggle(target);
-              if (accepted) { did = accepted; toggle = accepted; break; }
+              if (accepted) { did = accepted; break; }
               accepted = TrySelect(target);
               if (accepted) { did = accepted; break; }
               accepted = TryExpand(target);
               if (accepted) { did = accepted; break; }
             }
             if (!did) { res.detail = "No press pattern"; return 0; }
-            if (toggle)
+            if (RestoreFront(userFront)) res.broughtFront = true;
+            if (tick)
             {
-              try
-              {
-                object tpObj = null;
-                target.TryGetCurrentPattern(TogglePattern.Pattern, out tpObj);
-                TogglePattern tp = (TogglePattern)tpObj;
-                bool on = tp.Current.ToggleState == ToggleState.On;
-                res.value = on ? "on" : "off";
-              }
-              catch {}
+              string afterTick;
+              bool changed = WaitTickChanged(hwnd, row.id, beforeTick, seeMs, web, out afterTick);
+              res.value = afterTick;
+              if (changed) { res.did = changed; return 0; }
+              res.did = false; res.reason = "failed"; res.detail = TickStuck; res.hardStop = true;
+              return 0;
             }
             res.did = did;
             return 0;
           }
           if (doWhat == "scroll")
           {
+            string beforeSig = ScrollSignature(hwnd, target);
             string sv;
-            bool did = TryScroll(target, amount, out sv);
+            bool moved = TryScroll(target, amount, out sv);
             res.value = sv;
-            if (!did) did = TryScrollIntoView(target);
-            res.did = did;
-            if (!did) res.detail = "Could not scroll with UIA";
+            if (!moved) TryScrollIntoView(target);
+            if (RestoreFront(userFront)) res.broughtFront = true;
+            DateTime until = DateTime.UtcNow.AddMilliseconds(seeMs);
+            while (!moved && DateTime.UtcNow < until)
+            {
+              Thread.Sleep(80);
+              if (ScrollSignature(hwnd, target) != beforeSig) { moved = true; break; }
+            }
+            if (!moved && ScrollSignature(hwnd, target) != beforeSig) moved = true;
+            res.did = moved;
+            if (!moved) res.detail = "Nothing moved. It is at its end already, or it can't scroll.";
             return 0;
           }
           res.detail = "Unsupported direct action";
           return 0;
         });
       }
-      catch (Exception ex) { res.detail = ex.Message; }
+      catch (Exception ex) { res.detail = ex.Message; if (ex.Message == HungSay) { res.reason = "failed"; res.hardStop = true; } }
       if (doWhat == "type" && enterKey)
       {
         if (res.did && directEnterFocus)
@@ -1363,11 +1557,50 @@ namespace SkyWake
       catch { return ""; }
     }
 
+    StepResult OwnScrollWindow(IntPtr hwnd, List<UiRow> rows, int amount, int seeMs, StepResult res)
+    {
+      UiRow best = null;
+      int bestArea = -1;
+      bool bestDoc = false;
+      foreach (UiRow r in rows)
+      {
+        if (r.role != "document" && r.role != "list" && r.role != "group") continue;
+        int area = Math.Max(0, r.sw) * Math.Max(0, r.sh);
+        bool doc = r.role == "document";
+        if (best == null || (doc && !bestDoc) || (doc == bestDoc && area > bestArea))
+        {
+          best = r; bestArea = area; bestDoc = doc;
+        }
+      }
+      Native.RECT wr; Native.GetWindowRect(hwnd, out wr);
+      int cx = best != null ? best.sx + best.sw / 2 : (wr.Left + wr.Right) / 2;
+      int cy = best != null ? best.sy + best.sh / 2 : (wr.Top + wr.Bottom) / 2;
+      string beforeSig = ScrollSignature(hwnd, null);
+      int delta = -amount * 120;
+      IntPtr wp = new IntPtr(unchecked((int)((delta << 16) & 0xFFFF0000)));
+      bool sent = Native.Send(hwnd, 0x020A, wp, new IntPtr(Native.LP(cx, cy)), 500);
+      bool moved = false;
+      DateTime until = DateTime.UtcNow.AddMilliseconds(seeMs);
+      while (DateTime.UtcNow < until)
+      {
+        Thread.Sleep(80);
+        if (ScrollSignature(hwnd, null) != beforeSig) { moved = true; break; }
+      }
+      res.did = moved;
+      if (!moved) res.detail = sent ? "Nothing moved. It is at its end already, or it can't scroll." : "The wheel message was refused.";
+      return res;
+    }
+
     StepResult OwnStep(IntPtr hwnd, Dictionary<string, object> control, string doWhat, string text, bool clear, bool enterKey, string keyName, int times, int amount, string stopPath, int seeMs)
     {
       StepResult res = new StepResult();
       res.way = "own";
       List<UiRow> rows = Snap(hwnd);
+      if (rows == null) { res.reason = "failed"; res.detail = HungSay; res.hardStop = true; return res; }
+      if (doWhat == "scroll" && (control == null || Str(control, "id").Length == 0))
+      {
+        return OwnScrollWindow(hwnd, rows, amount, seeMs, res);
+      }
       string wanted = Str(control, "id");
       UiRow row = null;
       foreach (UiRow r in rows) if (r.id == wanted) { row = r; break; }
@@ -1382,6 +1615,7 @@ namespace SkyWake
           {
             IntPtr t = row.native;
             string classicBefore = ClassicText(t);
+            string classicStart = clear ? classicBefore : TypeBefore(classicBefore, row.hint);
             if (clear) Native.Send(t, 0x00B1, IntPtr.Zero, new IntPtr(-1), 500);
             if (!clear)
             {
@@ -1391,8 +1625,8 @@ namespace SkyWake
             Native.Send(t, 0x00C2, new IntPtr(1), text, 800);
             Thread.Sleep(40);
             string after = ClassicText(t);
-            res.value = after;
-            res.did = clear ? (text.Length == 0 ? IsEmptyText(after) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, classicBefore));
+            res.value = ShownValue(after, row.hint);
+            res.did = clear ? (text.Length == 0 ? (IsEmptyText(after) || after == row.hint) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, classicStart));
             if (!res.did && text.Length > 0)
             {
               Native.Send(t, 0x00B1, IntPtr.Zero, new IntPtr(-1), 500);
@@ -1441,8 +1675,7 @@ namespace SkyWake
             {
               KickControl(hwnd, wanted, 300);
               UiRow curRow = FindFreshLoose(hwnd, wanted, row);
-              string existing = curRow == null ? "" : (curRow.value ?? "");
-              if (!IsEmptyText(existing))
+              if (FieldHoldsText(hwnd, curRow ?? row))
               {
                 DateTime clearUntil = DateTime.UtcNow.AddMilliseconds(seeMs);
                 bool emptied = false;
@@ -1455,8 +1688,8 @@ namespace SkyWake
                   Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 400);
                   KickControl(hwnd, wanted, 300);
                   UiRow afterClear = FindFreshLoose(hwnd, wanted, row);
-                  string av = afterClear == null ? "" : (afterClear.value ?? "");
-                  if (IsEmptyText(av)) { emptied = true; break; }
+                  string av = RawOf(afterClear);
+                  if (FieldCleared(hwnd, afterClear ?? row, av)) { emptied = true; break; }
                   if (DateTime.UtcNow >= clearUntil) break;
                 }
                 if (!emptied)
@@ -1473,10 +1706,11 @@ namespace SkyWake
             {
               KickControl(hwnd, wanted, 300);
               UiRow fresh = FindFreshLoose(hwnd, wanted, row);
-              if (fresh != null && fresh.value != null)
+              if (fresh != null && (fresh.raw != null || fresh.value != null))
               {
-                val = fresh.value;
-                bool okNow = clear ? (text.Length == 0 ? IsEmptyText(val) : SameText(val, text)) : (text.Length > 0 && val.Contains(text) && !SameText(val, row.value ?? ""));
+                val = RawOf(fresh);
+                string start = TypeBefore(RawOf(row), row.hint);
+                bool okNow = clear ? (text.Length == 0 ? (IsEmptyText(val) || val == (row.hint ?? "")) : SameText(val, text)) : (text.Length > 0 && val.Contains(text) && !SameText(val, start));
                 if (okNow) { seen = true; break; }
               }
               Thread.Sleep(80);
@@ -1511,7 +1745,7 @@ namespace SkyWake
             }
           }
           finally { OwnCleanup(hwnd); }
-          res.value = val;
+          res.value = ShownValue(val, row.hint);
           res.did = seen;
           if (enterKey)
           {
@@ -1530,20 +1764,28 @@ namespace SkyWake
         if (doWhat == "click")
         {
           int repeat = Math.Max(1, Math.Min(2, times));
+          bool tick = IsTickRole(row.role);
+          bool web = !classic;
+          string beforeTick = tick ? TickFresh(hwnd, row.id, web) : null;
+          if (tick && row.role == "radio" && beforeTick == "on")
+          {
+            res.did = beforeTick == "on"; res.value = "on";
+            return res;
+          }
           if (classic)
           {
-            bool stateCheck = row.role == "check" || row.role == "radio";
-            int before = stateCheck ? Native.SendMessageW(row.native, 0x00F0, IntPtr.Zero, IntPtr.Zero).ToInt32() : 0;
-            bool accepted = false;
-            for (int k = 0; k < repeat; k++) accepted = Native.Send(row.native, 0x00F5, IntPtr.Zero, IntPtr.Zero, 800);
-            Thread.Sleep(40);
-            if (stateCheck)
+            bool accepted = Native.Send(row.native, 0x00F5, IntPtr.Zero, IntPtr.Zero, 800);
+            if (!accepted) { res.detail = "The press message was refused."; return res; }
+            if (tick)
             {
-              int after = Native.SendMessageW(row.native, 0x00F0, IntPtr.Zero, IntPtr.Zero).ToInt32();
-              res.value = CheckValue(after);
-              res.did = accepted && after != before;
+              string afterTick;
+              bool changed = WaitTickChanged(hwnd, row.id, beforeTick, seeMs, false, out afterTick);
+              res.value = afterTick;
+              if (changed) { res.did = changed; return res; }
+              res.did = false; res.reason = "failed"; res.detail = TickStuck; res.hardStop = true;
+              return res;
             }
-            else res.did = accepted;
+            res.did = accepted;
             return res;
           }
           OwnActivate(hwnd);
@@ -1551,9 +1793,19 @@ namespace SkyWake
           try
           {
             int[] pt = ClientCenter(hwnd, row);
-            for (int k = 0; k < repeat; k++) { delivered = OwnClickAt(hwnd, pt[0], pt[1]); Thread.Sleep(25); }
+            delivered = OwnClickAt(hwnd, pt[0], pt[1]);
           }
           finally { OwnCleanup(hwnd); }
+          if (!delivered) { res.detail = "The click message was refused."; return res; }
+          if (tick)
+          {
+            string afterTick;
+            bool changed = WaitTickChanged(hwnd, row.id, beforeTick, seeMs, true, out afterTick);
+            res.value = afterTick;
+            if (changed) { res.did = changed; return res; }
+            res.did = false; res.reason = "failed"; res.detail = TickStuck; res.hardStop = true;
+            return res;
+          }
           res.did = delivered;
           return res;
         }
@@ -1569,7 +1821,7 @@ namespace SkyWake
           if (vk == 0 && !modA && !modL) { res.detail = "Unknown key"; return res; }
           string beforeVal = "";
           UiRow beforeRow = FindFresh(hwnd, wanted);
-          if (beforeRow != null) beforeVal = beforeRow.value ?? "";
+          if (beforeRow != null) beforeVal = RawOf(beforeRow);
           OwnActivate(hwnd);
           bool accepted = false;
           try
@@ -1604,9 +1856,9 @@ namespace SkyWake
           {
             string afterVal = beforeVal;
             UiRow afterRow = FindFresh(hwnd, wanted);
-            if (afterRow != null) afterVal = afterRow.value ?? "";
+            if (afterRow != null) afterVal = RawOf(afterRow);
             bool changed = afterVal != beforeVal;
-            res.value = afterVal;
+            res.value = afterRow != null ? ShownValue(afterVal, afterRow.hint) : afterVal;
             res.did = accepted && changed;
             res.detail = changed ? "" : "sent, not seen";
           }
@@ -1619,12 +1871,22 @@ namespace SkyWake
         }
         if (doWhat == "scroll")
         {
+          string beforeSig = ScrollSignature(hwnd, null);
           Native.RECT wr; Native.GetWindowRect(hwnd, out wr);
           int cx = row != null ? row.sx + row.sw / 2 : (wr.Left + wr.Right) / 2;
           int cy = row != null ? row.sy + row.sh / 2 : (wr.Top + wr.Bottom) / 2;
           int delta = -amount * 120;
           IntPtr wp = new IntPtr(unchecked((int)((delta << 16) & 0xFFFF0000)));
-          res.did = Native.Send(hwnd, 0x020A, wp, new IntPtr(Native.LP(cx, cy)), 500);
+          bool sent = Native.Send(hwnd, 0x020A, wp, new IntPtr(Native.LP(cx, cy)), 500);
+          bool moved = false;
+          DateTime until = DateTime.UtcNow.AddMilliseconds(seeMs);
+          while (DateTime.UtcNow < until)
+          {
+            Thread.Sleep(80);
+            if (ScrollSignature(hwnd, null) != beforeSig) { moved = true; break; }
+          }
+          res.did = moved;
+          if (!moved) res.detail = sent ? "Nothing moved. It is at its end already, or it can't scroll." : "The wheel message was refused.";
           return res;
         }
         res.detail = "Unsupported own action";
@@ -1789,8 +2051,7 @@ namespace SkyWake
         {
           KickControl(hwnd, ctrlId, 300);
           UiRow curRow = ctrlId.Length > 0 ? FindFreshLoose(hwnd, ctrlId, frontTemplate) : null;
-          string existing = curRow == null ? "" : (curRow.value ?? "");
-          if (!IsEmptyText(existing) && ctrlId.Length > 0)
+          if (FieldHoldsText(hwnd, curRow ?? frontTemplate) && ctrlId.Length > 0)
           {
             DateTime clearUntil = DateTime.UtcNow.AddMilliseconds(seeMs);
             bool emptied = false;
@@ -1803,8 +2064,8 @@ namespace SkyWake
               SendBackspace();
               KickControl(hwnd, ctrlId, 300);
               UiRow afterClear = FindFreshLoose(hwnd, ctrlId, frontTemplate);
-              string av = afterClear == null ? "" : (afterClear.value ?? "");
-              if (IsEmptyText(av)) { emptied = true; break; }
+              string av = RawOf(afterClear);
+              if (FieldCleared(hwnd, afterClear ?? frontTemplate, av)) { emptied = true; break; }
               if (DateTime.UtcNow >= clearUntil) break;
             }
             if (!emptied)
@@ -1837,17 +2098,17 @@ namespace SkyWake
           {
             KickControl(hwnd, ctrlId, 300);
             UiRow fresh = FindFreshLoose(hwnd, ctrlId, frontTemplate);
-            if (fresh != null && fresh.value != null)
+            if (fresh != null && (fresh.raw != null || fresh.value != null))
             {
-              afterVal = fresh.value;
-              string frontBeforeVal = frontTemplate != null ? (frontTemplate.value ?? "") : "";
-              bool okNow = clear ? (text.Length == 0 ? IsEmptyText(afterVal) : SameText(afterVal, text)) : (text.Length > 0 && afterVal.Contains(text) && !SameText(afterVal, frontBeforeVal));
+              afterVal = RawOf(fresh);
+              string frontBeforeVal = TypeBefore(RawOf(frontTemplate), frontTemplate != null ? frontTemplate.hint : "");
+              bool okNow = clear ? (text.Length == 0 ? (IsEmptyText(afterVal) || afterVal == (fresh.hint ?? "")) : SameText(afterVal, text)) : (text.Length > 0 && afterVal.Contains(text) && !SameText(afterVal, frontBeforeVal));
               if (okNow) { seen = true; break; }
             }
           }
           Thread.Sleep(80);
         }
-        if (text.Length == 0) seen = clear && afterVal != null && IsEmptyText(afterVal);
+        if (text.Length == 0) seen = clear && afterVal != null && (IsEmptyText(afterVal) || (frontTemplate != null && afterVal == (frontTemplate.hint ?? "")));
         if (!seen && clear && text.Length > 0 && afterVal != null && NormText(afterVal).EndsWith(NormText(text)))
         {
           if (Native.GetForegroundWindow() == target) { for (int k = 0; k < text.Length; k++) SendBackspace(); }
@@ -1857,7 +2118,7 @@ namespace SkyWake
           if (enterKey) res.entered = false;
           return res;
         }
-        res.value = afterVal;
+        res.value = ShownValue(afterVal, frontTemplate != null ? frontTemplate.hint : "");
         res.did = typed && seen;
         if (enterKey)
         {
@@ -1917,11 +2178,15 @@ namespace SkyWake
       IntPtr hwnd; uint pid;
       if (!ParseToken(Str(job, "window"), out hwnd, out pid)) return Fail(id, "window_closed", "There is no such window.");
       EnsureVisible(hwnd);
+      if (Native.IsHungAppWindow(hwnd)) return Fail(id, "failed", HungSay);
+      uiaMs = 4000;
+      if (!UiaAnswers(hwnd, 4000)) return Fail(id, "failed", HungSay);
       IntPtr frontStart = Native.GetForegroundWindow();
       string stopPath = Str(job, "stop", "");
       int quietMs = Int(job, "quietMs", 2000);
       int waitQuietMs = Int(job, "waitQuietMs", 0);
       int timeoutMsJob = Int(job, "timeoutMs", 10000);
+      uiaMs = Math.Max(1, timeoutMsJob - 1000);
       int seeMs = Math.Max(1, Math.Min(Int(job, "seeMs", 2500), Math.Max(1, timeoutMsJob - 1500)));
       if (StopHit(stopPath)) return Fail(id, "stopped", "Stopped by stop file");
       if (UserActive(hwnd, quietMs, waitQuietMs, stopPath))
@@ -1948,7 +2213,9 @@ namespace SkyWake
       if (control != null && Str(control, "id").Length > 0)
       {
         string wanted = Str(control, "id");
-        foreach (UiRow r in Snap(hwnd)) if (r.id == wanted) { row = r; break; }
+        List<UiRow> snapRows = Snap(hwnd);
+        if (snapRows == null) return Fail(id, "failed", HungSay);
+        foreach (UiRow r in snapRows) if (r.id == wanted) { row = r; break; }
         matchHwnd = hwnd;
         if (row == null || !Matches(row, control))
         {
@@ -1977,6 +2244,8 @@ namespace SkyWake
       bool frontEverChanged = false;
       List<object> ways = Arr(job.ContainsKey("ways") ? job["ways"] : null);
       if (ways.Count == 0) { ways.Add("direct"); ways.Add("own"); }
+      bool frontAsked = false;
+      foreach (object wObj in ways) if (Convert.ToString(wObj, CultureInfo.InvariantCulture).ToLowerInvariant() == "front") frontAsked = true;
       StepResult chosen = null;
       string lastDetail = "";
       foreach (object wObj in ways)
@@ -1998,7 +2267,7 @@ namespace SkyWake
           }
           if (StopHit(stopPath)) { att = new StepResult(); att.way = "direct"; att.reason = "stopped"; att.detail = "Stopped by stop file"; att.hardStop = true; }
           else if (!pauseOk) { att = new StepResult(); att.way = "direct"; att.reason = "user_active"; att.detail = "User is active; direct needs a pause anywhere in the keyboard/mouse"; att.hardStop = true; }
-          else att = DirectStep(hwnd, control, doWhat, text, clear, enterKey, times, amount, seeMs);
+          else att = DirectStep(hwnd, control, doWhat, text, clear, enterKey, times, amount, seeMs, frontBefore, frontAsked);
         }
         else if (way == "own")
         {
@@ -2018,7 +2287,8 @@ namespace SkyWake
             frontEverChanged = true;
             if (frontBefore != IntPtr.Zero && Native.IsWindow(frontBefore)) Native.Activate(frontBefore);
           }
-          att.frontStayed = fgSame;
+          if (att.broughtFront) frontEverChanged = true;
+          att.frontStayed = fgSame && !att.broughtFront;
         }
         if (att.did)
         {
@@ -2187,6 +2457,21 @@ namespace SkyWake
       }
       bool frontStayed = frontBefore != IntPtr.Zero && Native.GetForegroundWindow() == frontBefore;
       if (!frontStayed && frontBefore != IntPtr.Zero && Native.IsWindow(frontBefore)) Native.Activate(frontBefore);
+      DateTime giveUntil = DateTime.UtcNow.AddSeconds(2);
+      while (DateTime.UtcNow < giveUntil)
+      {
+        if (frontBefore != IntPtr.Zero && Native.GetForegroundWindow() != frontBefore)
+        {
+          frontStayed = false;
+          if (Native.IsWindow(frontBefore)) Native.Activate(frontBefore);
+        }
+        Thread.Sleep(80);
+      }
+      if (frontBefore != IntPtr.Zero && Native.GetForegroundWindow() != frontBefore)
+      {
+        frontStayed = false;
+        if (Native.IsWindow(frontBefore)) Native.Activate(frontBefore);
+      }
       if (found == IntPtr.Zero)
       {
         Dictionary<string, object> a = Fail(id, "failed", "Program started but no window appeared in time.");

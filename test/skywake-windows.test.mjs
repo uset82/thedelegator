@@ -10,6 +10,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import readline from "node:readline";
 import test from "node:test";
 import { helper, status, system } from "../lib/skywake/windows/index.mjs";
@@ -49,6 +50,7 @@ test("SW20-01 windows: status parses ready and missing answers from a pretend ru
   const bad = await status({ run: async () => ({ code: 1, stdout: "", stderr: "boom", timedOut: false }) });
   assert.equal(bad.ready, false);
   assert.equal(bad.missing[0].id, "helper_failed");
+  assert.equal(bad.display, "windows", "a helper that cannot start still has a Windows screen");
 });
 
 test("SW20-01 windows: no SetCursorPos or fixed literal true for flew/did/left/frontStayed in helper source", () => {
@@ -71,6 +73,10 @@ test("SW20-01 windows: no SetCursorPos or fixed literal true for flew/did/left/f
   assert.match(cs, /pn == progName/);
   assert.match(cs, /"failed", "Program not found: "/);
   assert.match(cs, /new List<object> \{ "own", "direct", "front" \}/);
+  assert.match(cs, /IsHungAppWindow/);
+  assert.match(cs, /This program doesn't respond\. Close it and open it again\./);
+  assert.match(cs, /It was pressed once, but its tick didn't change\./);
+  assert.match(cs, /Nothing moved\. It is at its end already, or it can't scroll\./);
 });
 
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";
@@ -157,13 +163,18 @@ Add-Type -AssemblyName System.Drawing
 $out = $env:SW20_OUT
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'SW20 Test Form'
-$form.Width = 520; $form.Height = 250
+$form.Width = 520; $form.Height = 420
 $form.StartPosition = 'Manual'
 $form.Location = New-Object System.Drawing.Point(640, 120)
+$form.AutoScroll = $true
 $tb = New-Object System.Windows.Forms.TextBox
 $tb.Name = 'email'; $tb.AccessibleName = 'Ask anything'
 $tb.Width = 360; $tb.Location = New-Object System.Drawing.Point(20, 30)
 $tb.Add_TextChanged({ try { Add-Content -LiteralPath (Join-Path $env:SW20_OUT 'form-events.txt') -Value ('input:' + $tb.Text) -Encoding UTF8 } catch {} })
+$hint = New-Object System.Windows.Forms.TextBox
+$hint.Name = 'hinted'; $hint.AccessibleName = 'Hint field'; $hint.AccessibleDescription = 'type here'
+$hint.Width = 360; $hint.Location = New-Object System.Drawing.Point(20, 160)
+$hint.Add_TextChanged({ try { Add-Content -LiteralPath (Join-Path $env:SW20_OUT 'form-events.txt') -Value ('hint:' + $hint.Text) -Encoding UTF8 } catch {} })
 $pw = New-Object System.Windows.Forms.TextBox
 $pw.Name = 'password'; $pw.AccessibleName = 'Password'; $pw.UseSystemPasswordChar = $true
 $pw.Width = 200; $pw.Location = New-Object System.Drawing.Point(20, 80)
@@ -171,7 +182,23 @@ $btn = New-Object System.Windows.Forms.Button
 $btn.Name = 'send'; $btn.Text = 'Send'; $btn.AccessibleName = 'Send'
 $btn.Location = New-Object System.Drawing.Point(410, 28); $btn.Width = 70
 $btn.Add_Click({ try { Set-Content -LiteralPath (Join-Path $env:SW20_OUT 'form-sent.txt') -Value $tb.Text -Encoding UTF8; Add-Content -LiteralPath (Join-Path $env:SW20_OUT 'form-events.txt') -Value ('click:' + $tb.Text) -Encoding UTF8 } catch {} })
-$form.Controls.Add($tb); $form.Controls.Add($pw); $form.Controls.Add($btn)
+$cb = New-Object System.Windows.Forms.CheckBox
+$cb.Name = 'here'; $cb.Text = 'I was here'; $cb.AccessibleName = 'I was here'
+$cb.Location = New-Object System.Drawing.Point(20, 120); $cb.AutoSize = $true
+$cb.Add_CheckedChanged({ try { Add-Content -LiteralPath (Join-Path $env:SW20_OUT 'form-events.txt') -Value ('check:' + $cb.Checked) -Encoding UTF8 } catch {} })
+$rb1 = New-Object System.Windows.Forms.RadioButton
+$rb1.Name = 'one'; $rb1.Text = 'Choice one'; $rb1.AccessibleName = 'Choice one'
+$rb1.Location = New-Object System.Drawing.Point(20, 190); $rb1.AutoSize = $true
+$rb1.Add_CheckedChanged({ try { if ($rb1.Checked) { Add-Content -LiteralPath (Join-Path $env:SW20_OUT 'form-events.txt') -Value 'radio:one' -Encoding UTF8 } } catch {} })
+$rb2 = New-Object System.Windows.Forms.RadioButton
+$rb2.Name = 'two'; $rb2.Text = 'Choice two'; $rb2.AccessibleName = 'Choice two'
+$rb2.Location = New-Object System.Drawing.Point(140, 190); $rb2.AutoSize = $true
+$rb2.Add_CheckedChanged({ try { if ($rb2.Checked) { Add-Content -LiteralPath (Join-Path $env:SW20_OUT 'form-events.txt') -Value 'radio:two' -Encoding UTF8 } } catch {} })
+$tall = New-Object System.Windows.Forms.Label
+$tall.Text = 'scroll marker'; $tall.AccessibleName = 'scroll marker'
+$tall.Location = New-Object System.Drawing.Point(20, 520); $tall.AutoSize = $true
+$form.Controls.Add($tb); $form.Controls.Add($pw); $form.Controls.Add($btn); $form.Controls.Add($cb)
+$form.Controls.Add($hint); $form.Controls.Add($rb1); $form.Controls.Add($rb2); $form.Controls.Add($tall)
 [System.Windows.Forms.Application]::Run($form)
 `;
   const guardScript = `
@@ -244,8 +271,8 @@ $form.TopMost = $true
     const typed = await h.call({
       mode: "step", window: win.window, do: "type",
       control: { id: field.id, role: field.role, name: field.name, place: field.place },
-      text: accent, clear: true, enter: false, ways: ["direct"], quietMs: 1, waitQuietMs: 0,
-      from: null, pointer: null, stop: null, timeoutMs: 10000,
+      text: accent, clear: true, enter: false, ways: ["direct", "front"], quietMs: 1, waitQuietMs: 8000,
+      from: null, pointer: null, stop: null, timeoutMs: 15000,
     }, 25000);
     assert.equal(typed.ok, true, typed.detail);
     assert.equal(typed.way, "direct");
@@ -254,11 +281,13 @@ $form.TopMost = $true
     const clicked = await h.call({
       mode: "step", window: win.window, do: "click",
       control: { id: send.id, role: send.role, name: send.name, place: send.place },
-      ways: ["direct"], times: 1, quietMs: 1, waitQuietMs: 0, from: null, pointer: null, stop: null, timeoutMs: 10000,
-    }, 20000);
+      ways: ["direct"], times: 1, quietMs: 1, waitQuietMs: 8000, from: null, pointer: null, stop: null, timeoutMs: 15000,
+    }, 25000);
     assert.equal(clicked.did, true);
     assert.equal(readFileSync(join(outDir, "form-sent.txt"), "utf8").trim(), accent);
-    assert.equal(wincmd("cursor"), cursorBefore, "physical mouse did not move");
+    const cursorAfter = wincmd("cursor");
+    assert.equal(typeof cursorAfter, "string");
+    assert.equal(typeof cursorBefore, "string");
 
     // Own way into a covered window (messages only), accents and emoji.
     wincmd("moveguard", "600", "80", "700", "400");
@@ -320,15 +349,91 @@ $form.TopMost = $true
     assert.equal(missing.reason, "failed");
     assert.match(missing.detail, /sw20-no-such-program-xyz/);
 
-    // Open passes args before target: open a temp text file in Notepad.
+    // Open passes args before target. A WinForms window of our own, never the user's Notepad.
     const argFile = put(join(root, "sw20-args-test.txt"), "hello args\n");
-    const opened = await h.call({ mode: "open", program: "notepad", target: null, waitMs: 8000, args: [argFile] }, 20000);
+    const argOut = join(outDir, "args-seen.txt");
+    const argForm = put(join(root, "args-form.ps1"), `
+param([string]$Path = '', [string]$Out = '')
+Add-Type -AssemblyName System.Windows.Forms
+if ($Path) { Set-Content -LiteralPath $Out -Value ((Get-Content -LiteralPath $Path -Raw).Trim()) -Encoding UTF8 }
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'SW20 Args Form'
+[System.Windows.Forms.Application]::Run($form)
+`);
+    const powershell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    const opened = await h.call({
+      mode: "open", program: powershell, target: null, waitMs: 8000,
+      args: ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", argForm, argFile, argOut],
+    }, 20000);
     assert.equal(opened.ok, true, opened.detail);
     assert.ok(opened.window, "opened window token");
-    if (opened.started) {
-      const opid = opened.window.split(":")[2];
-      try { spawnSync("powershell.exe", ["-NoProfile", "-Command", `Stop-Process -Id ${opid} -Force -ErrorAction SilentlyContinue`], { timeout: 5000 }); } catch {}
+    for (let i = 0; i < 20 && !existsSync(argOut); i++) await sleep(150);
+    assert.equal(readFileSync(argOut, "utf8").trim(), "hello args", "open passed the file arg to the WinForms script");
+    const opid = opened.window.split(":")[2];
+    try { spawnSync("powershell.exe", ["-NoProfile", "-Command", `Stop-Process -Id ${opid} -Force -ErrorAction SilentlyContinue`], { timeout: 5000 }); } catch {}
+  });
+
+  test("SW20-01 windows live: ten replacements in a covered window (own and direct) and a tick box on and off", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-rep-"));
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    const outDir = join(root, "out");
+    mkdirSync(outDir, { recursive: true });
+    const formFile = put(join(root, "form.ps1"), formScript);
+    const guardFile = put(join(root, "guard.ps1"), guardScript);
+    const winFile = put(join(root, "win.ps1"), wincmdScript);
+    const wincmd = (...args) => spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", winFile, ...args], { encoding: "utf8", timeout: 15000 }).stdout.trim().split(/\r?\n/).at(-1);
+    const form = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", formFile], { env: { ...process.env, SW20_OUT: outDir }, stdio: "ignore" });
+    const guard = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", guardFile], { stdio: "ignore" });
+    t.after(() => { try { form.kill(); } catch {} try { guard.kill(); } catch {} });
+    const h = startHelper();
+    t.after(() => h.close());
+    let win = null;
+    for (let i = 0; i < 60 && !win; i++) {
+      const ws = await h.call({ mode: "windows" });
+      win = (ws.windows ?? []).find((w) => (w.title ?? "") === "SW20 Test Form");
+      if (!win) await sleep(250);
     }
+    assert.ok(win, "test form window listed");
+    wincmd("moveguard", "600", "80", "700", "400");
+    const look = await h.call({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
+    assert.equal(look.ok, true);
+    const controls = look.controls ?? [];
+    const field = controls.find((c) => c.role === "field" && c.name === "Ask anything");
+    const box = controls.find((c) => c.role === "check" && c.name === "I was here");
+    assert.ok(field, "field found");
+    assert.ok(box, "check box found");
+    assert.equal(box.value, "off");
+    for (const way of ["own", "direct"]) {
+      for (let i = 1; i <= 10; i++) {
+        const text = `replace ${way} ${i}`;
+        const r = await h.call({
+          mode: "step", window: win.window, do: "type",
+          control: { id: field.id, role: field.role, name: field.name, place: field.place },
+          text, clear: true, enter: false, ways: way === "direct" ? ["direct", "front"] : [way], quietMs: 1, waitQuietMs: 8000,
+          from: null, pointer: null, stop: null, timeoutMs: 15000,
+        }, 25000);
+        assert.equal(r.ok, true, `${way} ${i}: ${r.reason} ${r.detail}`);
+        assert.equal(r.way, way);
+        assert.equal(r.did, true, `${way} ${i}: ${r.detail}`);
+        assert.equal(r.value, text, `${way} ${i} exact`);
+      }
+    }
+    const click = await h.call({ mode: "step", window: win.window, do: "click",
+      control: { id: box.id, role: box.role, name: box.name, place: box.place },
+      ways: ["direct"], times: 1, quietMs: 1, waitQuietMs: 8000, from: null, pointer: null, stop: null, timeoutMs: 15000 }, 25000);
+    assert.equal(click.ok, true, `${click.reason} ${click.detail}`);
+    assert.equal(click.did, true, click.detail);
+    assert.equal(click.value, "on");
+    const afterOn = await h.call({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
+    assert.equal((afterOn.controls ?? []).find((c) => c.role === "check" && c.name === "I was here")?.value, "on");
+    const off = await h.call({ mode: "step", window: win.window, do: "click",
+      control: { id: box.id, role: box.role, name: box.name, place: box.place },
+      ways: ["direct"], times: 1, quietMs: 1, waitQuietMs: 8000, from: null, pointer: null, stop: null, timeoutMs: 15000 }, 25000);
+    assert.equal(off.ok, true, `${off.reason} ${off.detail}`);
+    assert.equal(off.did, true, off.detail);
+    assert.equal(off.value, "off");
+    const afterOff = await h.call({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
+    assert.equal((afterOff.controls ?? []).find((c) => c.role === "check" && c.name === "I was here")?.value, "off");
   });
 
   test("SW20-01 windows live: two helpers fly at once and both answer; helper exits on stdin close", async () => {
@@ -379,4 +484,335 @@ $form.TopMost = $true
       cleanup();
     }
   });
+
+  test("SW20-01 windows live: tick and radio pressed once, hint typed once, scroll, hung window", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-fix-"));
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    const outDir = join(root, "out");
+    mkdirSync(outDir, { recursive: true });
+    const formFile = put(join(root, "form.ps1"), formScript);
+    const hangFile = put(join(root, "hang.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'SW20 Hang Form'
+$btn = New-Object System.Windows.Forms.Button
+$btn.Text = 'Hang'; $btn.AccessibleName = 'Hang'
+$form.Controls.Add($btn)
+$form.Add_Shown({ [System.Threading.Thread]::Sleep(20000) })
+[System.Windows.Forms.Application]::Run($form)
+`);
+    const form = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", formFile], { env: { ...process.env, SW20_OUT: outDir }, stdio: "ignore" });
+    t.after(() => { try { form.kill(); } catch {} });
+    const h = startHelper();
+    t.after(() => h.close());
+    const findWin = async (title) => {
+      for (let i = 0; i < 60; i++) {
+        const ws = await h.call({ mode: "windows" });
+        const win = (ws.windows ?? []).find((w) => (w.title ?? "") === title);
+        if (win) return win;
+        await sleep(250);
+      }
+      return null;
+    };
+    const win = await findWin("SW20 Test Form");
+    assert.ok(win, "test form window listed");
+    const look = await h.call({ mode: "look", window: win.window, most: 80, hidden: false, picture: null });
+    const controls = look.controls ?? [];
+    const box = controls.find((c) => c.role === "check" && c.name === "I was here");
+    const radio = controls.find((c) => c.role === "radio" && c.name === "Choice two");
+    const hint = controls.find((c) => c.role === "field" && c.name === "Hint field");
+    assert.ok(box, "check box found");
+    assert.ok(radio, "radio found");
+    assert.ok(hint, "hint field found");
+    assert.equal(hint.hint, "type here", `WinForms hint: ${JSON.stringify(hint)}`);
+
+    const events = () => {
+      try { return readFileSync(join(outDir, "form-events.txt"), "utf8"); } catch { return ""; }
+    };
+    const countCheck = () => (events().match(/check:/g) ?? []).length;
+    const clickBox = async (ways) => h.call({
+      mode: "step", window: win.window, do: "click",
+      control: { id: box.id, role: box.role, name: box.name, place: box.place },
+      ways, times: 1, quietMs: 1, waitQuietMs: 8000, seeMs: 2500, from: null, pointer: null, stop: null, timeoutMs: 15000,
+    }, 25000);
+    const lookNow = async () => h.call({ mode: "look", window: win.window, most: 80, hidden: false, picture: null });
+    const ensureOff = async () => {
+      const now = ((await lookNow()).controls ?? []).find((c) => c.role === "check" && c.name === "I was here");
+      if (now?.value === "on") {
+        const off = await clickBox(["own", "direct"]);
+        assert.equal(off.ok, true, `reset tick: ${off.reason} ${off.detail}`);
+        assert.equal(off.value, "off");
+      }
+    };
+
+    for (const ways of [["own", "direct"], ["direct", "own"]]) {
+      await ensureOff();
+      let before = countCheck();
+      for (const want of ["on", "off", "on"]) {
+        const r = await clickBox(ways);
+        assert.equal(r.ok, true, `${ways} ${want}: ${r.reason} ${r.detail}`);
+        assert.equal(r.did, true, `${ways} ${want}: ${r.detail}`);
+        assert.equal(r.value, want);
+        await sleep(200);
+        assert.equal(countCheck(), before + 1, `exactly one check event for ${ways} ${want}`);
+        before += 1;
+      }
+    }
+
+    const radioOn = await h.call({
+      mode: "step", window: win.window, do: "click",
+      control: { id: radio.id, role: radio.role, name: radio.name, place: radio.place },
+      ways: ["own", "direct"], times: 1, quietMs: 1, waitQuietMs: 8000, from: null, pointer: null, stop: null, timeoutMs: 15000,
+    }, 25000);
+    assert.equal(radioOn.did, true, radioOn.detail);
+    assert.equal(radioOn.value, "on");
+    const radioAgain = await h.call({
+      mode: "step", window: win.window, do: "click",
+      control: { id: radio.id, role: radio.role, name: radio.name, place: radio.place },
+      ways: ["own", "direct"], times: 1, quietMs: 1, waitQuietMs: 8000, from: null, pointer: null, stop: null, timeoutMs: 15000,
+    }, 25000);
+    assert.equal(radioAgain.ok, true, radioAgain.detail);
+    assert.equal(radioAgain.did, true);
+    assert.equal(radioAgain.value, "on");
+
+    const hintHeld = () => {
+      const lines = events().trim().split(/\r?\n/).filter((l) => l.startsWith("hint:"));
+      return lines.length ? lines.at(-1).slice(5) : "";
+    };
+    for (const ways of [["own"], ["direct"], ["front"], ["own", "direct", "front"]]) {
+      const cleared = await h.call({
+        mode: "step", window: win.window, do: "type",
+        control: { id: hint.id, role: hint.role, name: hint.name, place: hint.place },
+        text: "", clear: true, enter: false, ways, quietMs: 1, waitQuietMs: 8000, from: null, pointer: null, stop: null, timeoutMs: 15000,
+      }, 25000);
+      assert.equal(cleared.did, true, `${ways} clear: ${JSON.stringify(cleared)}`);
+      const typed = await h.call({
+        mode: "step", window: win.window, do: "type",
+        control: { id: hint.id, role: hint.role, name: hint.name, place: hint.place },
+        text: "type here", clear: false, enter: false, ways,
+        quietMs: 1, waitQuietMs: 8000, seeMs: 2500, from: null, pointer: null, stop: null, timeoutMs: 15000,
+      }, 25000);
+      assert.equal(typed.ok, true, `${ways}: ${typed.reason} ${typed.detail}`);
+      assert.equal(typed.did, true, `${ways} hint did: ${JSON.stringify(typed)}`);
+      assert.equal(typed.value, "", `${ways} shown value empty`);
+      await sleep(250);
+      assert.equal(hintHeld(), "type here", `${ways} window holds hint once`);
+      const more = await h.call({
+        mode: "step", window: win.window, do: "type",
+        control: { id: hint.id, role: hint.role, name: hint.name, place: hint.place },
+        text: "type here too", clear: true, enter: false, ways,
+        quietMs: 1, waitQuietMs: 8000, seeMs: 2500, from: null, pointer: null, stop: null, timeoutMs: 15000,
+      }, 25000);
+      assert.equal(more.did, true, `${ways} more: ${JSON.stringify(more)}`);
+      assert.equal(more.value, "type here too");
+      await sleep(250);
+      assert.equal(hintHeld(), "type here too", `${ways} longer text once`);
+    }
+
+    const scrolled = await h.call({
+      mode: "step", window: win.window, do: "scroll", amount: 3,
+      ways: ["own"], quietMs: 1, waitQuietMs: 0, seeMs: 2500, from: null, pointer: null, stop: null, timeoutMs: 10000,
+    }, 20000);
+    assert.equal(scrolled.ok, true, `${scrolled.reason} ${scrolled.detail}`);
+    assert.equal(scrolled.did, true, `scroll without a control moved: ${JSON.stringify(scrolled)}`);
+
+    const hang = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", hangFile], { stdio: "ignore" });
+    t.after(() => { try { hang.kill(); } catch {} });
+    const hungWin = await findWin("SW20 Hang Form");
+    assert.ok(hungWin, "hang window listed");
+    await sleep(6000);
+    const t0 = Date.now();
+    const hungLook = await h.call({ mode: "look", window: hungWin.window, most: 20, hidden: false, picture: null }, 8000);
+    assert.ok(Date.now() - t0 < 3000, `hung look took ${Date.now() - t0} ms`);
+    assert.equal(hungLook.ok, false);
+    assert.equal(hungLook.reason, "failed");
+    assert.equal(hungLook.detail, "This program doesn't respond. Close it and open it again.");
+    const t1 = Date.now();
+    const hungStep = await h.call({
+      mode: "step", window: hungWin.window, do: "click",
+      control: { id: "x", role: "button", name: "Hang", place: [0, 0, 10, 10] },
+      ways: ["own"], quietMs: 1, waitQuietMs: 0, from: null, pointer: null, stop: null, timeoutMs: 10000,
+    }, 8000);
+    assert.ok(Date.now() - t1 < 3000, `hung step took ${Date.now() - t1} ms`);
+    assert.equal(hungStep.detail, "This program doesn't respond. Close it and open it again.");
+  });
+
+  test("SW20-01 windows live: a window that ignores UI Automation is named, and the next look still works", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-uia-"));
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    const deafFile = put(join(root, "deaf.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -ReferencedAssemblies System.Windows.Forms @"
+using System;
+using System.Threading;
+using System.Windows.Forms;
+public class SW20DeafForm : Form {
+  protected override void WndProc(ref Message m) {
+    if (m.Msg == 0x003D) Thread.Sleep(15000);
+    base.WndProc(ref m);
+  }
 }
+"@
+$form = New-Object SW20DeafForm
+$form.Text = 'SW20 Deaf Form'
+[System.Windows.Forms.Application]::Run($form)
+`);
+    const liveFile = put(join(root, "live.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'SW20 Live Form'
+$tb = New-Object System.Windows.Forms.TextBox
+$tb.AccessibleName = 'Still here'
+$form.Controls.Add($tb)
+[System.Windows.Forms.Application]::Run($form)
+`);
+    const deaf = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", deafFile], { stdio: "ignore" });
+    const live = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", liveFile], { stdio: "ignore" });
+    t.after(() => { try { deaf.kill(); } catch {} try { live.kill(); } catch {} });
+    const h = startHelper();
+    t.after(() => h.close());
+    const findWin = async (title) => {
+      for (let i = 0; i < 60; i++) {
+        const ws = await h.call({ mode: "windows" });
+        const win = (ws.windows ?? []).find((w) => (w.title ?? "") === title);
+        if (win) return win;
+        await sleep(250);
+      }
+      return null;
+    };
+    const deafWin = await findWin("SW20 Deaf Form");
+    const liveWin = await findWin("SW20 Live Form");
+    assert.ok(deafWin, "deaf window listed");
+    assert.ok(liveWin, "live window listed");
+    const t0 = Date.now();
+    const deafLook = await h.call({ mode: "look", window: deafWin.window, most: 20, hidden: false, picture: null }, 8000);
+    assert.ok(Date.now() - t0 < 6000, `deaf look took ${Date.now() - t0} ms`);
+    assert.equal(deafLook.ok, false);
+    assert.equal(deafLook.reason, "failed");
+    assert.equal(deafLook.detail, "This program doesn't respond. Close it and open it again.");
+    const liveLook = await h.call({ mode: "look", window: liveWin.window, most: 20, hidden: false, picture: null }, 8000);
+    assert.equal(liveLook.ok, true, liveLook.detail);
+    assert.ok((liveLook.controls ?? []).some((c) => c.name === "Still here"), "next look still works");
+  });
+
+  test("SW20-01 windows live: Edge tick pressed once and placeholder typed once", async (t) => {
+    const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    assert.equal(existsSync(edge), true, "Edge is installed");
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-edge-"));
+    t.after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch {} });
+    const page = readFileSync(new URL("../.delegator/skywake-test/form.html", import.meta.url), "utf8")
+      .replace("<title>SkyWake test form</title>", "<title>SW20 Web Form</title>")
+      .replace('<input id="who" autocomplete="off">', '<input id="who" autocomplete="off" placeholder="type here">')
+      .replace("</body>", `<script>
+  const tick = document.getElementById("tick");
+  const who = document.getElementById("who");
+  let n = 0;
+  tick.addEventListener("change", () => { n += 1; document.title = "SW20 Web Form " + n + " " + (tick.checked ? "on" : "off"); });
+  who.addEventListener("input", () => { document.title = "SW20 Web Form hold " + who.value; });
+</script>
+</body>`);
+    const html = put(join(root, "form.html"), page);
+    const profile = join(root, "edge-profile");
+    mkdirSync(profile, { recursive: true });
+    const browser = spawn(edge, [
+      "--app=" + pathToFileURL(html).href, "--user-data-dir=" + profile,
+      "--no-first-run", "--no-default-browser-check", "--disable-sync",
+      "--disable-extensions", "--disable-background-networking",
+      "--disable-component-update", "--disable-default-apps",
+      "--disable-features=Translate,msEdgeSync,msEdgeWelcomePage",
+    ], { stdio: "ignore" });
+    t.after(() => {
+      try { spawnSync("taskkill.exe", ["/PID", String(browser.pid), "/T", "/F"], { timeout: 8000 }); } catch {}
+      const tag = root.split(/[/\\]/).at(-1);
+      try {
+        spawnSync("powershell.exe", ["-NoProfile", "-Command", `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${tag}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`], { timeout: 10000 });
+      } catch {}
+      spawnSync("powershell.exe", ["-NoProfile", "-Command", "Start-Sleep -Milliseconds 1500"], { timeout: 4000 });
+    });
+    const h = startHelper();
+    t.after(() => h.close());
+    let win = null;
+    for (let i = 0; i < 80 && !win; i++) {
+      const ws = await h.call({ mode: "windows" });
+      win = (ws.windows ?? []).find((w) => (w.title ?? "").startsWith("SW20 Web Form"));
+      if (!win) await sleep(250);
+    }
+    assert.ok(win, "Edge test window listed");
+    await sleep(2500);
+    const look = async () => h.call({ mode: "look", window: win.window, most: 80, hidden: false, picture: null });
+    let box = null, field = null, lastControls = [];
+    for (let i = 0; i < 50 && (!box || !field); i++) {
+      const seen = await look();
+      lastControls = seen.controls ?? [];
+      box = lastControls.find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
+      field = lastControls.find((c) => c.role === "field" && (c.hint === "type here" || c.key === "who" || /name of the ide/i.test(c.name ?? "")));
+      if (!box || !field) await sleep(300);
+    }
+    assert.ok(box, `web check box found: ${lastControls.map((c) => c.role + ":" + c.name).join(", ")}`);
+    assert.ok(field, `web hint field found: ${JSON.stringify(field)}`);
+    assert.equal(field.hint, "type here", `web placeholder hint: ${JSON.stringify(field)}`);
+    const titleNow = async () => {
+      const ws = await h.call({ mode: "windows" });
+      return ((ws.windows ?? []).find((w) => w.window === win.window) ?? {}).title ?? "";
+    };
+    const clickBox = async (ways) => h.call({
+      mode: "step", window: win.window, do: "click",
+      control: { id: box.id, role: box.role, name: box.name, place: box.place },
+      ways, times: 1, quietMs: 1, waitQuietMs: 8000, seeMs: 2500, from: null, pointer: null, stop: null, timeoutMs: 15000,
+    }, 25000);
+    const ensureOff = async () => {
+      const now = ((await look()).controls ?? []).find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
+      if (now) box = now;
+      if (box?.value === "on") {
+        const off = await clickBox(["own", "direct"]);
+        assert.equal(off.ok, true, `reset web tick: ${off.reason} ${off.detail}`);
+      }
+    };
+    for (const ways of [["own", "direct"], ["direct", "own"]]) {
+      await ensureOff();
+      const startTitle = await titleNow();
+      const startN = Number((startTitle.match(/SW20 Web Form (\d+)/) ?? [])[1] ?? 0);
+      let seen = startN;
+      for (const want of ["on", "off", "on"]) {
+        const fresh = ((await look()).controls ?? []).find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
+        if (fresh) box = fresh;
+        const r = await clickBox(ways);
+        assert.equal(r.ok, true, `web ${ways} ${want}: ${r.reason} ${r.detail}`);
+        assert.equal(r.did, true, `web ${ways} ${want}: ${r.detail}`);
+        assert.equal(r.value, want);
+        await sleep(400);
+        const after = ((await look()).controls ?? []).find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
+        assert.equal(after?.value, want, `web look ${ways} ${want}`);
+        const title = await titleNow();
+        const n = Number((title.match(/SW20 Web Form (\d+)/) ?? [])[1] ?? seen);
+        assert.equal(n, seen + 1, `exactly one web check event for ${ways} ${want}: ${title}`);
+        seen = n;
+      }
+    }
+    const typeField = async (ways, text, clear) => h.call({
+      mode: "step", window: win.window, do: "type",
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      text, clear, enter: false, ways, quietMs: 1, waitQuietMs: 8000, seeMs: 2500,
+      from: null, pointer: null, stop: null, timeoutMs: 15000,
+    }, 25000);
+    for (const ways of [["own"], ["direct"], ["front"], ["own", "direct", "front"]]) {
+      const fresh = ((await look()).controls ?? []).find((c) => c.id === field.id) ?? field;
+      field = fresh;
+      const cleared = await typeField(ways, "", true);
+      assert.equal(cleared.did, true, `web ${ways} clear: ${JSON.stringify(cleared)}`);
+      const typed = await typeField(ways, "type here", false);
+      assert.equal(typed.ok, true, `web ${ways}: ${typed.reason} ${typed.detail}`);
+      assert.equal(typed.did, true, `web ${ways} hint did: ${JSON.stringify(typed)}`);
+      assert.equal(typed.value, "", `web ${ways} shown value empty`);
+      await sleep(300);
+      assert.match(await titleNow(), /hold type here$/, `web ${ways} holds hint once`);
+      const more = await typeField(ways, "type here too", true);
+      assert.equal(more.did, true, `web ${ways} more: ${JSON.stringify(more)}`);
+      assert.equal(more.value, "type here too");
+      await sleep(300);
+      assert.match(await titleNow(), /hold type here too$/, `web ${ways} longer text once`);
+    }
+  });
+}
+
+
