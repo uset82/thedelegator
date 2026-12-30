@@ -239,8 +239,10 @@ A wake counts as sent only when the text has left the box.
 
 ```js
 // lib/skywake/engine.mjs
-export async function skywakeStatus({ fresh = false } = {}) {}
+export async function skywakeStatus({ fresh = false, wait = true } = {}) {}
 // → { version: "2.0", system: "windows", systemLabel: "Windows", pc: "DESKTOP-1", display, ready, ways, missing: [] }
+// Asking takes a second or two. A page never waits for it: with wait: false it gets what is known at once,
+// the first time `missing` with the id "looking", and asks again a moment later.
 export async function skywakeFly(ctx, { agent, ide, mode = "wake", text = null, signal } = {}) {}
 // mode "look": touches nothing. "demo": only flies. "wake": writes the line and sends it.
 // → { ok, reason, detail, way, flew, sent, windowOpen, agent, ide, label, tier: "skywake", system, systemLabel, pc, at, ms }
@@ -350,7 +352,7 @@ The switch is separate from the wake mode: "Manual only" stops waking, this swit
 ## Trying it without disturbing anybody
 
 - Test windows are written inside the test file and put into a temporary folder. They don't ship with the package.
-- Real flights in tests run only with `SKYWAKE_LIVE=1`, and only to a test window. `look` at a real IDE is fine, it touches nothing. Flights to the real IDEs are Claude Code's, after telling the user.
+- Real flights in tests run only with `SKYWAKE_LIVE=1`, and only to a test window. The core sees to it: in a test, and in a program with `SKYWAKE_LIVE=0` as `childEnv()` of `test/helpers.mjs` starts it, it has no hands. `look` at a real IDE is fine, it touches nothing. Flights to the real IDEs are Claude Code's, after telling the user.
 - A pretend helper for the core: `ctx.helper = { ask(job, { timeoutMs, signal }), close(), alive() }`. Then the core starts none and doesn't ask the system for its status. `ctx.helper.status` can say otherwise, for example `{ ready: false, missing: [...] }`.
 - No test may start a real IDE, push, or use port 4151 or 4141.
 

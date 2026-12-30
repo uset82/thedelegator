@@ -6,16 +6,18 @@
  */
 
 import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { REASONS, buildSafeWakeText, skywakeFlights, skywakeFly, skywakeStatus, stopFlight } from "../lib/skywake/engine.mjs";
+import { REASONS, buildSafeWakeText, openHands, skywakeFlights, skywakeFly, stopFlight } from "../lib/skywake/engine.mjs";
 import { COLOURS, colourOf, flightMs, pointAt, pointerFor } from "../lib/skywake/pointer.mjs";
 import { asciiJson, openHelper, runProgram } from "../lib/skywake/run.mjs";
 import { TARGETS, draftIn, findChatBox, isIde, programIs, targetFor, windowOf } from "../lib/skywake/targets.mjs";
 import { fileKey } from "../lib/store.mjs";
 import { IDES } from "../lib/team.mjs";
+import { childEnv } from "./helpers.mjs";
 import { chat, cleanUp, control, desktop, folder, team, windowWith } from "./skywake-desktop.mjs";
 
 after(cleanUp);
@@ -469,11 +471,43 @@ describe("the wake line and the status", () => {
     assert.deepEqual(page.filter((id) => !REASONS[id].counts), ["screen_locked", "user_active", "draft_waiting", "busy", "asks", "denied", "forbidden", "stopped"]);
   });
 
-  test("the status always has the same shape, on every system", async () => {
-    const s = await skywakeStatus();
-    assert.deepEqual(Object.keys(s).sort(), ["display", "missing", "pc", "ready", "system", "systemLabel", "version", "ways"]);
+  /** What this system really says. It only reads, so the test may ask. */
+  const asLive = (call) => {
+    const before = process.env.SKYWAKE_LIVE;
+    process.env.SKYWAKE_LIVE = "1";
+    try {
+      return call();
+    } finally {
+      if (before === undefined) delete process.env.SKYWAKE_LIVE;
+      else process.env.SKYWAKE_LIVE = before;
+    }
+  };
+
+  test("the status always has the same shape, on every system, and nobody has to wait for it", async () => {
+    const engine = await import("../lib/skywake/engine.mjs?nobody-asked-before");
+    const first = await asLive(() => engine.skywakeStatus({ wait: false }));
+    assert.deepEqual([first.ready, first.missing[0].id], [false, "looking"]);
+    const s = await engine.skywakeStatus();
+    for (const status of [first, s]) assert.deepEqual(Object.keys(status).sort(), ["display", "missing", "pc", "ready", "system", "systemLabel", "version", "ways"]);
     assert.deepEqual([s.version, s.pc, typeof s.ready], ["2.0", hostname(), "boolean"]);
+    assert.notEqual(s.missing[0]?.id, "test");
     if (!s.ready) assert.ok(s.missing.length > 0, "it says what is missing");
-    assert.equal(await skywakeStatus(), s, "asked again right away, it doesn't start a program again");
+    assert.equal(await engine.skywakeStatus(), s, "asked again right away, it doesn't start a program again");
+    assert.equal(await engine.skywakeStatus({ wait: false }), s);
+  });
+
+  test("a test never reaches a real window, whatever it calls", async () => {
+    const ctx = { ...team(desktop([chat()])), helper: undefined };
+    assert.equal(await openHands(ctx), null);
+    for (const mode of ["look", "demo", "wake"]) {
+      const r = await skywakeFly(ctx, { agent: "opencode", mode });
+      assert.deepEqual([r.ok, r.reason, r.sent, r.windowOpen], [false, "not_allowed", false, null], "null, so nobody starts a hidden copy either");
+      assert.match(r.detail, /stays on the ground/);
+    }
+    // The programs that a test starts don't carry the runner's mark.
+    const env = childEnv();
+    assert.equal(env.NODE_TEST_CONTEXT, undefined);
+    const code = `const e = await import(${JSON.stringify(new URL("../lib/skywake/engine.mjs", import.meta.url).href)}); console.log((await e.skywakeStatus()).missing[0].id, await e.openHands({}));`;
+    assert.equal(execFileSync(node, ["--input-type=module", "-e", code], { env, encoding: "utf8", windowsHide: true }).trim(), "test null");
   });
 });

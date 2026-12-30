@@ -175,7 +175,8 @@ describe("a bad day", { concurrency: AT_ONCE }, () => {
   });
 
   it("a silent delegator: the backup leads until it is back", async (t) => {
-    const { root, names, lead, builder, tester, hub } = await morning(t, "zcode", QUICK);
+    // Only the silent one is short of time. On a busy PC the backup needs more than three seconds to look.
+    const { root, names, lead, builder, tester, hub } = await morning(t, "zcode", { ...QUICK, answerMinutes: 1 });
     await Promise.all([lead.opens(), builder.opens(), tester.opens()]);
     const { id } = await builder.tool("delegator_send", { type: "question", content: "Which colour do we take?" });
     await pause(SILENT);

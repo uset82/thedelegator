@@ -16,9 +16,9 @@ const BUS = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "l
 /** The reason to skip a test whose records are in SQLite. Node 18 and 20 don't have it. */
 export const noSqlite = !isBuiltin("node:sqlite") && "this version of Node has no node:sqlite";
 
-/** Environment for child processes: no API keys, no test-runner context, and not an agent's shell. */
+/** Environment for child processes: no API keys, no test-runner context, not an agent's shell, and SkyWake stays on the ground. */
 export function childEnv() {
-  const env = { ...process.env, ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "", GEMINI_API_KEY: "" };
+  const env = { ...process.env, ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "", GEMINI_API_KEY: "", SKYWAKE_LIVE: "0" };
   delete env.NODE_TEST_CONTEXT;
   for (const key of AGENT_ENV) delete env[key];
   return env;
