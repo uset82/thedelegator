@@ -50,6 +50,29 @@ WorkBuddy continues from a Stop hook that answers `decision: "block"`.
 OpenCode stays awake through `.opencode/plugins/thedelegator.mjs`: on
 `session.idle` the plugin watches the team mailbox and wakes that session.
 
+## SkyWake 1.0
+
+SkyWake 1.0 wakes a sleeping or stuck IDE on Windows, Mac, and Linux.
+[Opensky](https://github.com/saadkamal/opensky) is the hands. TheDelegator
+stays the planner. Opensky is installed on the PC and is not vendored.
+`opensky-cli` is not used for wake.
+
+Auto-Wake is on by default. Escalation is pure-code first, then Opensky, then
+Windows SkyWake on `win32`. Mac and Linux require Opensky. A working IDE
+silent for 3 minutes is stuck and is woken. **Manual only** on **#team** is
+the explicit opt-out.
+
+The owner grants OS privileges once: Windows UI Automation and screen
+capture; macOS Accessibility and Screen Recording for Opensky.app; Linux
+X11/Hyprland `xdotool` / AT-SPI or Hyprland tools; Linux GNOME Wayland
+desktop portal share with remote interaction. A missing privilege keeps wake
+in dry-run and **#team** shows what is missing.
+
+Wake targets allowlisted IDE process names only, re-checks `sameTarget`
+window id or HWND plus PID, abort when the user moves the mouse or types, and
+never clicks approval buttons. The Second Leader watches its own track and
+leaves the Main Plan with the main delegator.
+
 ## Parallel tracks
 
 The user may appoint a Second Leader on **#team**, with delegator team second-lead,

@@ -247,6 +247,43 @@ WorkBuddy hooks are written to `.codebuddy/settings.local.json` and
 `.workbuddy/settings.local.json`, and to `.workbuddy-ai/settings.local.json`
 when that folder exists.
 
+## SkyWake 1.0
+
+SkyWake 1.0 is the cross-platform wake contract for Windows, Mac, and Linux.
+TheDelegator stays the planner. [Opensky](https://github.com/saadkamal/opensky)
+is the hands: overlay pointer, screen, click, and type. Opensky is installed
+on the PC. It is not vendored into this repository. Wake uses the installed
+Opensky app and its OS helpers. `opensky-cli` is not a wake path.
+
+Auto-Wake defaults on (`skywake`). Escalation is pure-code first, then
+Opensky, then the built-in Win32 SkyWake connector on Windows. Mac and Linux
+require Opensky and fail honestly with `opensky_required` when it is absent.
+A working IDE silent for 3 minutes is stuck and is woken. Explicit
+**Manual only** (`wakeMode` `off`), pause, revoke, and an unreadable consent
+file stay off.
+
+Privileges are granted once by the owner:
+
+- Windows: UI Automation and screen capture
+- macOS: Accessibility and Screen Recording for Opensky.app, not Terminal or Cursor
+- Linux X11 or Hyprland: `xdotool` / AT-SPI or the Hyprland tools Opensky documents
+- Linux GNOME Wayland: desktop portal share with remote interaction
+
+When a privilege is off, wake stays dry-run and **#team** shows the missing
+grant. TheDelegator never grants itself access.
+
+Safety invariants:
+
+- allowlisted IDE process names only; title-only matches are refused
+- `sameTarget` re-checks window id or HWND plus PID before typing
+- User mouse or key takeover abort
+- Zero approval, permission, or Allow clicks
+- Cooldown and max attempts
+- Honest `sent` then `verified_awake`
+
+The Second Leader watches its own track, reports stuck IDEs, and leaves the
+Main Plan with the main delegator.
+
 ## Plan thermometer
 
 **Tasks** and **Home** show plan progress as an execution mercury. The live

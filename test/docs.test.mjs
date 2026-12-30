@@ -137,6 +137,38 @@ test("operating docs describe Second Leader appointment, parallel tracks, and id
   }
 });
 
+test("operating docs describe SkyWake 1.0 Opensky hands, privileges, escalation, and safety", () => {
+  for (const doc of ["docs/supervisor.md", "docs/v2-contract.md", "taskplan.md", "HANDOFF.md"]) {
+    const text = read(doc);
+    assert.match(text, /SkyWake 1\.0/, doc);
+    assert.match(text, /Opensky/, doc);
+    assert.match(text, /github\.com\/saadkamal\/opensky/, doc);
+    assert.match(text, /planner/, doc);
+    assert.match(text, /opensky-cli/, doc);
+    assert.match(text, /pure-code\s+first/i, doc);
+    assert.match(text, /Manual only/, doc);
+    assert.match(text, /allowlisted IDE process\s+names/i, doc);
+    assert.match(text, /UI Automation/, doc);
+    assert.match(text, /screen\s+capture/, doc);
+    assert.match(text, /Accessibility/, doc);
+    assert.match(text, /Screen Recording/, doc);
+    assert.match(text, /Opensky\.app/, doc);
+    assert.match(text, /xdotool/, doc);
+    assert.match(text, /AT-SPI/, doc);
+    assert.match(text, /Hyprland/, doc);
+    assert.match(text, /desktop portal/, doc);
+    assert.match(text, /remote interaction/, doc);
+    assert.match(text, /dry-run/, doc);
+    assert.match(text, /#team/, doc);
+    assert.match(text, /sameTarget/, doc);
+    assert.match(text, /HWND/, doc);
+    assert.match(text, /PID/, doc);
+    assert.match(text, /approval/, doc);
+    assert.match(text, /Second Leader/, doc);
+    assert.match(text, /3 minutes/, doc);
+  }
+});
+
 test("no document names a boss for you", () => {
   for (const doc of DOCS) {
     const text = read(doc);

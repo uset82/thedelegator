@@ -10,6 +10,7 @@ an AI of its own, so it costs no tokens.
 - [Start a project](#start-a-project)
 - [The chat](#the-chat)
 - [What an IDE notices](#what-an-ide-notices)
+- [SkyWake 1.0](#skywake-10)
 - [Control](#control)
 - [Checking with real tools](#checking-with-real-tools)
 - [Each IDE](#each-ide)
@@ -189,9 +190,67 @@ it: it says something, changes a file or runs something. After half an hour it i
 over.
 
 **Listening:** an IDE that has finished waits about 10 minutes for messages and
-goes on when one comes. After that it reads them at its next turn. TheDelegator
-starts no new turns by itself. Only Codex has a **Wake** button, for one turn,
-after you allowed it with `delegator consent grant codex --thread=<id>`.
+goes on when one comes. After that it reads them at its next turn. Auto-Wake is
+on by default, so a sleeping or stuck IDE is woken and put back on the task it
+still owes. **Manual only** on **#team** is the explicit opt-out. Codex can
+also be started for one turn with `delegator consent grant codex --thread=<id>`.
+
+## SkyWake 1.0
+
+TheDelegator is an engine for Windows, Mac, and Linux. SkyWake 1.0 wakes a
+sleeping or stuck IDE with real OS privileges on all three systems.
+
+[Opensky](https://github.com/saadkamal/opensky) is the SkyWake 1.0 hands: it
+sees the screen, flies the overlay pointer, and types into an allowlisted IDE
+window. TheDelegator remains the planner. Opensky is installed on the PC. It is
+not copied into this repository. Wake uses the installed Opensky app and the
+OS helpers Opensky already uses. `opensky-cli` stays unused for wake: that CLI
+is a model-driven agent with its own approval prompt.
+
+Wake is not optional when an IDE sticks and falls asleep. TheDelegator sniffs
+which IDEs are asleep, closed, idle, or silent, then wakes them:
+
+1. pure-code first: in-IDE hooks, plugins, and CLI resume.
+2. Then Opensky, when Auto-Wake is on and the OS privileges are granted.
+3. On Windows, if Opensky is missing, the built-in Win32 SkyWake connector is
+   the fallback.
+4. On Mac and Linux, Opensky is required. If it is missing, wake fails honestly
+   and says Opensky is required.
+
+A working IDE that stays silent for 3 minutes is treated as stuck and is woken
+the same way. Wake stays two-phase: `sent`, then `verified_awake` only after
+the IDE actually comes back.
+
+### Privileges you grant once
+
+TheDelegator never draws a fake system dialog and never grants itself access.
+You grant these once:
+
+| System | What you allow |
+| --- | --- |
+| Windows | UI Automation and screen capture |
+| macOS | Accessibility and Screen Recording for Opensky.app, not for Terminal or Cursor |
+| Linux X11 or Hyprland | `xdotool` / AT-SPI, or the Hyprland tools Opensky documents |
+| Linux GNOME Wayland | The desktop portal share, including remote interaction |
+
+When a privilege is off, wake stays dry-run and **#team** shows what is
+missing.
+
+### Safety that stays
+
+Full OS privileges let the pointer fly. They do not let a wake do anything
+else.
+
+- Only allowlisted IDE process names are targeted. A title-only match is refused.
+- The same window id or HWND plus PID is checked again before typing (`sameTarget`).
+- If you move the mouse or type, SkyWake stops. Your mouse and keyboard win.
+- SkyWake never clicks approval, permission, or Allow buttons.
+- Cooldown and max attempts stay in force.
+- Wake text stays the existing safe one-line prompt.
+
+The Second Leader watches stuck IDEs on its own track, reports to you and the
+main delegator, and does not take the Main Plan. Each leader closes out only
+their own track.
 
 ## Control
 
@@ -454,7 +513,10 @@ never updates `main`, never force-pushes, and never writes a tag. If the push
 drops, read the remote before trying again. If the remote moved, stop.
 
 Each IDE's connection has three tiers: files on disk, a live session, and
-whether that IDE can wake. `delegator doctor` and the Team screen say which
-tier is missing and the fallback: poll with `delegator inbox` or `delegator wait`.
+whether that IDE can wake. Auto-Wake defaults to SkyWake: pure-code first,
+then Opensky, then Windows SkyWake on Windows. `delegator doctor` and the
+Team screen say which tier is missing, which OS privilege is off, and the
+fallback: poll with `delegator inbox` or `delegator wait`. Manual only stays
+available on **#team**.
 
 Tracked tasks, step by step: [v2-contract.md](v2-contract.md).
