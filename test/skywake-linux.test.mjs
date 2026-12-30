@@ -164,6 +164,7 @@ test("linux: helper sources exist and never write a fixed true for flew, did, le
   assert.ok(py.includes('"forbidden"'), "a step on a password field is refused");
   assert.ok(py.includes("scroll_to"), "direct scrolling asks the accessibility service and reads the result back");
   assert.ok(py.includes("_control_signature"), "scrolling is measured against the visible controls");
+  assert.ok(py.includes("_capture_png") && py.includes("XComposite"), "pictures are taken from the window's own pixmap on X11");
 });
 
 // ── live in Ubuntu on our own windows ────────────────────────────────────────
@@ -362,6 +363,15 @@ test("live: the user types in the front GTK window while own types into the one 
     assert.equal(r3.did, true);
     assert.equal(r3.entered, true, "Enter was pressed after the text was seen");
     assert.equal(r3.left, false, "a plain entry keeps its text, so left is false");
+
+    // A picture of the covered window alone: a real PNG of its own size.
+    const picPath = join(dir, "b.png");
+    const pin = await ask({ mode: "look", window: B.window, most: 50, hidden: false, picture: picPath });
+    assert.equal(pin.ok, true, `picture look: ${JSON.stringify(pin.picture)}`);
+    assert.ok(pin.picture && pin.picture.width > 0 && pin.picture.height > 0, `picture: ${JSON.stringify(pin.picture)}`);
+    const png = readFileSync(picPath);
+    assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", "a PNG was written");
+    assert.ok(png.length > 100, "the picture has content");
 
     const helperDone = new Promise((done) => helper.on("exit", done));
     helper.stdin.end();

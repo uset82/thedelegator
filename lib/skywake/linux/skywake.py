@@ -664,9 +664,12 @@ def look(job):
             break
         time.sleep(0.6)
     detail = ""
+    pic = None
     if job.get("picture"):
-        detail = "Pictures aren't available from the Linux helper yet."
-    return {"ok": True, "window": win, "controls": controls, "more": more, "picture": None, "detail": detail}
+        pic = _capture_png(str(job["picture"]), win)
+        if pic is None:
+            detail = "The picture of this window couldn't be taken."
+    return {"ok": True, "window": win, "controls": controls, "more": more, "picture": pic, "detail": detail}
 
 
 def _fit(old, new):
@@ -1487,6 +1490,152 @@ def _control_signature(win, seconds=1.5):
         return []
 
 
+class _XImage(Structure):
+    _fields_ = [
+        ("width", c_int), ("height", c_int), ("xoffset", c_int), ("format", c_int),
+        ("data", c_void_p), ("byte_order", c_int), ("bitmap_unit", c_int), ("bitmap_bit_order", c_int),
+        ("bitmap_pad", c_int), ("depth", c_int), ("bytes_per_line", c_int), ("bits_per_pixel", c_int),
+        ("red_mask", c_ulong), ("green_mask", c_ulong), ("blue_mask", c_ulong), ("obdata", c_void_p),
+    ]
+
+
+_CAP = None
+
+
+def _xcap():
+    global _CAP
+    if _CAP is not None:
+        return _CAP
+    x = ctypes.CDLL("libX11.so.6")
+    x.XOpenDisplay.restype = c_void_p
+    x.XOpenDisplay.argtypes = [c_char_p]
+    x.XCloseDisplay.argtypes = [c_void_p]
+    x.XSync.argtypes = [c_void_p, c_int]
+    x.XGetImage.restype = POINTER(_XImage)
+    x.XGetImage.argtypes = [c_void_p, c_ulong, c_int, c_int, c_uint, c_uint, c_ulong, c_int]
+    x.XDestroyImage.argtypes = [POINTER(_XImage)]
+    x.XFreePixmap.argtypes = [c_void_p, c_ulong]
+    x.XSetErrorHandler.argtypes = [c_void_p]
+    x.XSetErrorHandler.restype = c_void_p
+    x.XSetErrorHandler(ctypes.cast(_XERR_CB, c_void_p))
+    cap = {"x": x, "xc": None}
+    try:
+        xc = ctypes.CDLL("libXcomposite.so.1")
+        xc.XCompositeRedirectWindow.argtypes = [c_void_p, c_ulong, c_int]
+        xc.XCompositeRedirectWindow.restype = None
+        xc.XCompositeUnredirectWindow.argtypes = [c_void_p, c_ulong, c_int]
+        xc.XCompositeUnredirectWindow.restype = None
+        xc.XCompositeNameWindowPixmap.argtypes = [c_void_p, c_ulong]
+        xc.XCompositeNameWindowPixmap.restype = c_ulong
+        cap["xc"] = xc
+    except Exception:
+        cap["xc"] = None
+    _CAP = cap
+    return cap
+
+
+def _png_bytes(width, height, rgb):
+    """A PNG from raw RGB rows, with zlib and struct only (no PIL)."""
+    import binascii
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", binascii.crc32(tag + data) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + rgb[y * width * 3:(y + 1) * width * 3] for y in range(height))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+
+
+def _grab_pixmap(x, dpy, drawable, width, height):
+    """XGetImage (ZPixmap) of a drawable as RGB bytes."""
+    img = x.XGetImage(dpy, int(drawable), 0, 0, int(width), int(height), 0xFFFFFFFF, 2)
+    if not img:
+        return None
+    try:
+        im = img.contents
+        bpl = int(im.bytes_per_line)
+        step = int(im.bits_per_pixel) // 8
+        raw = ctypes.string_at(im.data, bpl * height)
+        out = bytearray(width * height * 3)
+        if step == 4:
+            for y in range(height):
+                row = raw[y * bpl:y * bpl + width * 4]
+                o = y * width * 3
+                for i in range(width):
+                    b, g, r = row[i * 4], row[i * 4 + 1], row[i * 4 + 2]
+                    out[o + i * 3] = r
+                    out[o + i * 3 + 1] = g
+                    out[o + i * 3 + 2] = b
+        elif step == 3:
+            for y in range(height):
+                row = raw[y * bpl:y * bpl + width * 3]
+                o = y * width * 3
+                for i in range(width):
+                    b, g, r = row[i * 3], row[i * 3 + 1], row[i * 3 + 2]
+                    out[o + i * 3] = r
+                    out[o + i * 3 + 1] = g
+                    out[o + i * 3 + 2] = b
+        else:
+            return None
+        return bytes(out)
+    finally:
+        x.XDestroyImage(img)
+
+
+def _capture_png(path, win):
+    """A PNG of one window alone, even while another window covers it.
+
+    XComposite redirects the window for a moment and names its offscreen
+    pixmap; XGetImage reads that. Without Composite, XGetImage reads the window
+    directly (which can be undefined where another window covers it).
+    """
+    try:
+        from Xlib import display as xdisplay
+        wid = _x_window_id(win["window"])
+        d = xdisplay.Display()
+        w = d.create_resource_object("window", wid)
+        g = w.get_geometry()
+        width, height = int(g.width), int(g.height)
+        if width <= 0 or height <= 0:
+            d.close()
+            return None
+        cap = _xcap()
+        x = cap["x"]
+        xc = cap.get("xc")
+        dpy = x.XOpenDisplay(None)
+        if not dpy:
+            d.close()
+            return None
+        rgb = None
+        try:
+            if xc is not None:
+                try:
+                    xc.XCompositeRedirectWindow(dpy, wid, 0)  # Automatic
+                    x.XSync(dpy, 0)
+                    time.sleep(0.05)
+                    pix = xc.XCompositeNameWindowPixmap(dpy, wid)
+                    if pix:
+                        rgb = _grab_pixmap(x, dpy, pix, width, height)
+                        x.XFreePixmap(dpy, pix)
+                    xc.XCompositeUnredirectWindow(dpy, wid, 0)
+                    x.XSync(dpy, 0)
+                except Exception:
+                    rgb = None
+            if rgb is None:
+                rgb = _grab_pixmap(x, dpy, wid, width, height)
+        finally:
+            x.XCloseDisplay(dpy)
+            d.close()
+        if rgb is None:
+            return None
+        with open(path, "wb") as f:
+            f.write(_png_bytes(width, height, rgb))
+        return {"path": path, "width": width, "height": height}
+    except Exception:
+        return None
+
+
 def step_own(job, win, old, obj):
     """One step by the second XInput2 master pair. See the file's top comment."""
     base = {"way": "own", "flew": False, "at": None, "ms": 0}
@@ -2178,7 +2327,9 @@ def open_program(job):
         return {"ok": False, "reason": "failed", "detail": "No program was named."}
     before = list_windows()
     before_ids = {w["window"] for w in before}
-    active = _active_window() if status()["display"] == "x11" else 0
+    # The user's front is the core focus, not the title-bar marker (the own
+    # way can leave the marker on its target while the user's focus stays).
+    active = (_window_of(_core_focus_id()) or 0) if status()["display"] == "x11" else 0
     cmd = _command_for(program)
     if not cmd:
         return {"ok": False, "reason": "failed", "detail": "No program named %s is installed." % program}
@@ -2208,10 +2359,15 @@ def open_program(job):
         cand = [w for w in now if clean(w["program"]) == name or clean(w["program"]).startswith(name)]
         if cand:
             found = (cand[0], False)
-    front_after = _active_window() if status()["display"] == "x11" else 0
+    front_after = (_window_of(_core_focus_id()) or 0) if status()["display"] == "x11" else 0
     front_stayed = active == 0 or front_after == active or front_after == 0
     if active and front_after != active:
+        # The program took the front anyway: give it back to the user.
         _set_active(active)
+        time.sleep(0.12)
+        if _window_of(_core_focus_id()) != active:
+            _set_input_focus(active)
+            time.sleep(0.08)
         front_stayed = False
     if found is None:
         return {"ok": False, "reason": "window_closed", "detail": "The program started, but no window of it appeared."}
