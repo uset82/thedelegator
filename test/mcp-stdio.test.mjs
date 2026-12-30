@@ -533,6 +533,35 @@ test("SW20-08: SkyWake look and act refuse an unsure caller, and DELEGATOR_AGENT
     await handler.cancelAll();
   }
 
+  // An OpenCode client is sure of itself by its client name, with no
+  // DELEGATOR_AGENT: it looks as OpenCode and cannot look as Claude.
+  {
+    const handler = makeHandler();
+    await handler.handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", clientInfo: { name: "opencode" } } });
+    const self = await look(handler, "opencode");
+    assert.equal(self.result.isError, false, self.result.content?.[0]?.text);
+    assert.equal(self.result.structuredContent.ok, true);
+    assert.equal(self.result.structuredContent.windows.length, 1);
+    const before = asked;
+    const spoof = await look(handler, "claude", "w:1:2");
+    assert.equal(spoof.result.isError, true, "an OpenCode client cannot look as Claude");
+    assert.match(spoof.result.content[0].text, /can't sign as Claude Code/);
+    assert.equal(asked, before, "OpenCode as Claude never reaches the helper");
+    await handler.cancelAll();
+  }
+  // A StepCode client is sure of itself too: it looks as StepCode and cannot as Claude.
+  {
+    const handler = makeHandler();
+    await handler.handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", clientInfo: { name: "stepcode" } } });
+    const self = await look(handler, "stepcode");
+    assert.equal(self.result.isError, false, self.result.content?.[0]?.text);
+    assert.equal(self.result.structuredContent.ok, true);
+    const spoof = await look(handler, "claude", "w:1:2");
+    assert.equal(spoof.result.isError, true, "a StepCode client cannot look as Claude");
+    assert.match(spoof.result.content[0].text, /can't sign as Claude Code/);
+    await handler.cancelAll();
+  }
+
   // DELEGATOR_AGENT=<name> in the IDE's own settings is a sure identity: Grok,
   // OpenCode and StepCode look as themselves and cannot look or act as Claude.
   for (const name of ["grok", "opencode", "stepcode"]) {

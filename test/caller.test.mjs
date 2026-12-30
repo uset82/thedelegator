@@ -328,7 +328,7 @@ test("the question says whether it was the one who has it that asked", async (t)
 });
 
 test("each IDE is recognised by what it says when it connects", async (t) => {
-  const agents = Object.fromEntries(["claude", "codex", "antigravity", "cursor", "zcode", "workbuddy", "deepseek"].map((name) => [name, { role: "builder", branch: "main", owns: [`${name}/**`] }]));
+  const agents = Object.fromEntries(["claude", "codex", "antigravity", "cursor", "zcode", "workbuddy", "deepseek", "opencode", "stepcode"].map((name) => [name, { role: "builder", branch: "main", owns: [`${name}/**`] }]));
   const { root: repoRoot, storageDir } = makeProject(t, { manifest: { version: 1, agents } });
   const where = { repoRoot, storageDir, manifest: { version: 1, agents } };
   const says = {
@@ -340,6 +340,8 @@ test("each IDE is recognised by what it says when it connects", async (t) => {
     // It gives the name that the server has in its settings.
     workbuddy: ["thedelegator", "codebuddy"],
     deepseek: ["dsh-mcp-client"],
+    opencode: ["opencode"],
+    stepcode: ["stepcode", "step-code"],
   };
   const others = Object.keys(agents);
   for (const [name, clients] of Object.entries(says)) {
