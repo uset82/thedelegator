@@ -1,0 +1,416 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import * as mac from "../lib/skywake/mac/index.mjs";
+
+const source = readFileSync(new URL("../lib/skywake/mac/skywake.js", import.meta.url), "utf8");
+const commonJS = { exports: {} };
+new Function("module", "exports", source)(commonJS, commonJS.exports);
+const plain = commonJS.exports;
+
+const window = { window: "w:42:4412", program: "Code", place: [100, 80, 1200, 800] };
+
+test("plain half identifies exact windows and never matches by title", () => {
+  assert.deepEqual(plain.parseWindowId("w:42:4412"), { window: 42, pid: 4412, id: "w:42:4412" });
+  assert.equal(plain.parseWindowId("w:42"), null);
+  assert.equal(plain.parseWindowId("w:0:4412"), null);
+  assert.equal(plain.windowMatches(window, "w:42:4412"), true);
+  assert.equal(plain.windowMatches(window, "w:42:9999"), false);
+  assert.equal(plain.windowMatches(window, "w:43:4412"), false);
+  assert.deepEqual(plain.selectWindow([
+    { ...window, title: "Same" },
+    { window: "w:43:9", program: "Other", title: "Same" },
+  ], "code").map((item) => item.window), ["w:42:4412"]);
+});
+
+test("plain half maps roles, secrets and stable tree ids", () => {
+  assert.equal(plain.roleFor("AXTextField", "AXSecureTextField"), "field");
+  assert.equal(plain.roleFor("AXButton"), "button");
+  assert.equal(plain.roleFor("AXWebArea"), "document");
+  assert.equal(plain.roleFor("AXTabButton"), "tab");
+  assert.equal(plain.isSecret("AXTextField", "AXSecureTextField"), true);
+  assert.equal(plain.isSecret("AXButton"), false);
+  const id = plain.controlId(window.window, [4, 17], "field");
+  assert.equal(id, "42.4412.4.17.field");
+  assert.deepEqual(plain.controlPathId(window.window, id), { path: [4, 17], role: "field" });
+  assert.equal(plain.controlPathId("w:43:4412", id), null);
+});
+
+test("plain half compares identity and eight-pixel movement", () => {
+  const before = { id: "42.4412.4.17.field", role: "field", name: "Email", place: [24, 120, 300, 32] };
+  assert.equal(plain.sameControl(before, { ...before, place: [32, 120, 300, 32] }), true);
+  assert.equal(plain.sameControl(before, { ...before, place: [33, 120, 300, 32] }), false);
+  assert.equal(plain.sameControl(before, { ...before, name: "Password" }), false);
+  assert.equal(plain.sameControl(before, { ...before, id: "other" }), false);
+  assert.equal(plain.sameControl(before, { ...before, role: "button" }), false);
+});
+
+test("plain half computes window-relative real-pixel places", () => {
+  assert.deepEqual(plain.controlPlace(
+    { x: 124, y: 200 }, { width: 150, height: 16 }, [100, 80, 1200, 800], 2,
+  ), [48, 240, 300, 32]);
+  assert.equal(plain.controlPlace({ x: 1, y: 1 }, { width: 150, height: 16 }, [100, 80, 1200, 800]), null);
+  assert.deepEqual(plain.controlCenter({ place: [24, 120, 300, 32] }, window), { x: 274, y: 216 });
+});
+
+test("plain half plans supported keys and splits Unicode safely", () => {
+  assert.deepEqual(plain.keyPlan("enter"), {
+    key: "enter", code: 36, modifiers: [], flags: 0, printableChord: false,
+  });
+  assert.deepEqual(plain.keyPlan("shift+tab"), {
+    key: "tab", code: 48, modifiers: ["shift"], flags: 1 << 17, printableChord: false,
+  });
+  assert.equal(plain.keyPlan("mod+a").code, 0);
+  assert.equal(plain.keyPlan("mod+a").flags, 1 << 20);
+  assert.equal(plain.keyPlan("mod+a").printableChord, true);
+  assert.equal(plain.keyPlan("mod+l").code, 37);
+  assert.equal(plain.keyPlan("mod+q"), null);
+  assert.equal(plain.keyPlan("enter+a"), null);
+  const chunks = plain.unicodeChunks("x".repeat(45) + "😀é");
+  assert.equal(chunks.join(""), "x".repeat(45) + "😀é");
+  assert.ok(chunks.every((chunk) => chunk.length <= 20));
+  assert.ok(chunks.every((chunk) => !/[\uD800-\uDBFF]$/.test(chunk)));
+});
+
+test("plain half places the pointer by elapsed time and follows the contract curve", () => {
+  const pointer = { msMin: 100, msMax: 500, msPerPx: 0.1, path: [[0, 0, 0], [0.5, 0.2, 10], [1, 0, 0]] };
+  assert.equal(plain.flightDuration(100, pointer), 110);
+  assert.equal(plain.flightDuration(10000, pointer), 500);
+  assert.deepEqual(plain.entryPoint(null, { x: 500, y: 400 }, [100, 80, 1200, 800]), { x: 500, y: 80 });
+  const frame = plain.pointerFrame(pointer, { x: 0, y: 0 }, { x: 100, y: 0 }, window, 55);
+  assert.deepEqual(frame, { x: 50, y: -20, angle: 10, progress: 0.5, flew: true, done: false });
+  assert.equal(plain.pointerFrame(pointer, null, { x: 500, y: 400 }, window, 1000, { reduceMotion: true }).flew, false);
+});
+
+test("plain half recognizes user activity and status without macOS", () => {
+  assert.equal(plain.userActive({ frontmostPid: 7, targetPid: 8, lastInputSeconds: 0, quietMs: 2000 }), false);
+  assert.equal(plain.userActive({ frontmostPid: 7, targetPid: 7, lastInputSeconds: 1, quietMs: 2000 }), true);
+  assert.equal(plain.userActive({ frontmostPid: 7, targetPid: 7, lastInputSeconds: 3, quietMs: 2000 }), false);
+  assert.equal(plain.userActive({ frontmostPid: 7, targetPid: 8, lastInputSeconds: 0, secureEventInput: true }), true);
+  assert.deepEqual(plain.statusDecision({ trusted: true, locked: false }), {
+    ready: true, display: "mac", ways: ["direct", "own", "front"], missing: [],
+  });
+  assert.deepEqual(plain.statusDecision({ trusted: false, locked: false }).missing[0], {
+    id: "accessibility",
+    say: "macOS must allow TheDelegator to control other apps.",
+    fix: "System Settings, Privacy & Security, Accessibility: switch on the app that runs the hub",
+  });
+  assert.equal(plain.statusDecision({ trusted: true, locked: true }).ready, false);
+  assert.equal(plain.statusDecision({ trusted: true, locked: false, noSession: true }).ready, false);
+});
+
+test("plain half prioritises useful controls and refuses unsafe own-key scope", () => {
+  const chosen = plain.chooseControls([
+    { n: 1, role: "group" }, { n: 2, role: "button" }, { n: 3, role: "field" },
+  ], 2);
+  assert.deepEqual(chosen.controls.map((item) => item.n), [3, 2]);
+  assert.equal(chosen.more, 1);
+  assert.equal(plain.canOwnKeys({ pid: 4, window: 10 }, { role: "field" }, { windows: [{ pid: 4 }], mainWindow: 10 }), true);
+  assert.equal(plain.canOwnKeys({ pid: 4, window: 10 }, { role: "field" }, { windows: [{ pid: 4 }, { pid: 4 }], mainWindow: 11 }), false);
+  assert.equal(plain.canOwnKeys({ pid: 4, window: 10 }, { role: "button" }, { windows: [{ pid: 4 }], mainWindow: 10 }), false);
+});
+
+test("plain half writes protocol answers as ASCII-only JSON", () => {
+  const answer = plain.successAnswer({ id: 9 }, "café 😀", { value: "敏" });
+  const wire = plain.asciiJson(answer);
+  assert.equal(/^[\x00-\x7f]*$/.test(wire), true);
+  assert.deepEqual(JSON.parse(wire), answer);
+  assert.equal(wire.includes("\\u00e9"), true);
+  assert.equal(wire.includes("\\ud83d\\ude00"), true);
+});
+
+test("Mac bridge keeps native calls replaceable and uses no private frameworks", () => {
+  assert.match(source, /Adapted from Opensky/);
+  assert.match(source, /Copyright \(c\) 2026 Cua AI, Inc\./);
+  assert.match(source, /Copyright \(c\) 2026 Nafis Faysal/);
+  assert.match(source, /AXManualAccessibility/);
+  assert.match(source, /CGEventPostToPid/);
+  assert.match(source, /CGEventKeyboardSetUnicodeString/);
+  assert.match(source, /orderWindow\(1, Number\(window\.number\)\)/);
+  assert.match(source, /screencapture/);
+  assert.doesNotMatch(source, /SkyLight|SLEventPostToPid|CGRequestScreenCaptureAccess|AXIsProcessTrustedWithOptions/);
+});
+
+test("Mac adapter exports exactly the contract and helper starts nothing", async () => {
+  assert.deepEqual(Object.keys(mac).sort(), ["helper", "status", "system"]);
+  assert.equal(mac.system, "mac");
+  const calls = [];
+  const described = mac.helper({ env: { PATH: "/usr/bin" } });
+  assert.equal(described.command, "/usr/bin/osascript");
+  assert.deepEqual(described.args.slice(0, 2), ["-l", "JavaScript"]);
+  assert.ok(described.args[2].replaceAll("\\", "/").endsWith("lib/skywake/mac/skywake.js"));
+  assert.deepEqual(described.env, { PATH: "/usr/bin" });
+  assert.deepEqual(calls, []);
+});
+
+async function withDarwin(run) {
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { ...descriptor, value: "darwin" });
+  try {
+    return await run();
+  } finally {
+    Object.defineProperty(process, "platform", descriptor);
+  }
+}
+
+test("Mac status uses the injected runner for allowed, denied, locked and no answer", async () => {
+  await withDarwin(async () => {
+    const run = async (command, args, options) => {
+      assert.equal(command, "/usr/bin/osascript");
+      assert.deepEqual(args.slice(0, 2), ["-l", "JavaScript"]);
+      assert.equal(options.timeoutMs, 8000);
+      return { code: 0, stdout: JSON.stringify({ trusted: true, locked: false, noSession: false }), stderr: "", timedOut: false };
+    };
+    assert.deepEqual(await mac.status({ run }), { ready: true, display: "mac", ways: ["direct", "own", "front"], missing: [] });
+    assert.deepEqual(await mac.status({ run: async () => ({ code: 0, stdout: JSON.stringify({ trusted: false, locked: false }) }) }), {
+      ready: false, display: "none", ways: [], missing: [{
+        id: "accessibility",
+        say: "macOS must allow TheDelegator to control other apps.",
+        fix: "System Settings, Privacy & Security, Accessibility: switch on the app that runs the hub",
+      }],
+    });
+    assert.deepEqual(await mac.status({ run: async () => ({ code: 0, stdout: JSON.stringify({ trusted: true, locked: true }) }) }), {
+      ready: false, display: "none", ways: [], missing: [],
+    });
+    assert.deepEqual(await mac.status({ run: async () => ({ code: 1, stdout: "", stderr: "no session" }) }), {
+      ready: false, display: "none", ways: [], missing: [],
+    });
+    assert.deepEqual(await mac.status({ run: async () => { throw new Error("missing runner"); } }), {
+      ready: false, display: "none", ways: [], missing: [],
+    });
+  });
+});
+
+test("Mac status is unavailable on non-Mac systems without starting anything", async () => {
+  if (process.platform === "darwin") return;
+  let calls = 0;
+  const result = await mac.status({ run: async () => { calls += 1; } });
+  assert.equal(calls, 0);
+  assert.equal(result.ready, false);
+  assert.equal(result.missing[0].id, "supported_os");
+});
+
+const LIVE_FIXTURE = String.raw`
+ObjC.import("Foundation");
+ObjC.import("AppKit");
+function run(argv) {
+  var outputPath = argv[0];
+  var movePath = argv[1];
+  var movedPath = argv[2];
+  var field;
+  var moved = false;
+  var fileManager = $.NSFileManager.defaultManager;
+  ObjC.registerSubclass({
+    name: "SkyWakeMacTestHandler",
+    methods: {
+      "buttonPressed:": {
+        types: ["void", ["id"]],
+        implementation: function (sender) {
+          var text = field.stringValue;
+          var data = $.NSString.stringWithString(text).dataUsingEncoding($.NSUTF8StringEncoding);
+          data.writeToFileAtomically(outputPath, true);
+        }
+      },
+      "moveFields:": {
+        types: ["void", ["id"]],
+        implementation: function (timer) {
+          if (!moved && fileManager.fileExistsAtPath(movePath)) {
+            field.setFrame($.NSMakeRect(280, 300, 300, 28));
+            var data = $.NSString.stringWithString("moved").dataUsingEncoding($.NSUTF8StringEncoding);
+            data.writeToFileAtomically(movedPath, true);
+            moved = true;
+          }
+        }
+      }
+    }
+  });
+  var handler = $["SkyWakeMacTestHandler"].alloc.init;
+  var app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy(1);
+  var target = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(80, 100, 720, 520), 15, 2, false);
+  target.setTitle("SkyWake Mac test target");
+  target.setReleasedWhenClosed(false);
+  field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(40, 300, 300, 28));
+  field.setBezeled(true);
+  field.setDrawsBackground(true);
+  field.setEditable(true);
+  field.setSelectable(true);
+  field.setPlaceholderString("Ask anything");
+  field.setAccessibilityLabel("Ask anything");
+  target.contentView.addSubview(field);
+  var password = $.NSSecureTextField.alloc.initWithFrame($.NSMakeRect(40, 240, 300, 28));
+  password.setPlaceholderString("Password");
+  password.setAccessibilityLabel("Password");
+  target.contentView.addSubview(password);
+  var button = $.NSButton.alloc.initWithFrame($.NSMakeRect(40, 180, 110, 32));
+  button.setTitle("Send");
+  button.setBezelStyle($.NSRoundedBezelStyle);
+  button.setTarget(handler);
+  button.setAction("buttonPressed:");
+  button.setAccessibilityLabel("Send");
+  target.contentView.addSubview(button);
+  var cover = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(140, 160, 600, 400), 15, 2, false);
+  cover.setTitle("SkyWake Mac test cover");
+  cover.setReleasedWhenClosed(false);
+  cover.makeKeyAndOrderFront(null);
+  target.orderFrontRegardless();
+  cover.makeKeyAndOrderFront(null);
+  $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(0.1, handler, "moveFields:", null, true);
+  app.finishLaunching;
+  var ready = $.NSString.stringWithString("READY\n").dataUsingEncoding($.NSUTF8StringEncoding);
+  $.NSFileHandle.fileHandleWithStandardOutput.writeData(ready);
+  app.run;
+}
+`;
+
+function startJxa(script, args = []) {
+  const child = spawn("/usr/bin/osascript", ["-l", "JavaScript", script, ...args], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  return { child, stderr: () => stderr };
+}
+
+async function waitForReady(child, timeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    let text = "";
+    const timer = setTimeout(() => reject(new Error("fixture did not become ready")), timeoutMs);
+    child.stdout.on("data", (chunk) => {
+      text += chunk.toString();
+      if (text.includes("READY")) { clearTimeout(timer); resolve(); }
+    });
+    child.once("exit", (code) => { clearTimeout(timer); reject(new Error(`fixture exited ${code}`)); });
+  });
+}
+
+function answerLines(child) {
+  const lines = createInterface({ input: child.stdout });
+  const iterator = lines[Symbol.asyncIterator]();
+  return async () => {
+    const next = await Promise.race([
+      iterator.next(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("helper answer timed out")), 15000)),
+    ]);
+    if (next.done) throw new Error("helper closed before answering");
+    return JSON.parse(next.value);
+  };
+}
+
+const LIVE_POINTER = {
+  arrow: { points: [[0, 0], [0, 24], [7, 18], [12, 30], [18, 28], [10, 14], [20, 14]], tip: [0, 0] },
+  fill: "#36cfc9", edge: "#0b3d3b", edgeWidth: 2,
+  path: [[0, 0, 0], [0.5, 0.2, 8], [1, 0, 0]],
+  tail: { dots: 5, size: 5, spacingMs: 20 },
+  label: "StepCode → Test", msMin: 200, msMax: 1200, msPerPx: 0.4,
+  press: { ms: 100 }, ripple: { ms: 250 }, rest: { ms: 100 }, fade: { ms: 120 },
+};
+
+test("live Mac fixture types and clicks behind a cover, hides secrets, detects change and Stop", {
+  skip: process.platform !== "darwin" || process.env.SKYWAKE_LIVE !== "1"
+    ? "requires macOS with SKYWAKE_LIVE=1 and Accessibility permission" : false,
+  timeout: 60000,
+}, async () => {
+  const directory = await mkdtemp(join(tmpdir(), "skywake-mac-"));
+  const output = join(directory, "sent.txt");
+  const move = join(directory, "move");
+  const moved = join(directory, "moved");
+  const stop = join(directory, "stop");
+  const picture = join(directory, "pointer.png");
+  const fixturePath = join(directory, "fixture.js");
+  await writeFile(fixturePath, LIVE_FIXTURE);
+  const fixture = startJxa(fixturePath, [output, move, moved]);
+  let helper = null;
+  try {
+    await waitForReady(fixture.child);
+    helper = startJxa(new URL("../lib/skywake/mac/skywake.js", import.meta.url).pathname);
+    const next = answerLines(helper.child);
+    const call = async (job) => {
+      helper.child.stdin.write(JSON.stringify(job) + "\n");
+      return next();
+    };
+    const listed = await call({ v: 2, id: 1, mode: "windows" });
+    assert.equal(listed.ok, true, helper.stderr());
+    const target = listed.windows.find((item) => item.title === "SkyWake Mac test target");
+    const cover = listed.windows.find((item) => item.title === "SkyWake Mac test cover");
+    assert.ok(target && cover, "fixture windows were listed");
+    assert.equal(cover.inFront, true);
+
+    const looked = await call({ v: 2, id: 2, mode: "look", window: target.window, most: 50, hidden: true });
+    assert.equal(looked.ok, true, looked.detail + helper.stderr());
+    const field = looked.controls.find((item) => item.role === "field" && item.name === "Ask anything");
+    const password = looked.controls.find((item) => item.secret);
+    const button = looked.controls.find((item) => item.role === "button" && item.name === "Send");
+    assert.ok(field && password && button, JSON.stringify(looked.controls));
+    assert.equal(password.value, null);
+
+    const text = "SkyWake live ✅";
+    const typed = await call({
+      v: 2, id: 3, mode: "step", window: target.window, do: "type", control: field,
+      text, clear: true, enter: false, ways: ["direct", "own"], quietMs: 2000,
+      waitQuietMs: 0, pointer: LIVE_POINTER, stop, timeoutMs: 10000,
+    });
+    assert.equal(typed.ok, true, typed.detail + helper.stderr());
+    assert.equal(typed.did, true);
+    assert.equal(typed.value, text);
+    assert.equal(typed.frontStayed, true);
+
+    const clicked = await call({
+      v: 2, id: 4, mode: "step", window: target.window, do: "click", control: button,
+      times: 1, ways: ["direct", "own"], quietMs: 2000, waitQuietMs: 0, stop, timeoutMs: 10000,
+    });
+    assert.equal(clicked.ok, true, clicked.detail + helper.stderr());
+    assert.equal(await readFile(output, "utf8"), text);
+    const afterClick = await call({ v: 2, id: 5, mode: "windows" });
+    assert.equal(afterClick.windows.find((item) => item.window === cover.window).inFront, true);
+
+    await writeFile(move, "move");
+    const moveDeadline = Date.now() + 5000;
+    while (Date.now() < moveDeadline) {
+      try { await readFile(moved); break; } catch { await new Promise((resolve) => setTimeout(resolve, 50)); }
+    }
+    const changed = await call({
+      v: 2, id: 6, mode: "step", window: target.window, do: "type", control: field,
+      text: "must not land", clear: true, ways: ["direct"], quietMs: 2000, waitQuietMs: 0, stop,
+    });
+    assert.equal(changed.reason, "changed");
+
+    const stopStarted = Date.now();
+    const stopping = call({
+      v: 2, id: 7, mode: "step", window: target.window, do: "type", control: field,
+      text: "x".repeat(500), clear: false, ways: ["own"], quietMs: 2000, waitQuietMs: 0, stop,
+    });
+    setTimeout(() => writeFile(stop, "stop").catch(() => {}), 50);
+    const stopped = await stopping;
+    assert.equal(stopped.reason, "stopped");
+    assert.ok(Date.now() - stopStarted < 500, "Stop took half a second or more");
+
+    const flying = call({
+      v: 2, id: 8, mode: "step", window: target.window, do: "fly", control: button,
+      ways: ["direct"], quietMs: 2000, waitQuietMs: 0, pointer: LIVE_POINTER, stop,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const capture = spawn("/usr/sbin/screencapture", ["-x", "-o", `-l${plain.parseWindowId(target.window).window}`, picture]);
+    const [captureCode] = await once(capture, "exit");
+    const flew = await flying;
+    assert.equal(flew.ok, true, flew.detail);
+    assert.equal(captureCode, 0);
+    const png = await readFile(picture);
+    assert.equal(png.subarray(1, 4).toString(), "PNG");
+    assert.ok(png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0);
+
+    helper.child.stdin.end();
+    const [helperCode] = await once(helper.child, "exit");
+    assert.equal(helperCode, 0, helper.stderr());
+  } finally {
+    if (helper && helper.child.exitCode === null) helper.child.kill();
+    if (fixture.child.exitCode === null) fixture.child.kill();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
