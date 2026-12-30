@@ -149,8 +149,11 @@ describe("which IDE, which chat box", () => {
       const r = findChatBox([...others, box, ...(button ? [button] : [])], TARGETS[id].box);
       assert.deepEqual([r.box?.id, r.by, r.send?.id], [box.id, "words", button?.id], id);
     }
-    // While they work, their Send button is a Stop button, and two boxes are called something else.
-    for (const [id, name, stop] of [["zcode", "Keep typing to queue follow-up changes", "Stop"], ["stepcode", "Enter queues, Cmd/Ctrl+Enter sends now", "Stop"], ["dsh", "Message or run a task", "Stop generating"], ["opencode", "Ask anything...", "Stop"]]) {
+    // A new chat of ZCode calls it something else.
+    const fresh = control("field", "Ask ZCode anything, @ to add context, / for commands or capabilities");
+    assert.equal(findChatBox([...others, fresh], TARGETS.zcode.box).by, "words");
+    // While they work, their Send button is a Stop button, and three boxes are called something else. DeepSeek Harness does that only while lines wait in its queue.
+    for (const [id, name, stop] of [["zcode", "Keep typing to queue follow-up changes", "Stop"], ["stepcode", "Enter queues, Cmd/Ctrl+Enter sends now", "Stop"], ["dsh", "Message or run a task", "Stop generating"], ["dsh", "Cmd/Ctrl+Enter steers all queued messages", "Stop generating"], ["opencode", "Ask anything...", "Stop"]]) {
       const box = control("field", name);
       const button = control("button", stop, { place: [745, 645, 30, 30] });
       const r = findChatBox([...others, box, button], TARGETS[id].box);
