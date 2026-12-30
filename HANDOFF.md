@@ -65,7 +65,8 @@ being built. Its own files stay in `.delegator/`.
   watches mail on `session.idle` and wakes that session in process.
 - SkyWake 1.0 wakes a sleeping or stuck IDE on Windows, Mac, and Linux.
   [Opensky](https://github.com/saadkamal/opensky) is the hands. TheDelegator
-  stays the planner. Opensky is installed on the PC and is not vendored.
+  stays the planner. Wake uses Opensky when it is installed. It is not vendored.
+  Drive types the wake line, then presses Enter so the composer is submitted.
   `opensky-cli` is not a wake path. Auto-Wake is on by default: pure-code
   first, then Opensky, then Windows SkyWake on `win32`. Mac and Linux require
   Opensky. A working IDE silent for 3 minutes is stuck and is woken.

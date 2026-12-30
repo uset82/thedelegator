@@ -54,7 +54,8 @@ OpenCode stays awake through `.opencode/plugins/thedelegator.mjs`: on
 
 SkyWake 1.0 wakes a sleeping or stuck IDE on Windows, Mac, and Linux.
 [Opensky](https://github.com/saadkamal/opensky) is the hands. TheDelegator
-stays the planner. Opensky is installed on the PC and is not vendored.
+stays the planner. Wake uses Opensky when it is installed. It is not vendored.
+Drive types the wake line, then presses Enter so the composer is submitted.
 `opensky-cli` is not used for wake.
 
 Auto-Wake is on by default. Escalation is pure-code first, then Opensky, then

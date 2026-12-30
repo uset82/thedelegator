@@ -145,6 +145,8 @@ test("operating docs describe SkyWake 1.0 Opensky hands, privileges, escalation,
     assert.match(text, /github\.com\/saadkamal\/opensky/, doc);
     assert.match(text, /planner/, doc);
     assert.match(text, /opensky-cli/, doc);
+    assert.match(text, /when it is\s+installed/, doc);
+    assert.match(text, /presses Enter/, doc);
     assert.match(text, /pure-code\s+first/i, doc);
     assert.match(text, /Manual only/, doc);
     assert.match(text, /allowlisted IDE process\s+names/i, doc);

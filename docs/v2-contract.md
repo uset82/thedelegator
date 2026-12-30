@@ -251,9 +251,10 @@ when that folder exists.
 
 SkyWake 1.0 is the cross-platform wake contract for Windows, Mac, and Linux.
 TheDelegator stays the planner. [Opensky](https://github.com/saadkamal/opensky)
-is the hands: overlay pointer, screen, click, and type. Opensky is installed
-on the PC. It is not vendored into this repository. Wake uses the installed
-Opensky app and its OS helpers. `opensky-cli` is not a wake path.
+is the hands: overlay pointer, screen, click, and type. Wake uses Opensky when it is installed.
+It is not vendored into this repository. Wake uses the installed Opensky app and
+its OS helpers. `opensky-cli` is not a wake path. Drive types the wake line, then
+presses Enter so the composer is submitted.
 
 Auto-Wake defaults on (`skywake`). Escalation is pure-code first, then
 Opensky, then the built-in Win32 SkyWake connector on Windows. Mac and Linux

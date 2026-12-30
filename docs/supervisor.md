@@ -202,10 +202,11 @@ sleeping or stuck IDE with real OS privileges on all three systems.
 
 [Opensky](https://github.com/saadkamal/opensky) is the SkyWake 1.0 hands: it
 sees the screen, flies the overlay pointer, and types into an allowlisted IDE
-window. TheDelegator remains the planner. Opensky is installed on the PC. It is
-not copied into this repository. Wake uses the installed Opensky app and the
-OS helpers Opensky already uses. `opensky-cli` stays unused for wake: that CLI
-is a model-driven agent with its own approval prompt.
+window. TheDelegator remains the planner. Wake uses Opensky when it is installed.
+It is not copied into this repository. Wake uses the installed Opensky app and
+the OS helpers Opensky already uses. `opensky-cli` stays unused for wake: that
+CLI is a model-driven agent with its own approval prompt. Drive types the wake
+line, then presses Enter so the composer is submitted.
 
 Wake is not optional when an IDE sticks and falls asleep. TheDelegator sniffs
 which IDEs are asleep, closed, idle, or silent, then wakes them:
@@ -215,7 +216,7 @@ which IDEs are asleep, closed, idle, or silent, then wakes them:
 3. On Windows, if Opensky is missing, the built-in Win32 SkyWake connector is
    the fallback.
 4. On Mac and Linux, Opensky is required. If it is missing, wake fails honestly
-   and says Opensky is required.
+   with `opensky_required`.
 
 A working IDE that stays silent for 3 minutes is treated as stuck and is woken
 the same way. Wake stays two-phase: `sent`, then `verified_awake` only after
