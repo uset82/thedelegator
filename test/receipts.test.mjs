@@ -419,3 +419,247 @@ test("UP6-05: wake telemetry is persisted per IDE and sent never claims verified
     r.cleanup();
   }
 });
+
+test("SL10-03: Opensky and Win32 SkyWake wake receipts carry pointerFlown and keep the wake tier", () => {
+  const r = room();
+  try {
+    const ctx = { repoRoot: r.root, storageDir: r.storageDir };
+    const a = assign(r.bus, { task: "G1" });
+    const t0 = Date.parse(a.timestamp) + 45_000;
+
+    // Opensky drive: the overlay pointer flew and the receipt records both that and the tier.
+    const opensky = recordWakeEvent(ctx, {
+      agent: "opencode",
+      taskId: "G1",
+      assignmentId: a.id,
+      tier: "opensky",
+      mode: "drive",
+      state: "sent",
+      detail: "Flew Opensky overlay pointer and delivered the wake line",
+      pointerFlown: true,
+      now: t0,
+    });
+    assert.equal(opensky.recorded, true);
+    assert.equal(opensky.event.state, "sent");
+    assert.equal(opensky.event.tier, "opensky", "the wake tier is preserved");
+    assert.equal(opensky.event.mode, "drive");
+    assert.equal(opensky.event.pointerFlown, true, "a delivered pointer flight is recorded");
+    assert.equal(opensky.lastWake.pointerFlown, true);
+    assert.equal(opensky.lastWake.tier, "opensky");
+    assert.equal(opensky.lastWake.state, "sent");
+    assert.equal(opensky.lastWake.verified, false, "pointerFlown does not imply verified_awake");
+
+    // Verification confirms the same sent wake: it inherits pointerFlown, tier and mode.
+    const verified = recordWakeEvent(ctx, {
+      agent: "opencode",
+      taskId: "G1",
+      assignmentId: a.id,
+      state: "verified_awake",
+      detail: "presence working after Opensky wake",
+      now: t0 + 1_000,
+    });
+    assert.equal(verified.recorded, true);
+    assert.equal(verified.event.pointerFlown, true, "verified_awake inherits the sent pointer flight");
+    assert.equal(verified.event.tier, "opensky", "verified_awake keeps the sent wake's tier");
+    assert.equal(verified.event.mode, "drive");
+    assert.equal(verified.lastWake.verified, true);
+    assert.equal(verified.lastWake.pointerFlown, true);
+    assert.equal(verified.lastWake.tier, "opensky");
+    assert.equal(verified.lastWake.attempts, 0, "verification still resets the retry budget");
+
+    // Win32 SkyWake fallback: drive also records the pointer flight and its tier.
+    const skywake = recordWakeEvent(ctx, {
+      agent: "antigravity",
+      taskId: "G1",
+      tier: "skywake-win32",
+      mode: "drive",
+      state: "sent",
+      detail: "Flew Win32 overlay pointer and submitted with Enter",
+      pointerFlown: true,
+      now: t0 + 2_000,
+    });
+    assert.equal(skywake.event.tier, "skywake-win32");
+    assert.equal(skywake.event.mode, "drive");
+    assert.equal(skywake.event.pointerFlown, true);
+    let summary = wakeSummaries(ctx).antigravity;
+    assert.equal(summary.state, "sent");
+    assert.equal(summary.tier, "skywake-win32");
+    assert.equal(summary.pointerFlown, true);
+    assert.equal(summary.attempts, 1);
+    assert.equal(summary.verified, false);
+
+    // Background mode and pure-code wakes never fly the pointer, even if a caller says true.
+    const background = recordWakeEvent(ctx, {
+      agent: "zcode",
+      taskId: "G1",
+      tier: "skywake",
+      mode: "background",
+      state: "sent",
+      pointerFlown: true,
+      now: t0 + 3_000,
+    });
+    assert.equal(background.event.tier, "skywake");
+    assert.equal(background.event.pointerFlown, false, "a background wake has no pointer flight");
+    const pure = recordWakeEvent(ctx, {
+      agent: "deepseek",
+      taskId: "G1",
+      tier: "pure-code",
+      mode: "pure-code",
+      state: "sent",
+      now: t0 + 4_000,
+    });
+    assert.equal(pure.event.tier, "pure-code");
+    assert.equal(pure.event.pointerFlown, false, "omitted pointerFlown is false, not assumed");
+
+    // Reading the persisted ledger keeps pointerFlown and tier on each receipt.
+    assert.deepEqual(
+      readWakeEvents(ctx, "opencode").map((ev) => [ev.state, ev.pointerFlown, ev.tier]),
+      [
+        ["sent", true, "opensky"],
+        ["verified_awake", true, "opensky"],
+      ],
+    );
+    assert.deepEqual(
+      readWakeEvents(ctx).map((ev) => [ev.agent, ev.tier, ev.pointerFlown]),
+      [
+        ["opencode", "opensky", true],
+        ["opencode", "opensky", true],
+        ["antigravity", "skywake-win32", true],
+        ["zcode", "skywake", false],
+        ["deepseek", "pure-code", false],
+      ],
+    );
+    summary = wakeSummaries(ctx).zcode;
+    assert.equal(summary.pointerFlown, false);
+    assert.equal(summary.tier, "skywake");
+    assert.equal(wakeSummaries(ctx).deepseek.pointerFlown, false);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("SL10-03: dry-run, mouse abort and failed wakes never claim pointerFlown true", () => {
+  const r = room();
+  try {
+    const ctx = { repoRoot: r.root, storageDir: r.storageDir };
+    const t0 = Date.parse("2026-12-30T12:00:00.000Z");
+
+    // Dry-run held for missing OS privilege: deferred, dry-run tier, no pointer flight.
+    const dry = recordWakeEvent(ctx, {
+      agent: "opencode",
+      taskId: "G1",
+      tier: "dry-run",
+      mode: "dry-run",
+      state: "deferred",
+      detail: "Missing OS privileges: gnome_portal_remote_interaction",
+      pointerFlown: true,
+      now: t0,
+    });
+    assert.equal(dry.event.state, "deferred");
+    assert.equal(dry.event.tier, "dry-run");
+    assert.equal(dry.event.mode, "dry-run");
+    assert.equal(dry.event.pointerFlown, false, "a dry-run must not claim pointerFlown true");
+    assert.equal(dry.lastWake.pointerFlown, false);
+    assert.equal(dry.lastWake.verified, false);
+    assert.equal(dry.lastWake.attempts, 0, "a deferred dry-run is not an attempt");
+
+    // Even a dry-run tier mislabeled as sent cannot claim the pointer flew.
+    const drySent = recordWakeEvent(ctx, {
+      agent: "workbuddy",
+      taskId: "G1",
+      tier: "dry-run",
+      mode: "dry-run",
+      state: "sent",
+      pointerFlown: true,
+      now: t0 + 500,
+    });
+    assert.equal(drySent.event.tier, "dry-run");
+    assert.equal(drySent.event.pointerFlown, false);
+
+    // User mouse/key abort on Opensky: the composite reports failed; never pointerFlown true.
+    const abort = recordWakeEvent(ctx, {
+      agent: "opencode",
+      taskId: "G1",
+      tier: "opensky",
+      mode: "drive",
+      state: "failed",
+      detail: "Aborted Opensky pointer flight immediately on user input.",
+      pointerFlown: true,
+      now: t0 + 1_000,
+    });
+    assert.equal(abort.event.state, "failed");
+    assert.equal(abort.event.tier, "opensky");
+    assert.equal(abort.event.pointerFlown, false, "an aborted wake must not claim pointerFlown true");
+    assert.equal(abort.lastWake.pointerFlown, false);
+    assert.equal(abort.lastWake.verified, false);
+    assert.equal(abort.lastWake.attempts, 1, "a failed wake still counts as an attempt");
+
+    // A failed/aborted Opensky wake after the overlay partly flew (same_target_failed,
+    // type_failed, enter_failed, enter_not_accepted) is still not a pointerFlown receipt.
+    const partialAbort = recordWakeEvent(ctx, {
+      agent: "grok",
+      taskId: "G1",
+      tier: "opensky",
+      mode: "drive",
+      state: "failed",
+      detail: "Target IDE lost foreground focus before Enter; aborted submit.",
+      pointerFlown: true,
+      now: t0 + 1_500,
+    });
+    assert.equal(partialAbort.event.pointerFlown, false);
+    assert.equal(partialAbort.lastWake.pointerFlown, false);
+
+    // Win32 SkyWake deferred because the user is moving the mouse: no pointer flight.
+    const skyAbort = recordWakeEvent(ctx, {
+      agent: "zcode",
+      taskId: "G1",
+      tier: "skywake-win32",
+      mode: "drive",
+      state: "deferred",
+      detail: "Deferred SkyWake while user is moving mouse.",
+      pointerFlown: true,
+      now: t0 + 2_000,
+    });
+    assert.equal(skyAbort.event.state, "deferred");
+    assert.equal(skyAbort.event.tier, "skywake-win32");
+    assert.equal(skyAbort.event.pointerFlown, false);
+    assert.equal(skyAbort.lastWake.pointerFlown, false);
+    assert.equal(skyAbort.lastWake.attempts, 0, "a deferred mouse abort is not an attempt");
+
+    // An aborted/dry-run wake never becomes verified_awake; there was no sent wake to confirm.
+    assert.throws(
+      () => recordWakeEvent(ctx, { agent: "opencode", taskId: "G1", state: "verified_awake", now: t0 + 3_000 }),
+      /no earlier sent wake/i,
+    );
+
+    // A genuine non-pointer wake keeps verified_awake honest without inventing pointerFlown.
+    const pureSent = recordWakeEvent(ctx, {
+      agent: "antigravity",
+      taskId: "G1",
+      tier: "pure-code",
+      mode: "pure-code",
+      state: "sent",
+      now: t0 + 4_000,
+    });
+    assert.equal(pureSent.event.pointerFlown, false);
+    const pureVerified = recordWakeEvent(ctx, { agent: "antigravity", taskId: "G1", state: "verified_awake", now: t0 + 5_000 });
+    assert.equal(pureVerified.event.pointerFlown, false, "verified_awake inherits false when no pointer flew");
+    assert.equal(pureVerified.lastWake.verified, true);
+    assert.equal(pureVerified.lastWake.pointerFlown, false);
+    assert.equal(pureVerified.lastWake.tier, "pure-code");
+
+    const sums = wakeSummaries(ctx);
+    assert.equal(sums.opencode.state, "failed");
+    assert.equal(sums.opencode.pointerFlown, false);
+    assert.equal(sums.opencode.tier, "opensky");
+    assert.equal(sums.opencode.verified, false);
+    assert.equal(sums.grok.pointerFlown, false);
+    assert.equal(sums.workbuddy.tier, "dry-run");
+    assert.equal(sums.workbuddy.pointerFlown, false);
+    assert.equal(sums.zcode.attempts, 0);
+    assert.equal(sums.zcode.pointerFlown, false);
+    assert.equal(readWakeEvents(ctx).filter((ev) => ev.pointerFlown === true).length, 0, "no receipt claims a pointer flight");
+  } finally {
+    r.cleanup();
+  }
+});
