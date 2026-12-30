@@ -42,7 +42,7 @@ import { createEngineEnvelope, dispatchEngineEnvelope, listenEngineNodeOnce } fr
 import { initDevice, pairDevice } from "../lib/device-transport.mjs";
 import { recordReceipt } from "../lib/receipts.mjs";
 import {
-  DEFAULT_REASONS,
+  REASONS,
   SILENT_AFTER_AWAKE_MS,
   TOOL_RUNNING_STUCK_MS,
   WAKE_SCHEDULE_MS,
@@ -111,6 +111,7 @@ function pretendEngine(overrides = {}) {
         system: "windows",
         systemLabel: "Windows",
         pc: "PC-TEST",
+        windowOpen: true,
         agent,
         ide,
         at: new Date().toISOString(),
@@ -130,7 +131,7 @@ function pretendEngine(overrides = {}) {
       })),
     skywakeFlights: overrides.skywakeFlights ?? (() => ({ now: [], last: {} })),
     stopFlight: overrides.stopFlight ?? (() => ({ stopped: 0 })),
-    REASONS: overrides.REASONS ?? DEFAULT_REASONS,
+    REASONS: overrides.REASONS ?? REASONS,
     buildSafeWakeText: overrides.buildSafeWakeText ?? ((who, duty) => `[TheDelegator] ${who}: ${duty ?? "wake up"}`),
   };
 }
@@ -1324,39 +1325,34 @@ test("SW20-04: SkyWake first; pure code only as the reserve; never a hidden copy
   assert.equal(rec.nextTryAt, new Date(at + 60_000).toISOString());
 
   // 2) Reasons that mean the window is open never start a hidden copy.
-  for (const reason of ["user_active", "draft_waiting", "busy", "changed", "no_way", "not_in_front", "no_chat_box", "not_sent", "asks", "denied", "forbidden", "stopped", "failed"]) {
-    const engine = pretendEngine({ skywakeFly: async () => ({ ok: false, sent: false, reason, detail: `pretend ${reason}`, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false }) });
+  for (const reason of ["user_active", "draft_waiting", "busy", "changed", "no_way", "not_in_front", "no_chat_box", "not_sent", "asks", "denied", "forbidden", "stopped", "failed", "screen_locked"]) {
+    const engine = pretendEngine({ skywakeFly: async () => ({ ok: false, sent: false, reason, detail: `pretend ${reason}`, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true }) });
     const res = await wake(ctx, "workbuddy", { engine, now: at + 1, dutyKey: `d:${reason}`, taskId: "W1", pureCodeOpts });
     assert.equal(res.ok, false);
     assert.equal(spawned.length, 0, `${reason} must never start a hidden --resume copy`);
     assert.equal(res.reason, reason);
-    assert.equal(res.state, DEFAULT_REASONS[reason].counts ? "failed" : "deferred");
+    assert.equal(res.state, REASONS[reason].counts ? "failed" : "deferred");
   }
 
   // 3) window_closed -> the pure-code reserve is allowed (and really spawns its CLI).
-  const closed = await wake(ctx, "workbuddy", { engine: pretendEngine({ skywakeFly: async () => ({ ok: false, sent: false, reason: "window_closed", detail: "No such window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }) }), now: at + 10, dutyKey: "closed:1", taskId: "W1", pureCodeOpts });
+  const closed = await wake(ctx, "workbuddy", { engine: pretendEngine({ skywakeFly: async () => ({ ok: false, sent: false, reason: "window_closed", detail: "No such window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: false }) }), now: at + 10, dutyKey: "closed:1", taskId: "W1", pureCodeOpts });
   assert.equal(closed.ok, true);
   assert.equal(closed.state, "sent");
   assert.equal(closed.tier, "pure-code");
   assert.equal(spawned.length, 1, "a closed window may fall back to the pure-code reserve");
 
   // 4) not_allowed with the window still open -> NO pure-code fallback.
-  let lookMode = "open";
+  let windowOpen = true;
   const notAllowed = pretendEngine({
-    skywakeFly: async (_c, { mode }) =>
-      mode === "look"
-        ? lookMode === "open"
-          ? { ok: true, sent: false, flew: false, way: "direct", detail: "Window is open", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }
-          : { ok: false, sent: false, reason: "window_closed", detail: "No such window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }
-        : { ok: false, sent: false, reason: "not_allowed", detail: "The system won't allow it", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" },
+    skywakeFly: async () => ({ ok: false, sent: false, reason: "not_allowed", detail: "The system won't allow it", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen }),
   });
   const blocked = await wake(ctx, "workbuddy", { engine: notAllowed, now: at + 20, dutyKey: "na:open", taskId: "W1", pureCodeOpts });
   assert.equal(blocked.ok, false);
   assert.equal(blocked.reason, "not_allowed");
   assert.equal(spawned.length, 1, "not_allowed with an open window must not start a hidden copy");
 
-  // 5) not_allowed and the look proves the window is closed -> pure-code reserve allowed.
-  lookMode = "closed";
+  // 5) not_allowed and windowOpen === false -> pure-code reserve allowed.
+  windowOpen = false;
   const allowed = await wake(ctx, "workbuddy", { engine: notAllowed, now: at + 30, dutyKey: "na:closed", taskId: "W1", pureCodeOpts });
   assert.equal(allowed.ok, true);
   assert.equal(allowed.tier, "pure-code");
@@ -1367,8 +1363,8 @@ test("SW20-04: SkyWake first; pure code only as the reserve; never a hidden copy
   const pureLookOpen = pretendEngine({
     skywakeFly: async (_c, { mode }) =>
       mode === "look"
-        ? { ok: true, sent: false, flew: false, way: "direct", detail: "Window is open", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }
-        : { ok: false, sent: false, reason: "not_allowed", detail: "pure-code mode must not wake", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" },
+        ? { ok: true, sent: false, flew: false, way: "direct", detail: "Window is open", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true }
+        : { ok: false, sent: false, reason: "not_allowed", detail: "pure-code mode must not wake", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true },
   });
   const pureBlocked = await wake(ctx, "workbuddy", { engine: pureLookOpen, now: at + 40, dutyKey: "pc:open", taskId: "W1", pureCodeOpts });
   assert.equal(pureBlocked.ok, false);
@@ -1378,7 +1374,7 @@ test("SW20-04: SkyWake first; pure code only as the reserve; never a hidden copy
 
   // 7) pure-code mode with a closed window does start the reserve.
   const pureLookClosed = pretendEngine({
-    skywakeFly: async () => ({ ok: false, sent: false, reason: "window_closed", detail: "No such window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }),
+    skywakeFly: async () => ({ ok: false, sent: false, reason: "window_closed", detail: "No such window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: false }),
   });
   const pureOk = await wake(ctx, "workbuddy", { engine: pureLookClosed, now: at + 50, dutyKey: "pc:closed", taskId: "W1", pureCodeOpts });
   assert.equal(pureOk.ok, true);
@@ -1389,7 +1385,7 @@ test("SW20-04: SkyWake first; pure code only as the reserve; never a hidden copy
   noteWindow(ctx, { agent: "opencode", session: "ses_sw20", turn: "idle", serverUrl: "http://127.0.0.1:4096" });
   const httpCalls = [];
   let opencodeSpawn = 0;
-  const ocEngine = pretendEngine({ skywakeFly: async () => ({ ok: false, sent: false, reason: "user_active", detail: "You are using the window", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }) });
+  const ocEngine = pretendEngine({ skywakeFly: async () => ({ ok: false, sent: false, reason: "user_active", detail: "You are using the window", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true }) });
   const ocPureOpts = {
     home: join(project.root, ".no-home-oc"),
     env: { PATH: "" },
@@ -1470,7 +1466,7 @@ test("SW20-04: tries follow 1, 2, 5, 10 then every 15 minutes; one warning after
   noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
   assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "Wake schedule task" });
   const engine = pretendEngine({
-    skywakeFly: async () => ({ ok: false, sent: false, reason: "no_chat_box", detail: "Its chat box wasn't found", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false }),
+    skywakeFly: async () => ({ ok: false, sent: false, reason: "no_chat_box", detail: "Its chat box wasn't found", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true }),
   });
   const t0 = Date.now() + 60_000;
   const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 15_000, engine });
@@ -1510,7 +1506,7 @@ test("SW20-04: tries follow 1, 2, 5, 10 then every 15 minutes; one warning after
   assert.equal(warnings.length, 1, "one warning after 3 failed tries");
   assert.match(warnings[0].content, /ada/i);
   assert.match(warnings[0].content, /Its chat box wasn't found/);
-  assert.match(warnings[0].content, /Open its chat box/);
+  assert.match(warnings[0].content, /Open its chat/);
   assert.equal(warnings[0].metadata.kind, "warning");
 
   // Still open: tries continue after 5, 10 and then every 15 minutes; warning stays one.
@@ -1546,7 +1542,7 @@ test("SW20-04: non-counting reasons try at the next look; screen_locked retries 
   const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
   noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
   assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "Non-counting reasons task" });
-  let result = { ok: false, sent: false, reason: "user_active", detail: "You are using that window", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" };
+  let result = { ok: false, sent: false, reason: "user_active", detail: "You are using that window", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
   const engine = pretendEngine({ skywakeFly: async () => ({ ...result }) });
   const t0 = Date.now() + 60_000;
   const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 15_000, engine });
@@ -1604,9 +1600,9 @@ test("SW20-04: awake only when the IDE saw, confirmed or answered that task; sil
   let sends = 0;
   const engine = pretendEngine({
     skywakeFly: async (_c, { mode }) => {
-      if (mode !== "wake") return { ok: true, sent: false, flew: false, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" };
+      if (mode !== "wake") return { ok: true, sent: false, flew: false, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
       sends++;
-      return { ok: true, sent: true, flew: true, pointerFlown: true, way: "direct", detail: "Wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" };
+      return { ok: true, sent: true, flew: true, pointerFlown: true, way: "direct", detail: "Wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
     },
   });
   const t0 = Date.now() + 60_000;
@@ -1695,7 +1691,7 @@ test("SW20-04: an IDE with a running tool is given 15 minutes before the Pulse W
   const engine = pretendEngine({
     skywakeFly: async (_c, { mode }) => {
       if (mode === "wake") calls.push(mode);
-      return { ok: true, sent: mode === "wake", flew: mode === "wake", pointerFlown: mode === "wake", way: "direct", detail: "wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" };
+      return { ok: true, sent: mode === "wake", flew: mode === "wake", pointerFlown: mode === "wake", way: "direct", detail: "wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
     },
   });
   const run = (at) => pulseIdleAgents({ ...p.now(), now: at, stuckWorkingMs: 3 * 60_000, engine });
