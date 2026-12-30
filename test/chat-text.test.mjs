@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mentionsIn, partName, whoGets } from "../lib/mentions.mjs";
 import { read, readLine, shorten } from "../templates/ui/chat-text.js";
-import { WAKE_HELP } from "../templates/ui/chat-screens.js";
+import { WAKE_HELP, WAKE_TIER_SAY } from "../templates/ui/chat-screens.js";
 
 const kinds = (text) => read(text).map((b) => b.kind);
 
@@ -113,4 +113,16 @@ test("the Auto-wake helper copy is one plain line and says Auto-Wake is on by de
   assert.equal(blocks[0].kind, "text");
   assert.equal(blocks[0].line, WAKE_HELP, "no markdown, links or code change the copy");
   assert.equal(shorten(blocks), null, "short enough to never be folded");
+});
+
+test("last-wake tier labels stay plain text and cover the four SkyWake 1.0 tiers", () => {
+  assert.deepEqual(Object.keys(WAKE_TIER_SAY), ["pure-code", "opensky", "skywake", "dry-run"]);
+  for (const [tier, say] of Object.entries(WAKE_TIER_SAY)) {
+    assert.equal(typeof say, "string", tier);
+    const blocks = read(say);
+    assert.equal(blocks.length, 1, tier);
+    assert.equal(blocks[0].kind, "text", tier);
+    assert.equal(blocks[0].line, say, tier);
+    assert.equal(shorten(blocks), null, tier);
+  }
 });

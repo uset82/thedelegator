@@ -908,3 +908,141 @@ test("Team member editor has Auto-wake, Test wake and Wake now; chats wake follo
   assert.ok(adaHead.some((n) => n.dataset?.act === "wake" && n.dataset?.agent === "ada"), "wake button shown for consented SkyWake");
   assert.ok(!walk(head({ ...uiChat, chat: "linus" }, view({ chat: "linus" }))).some((n) => n.dataset?.act === "wake"), "no wake button for manual-only member");
 });
+
+// ── SW10-04: SkyWake 1.0 engine status, OS privileges and last-wake tier ─────
+
+test("team view exposes SkyWake 1.0 status: Opensky, OS label, missing privileges and dry-run note", (t) => {
+  const { view } = start(t);
+
+  // Without a hub engine payload, the view still reports this PC's OS and a safe default.
+  const plain = view().team.skywakeEngine;
+  assert.ok(plain, "skywakeEngine is always present on team");
+  assert.equal(typeof plain.openskyInstalled, "boolean");
+  assert.ok(["Windows", "macOS", "Linux"].includes(plain.osLabel), plain.osLabel);
+  assert.equal(plain.platform, process.platform);
+  assert.equal(plain.privileges.ok, true);
+  assert.equal(plain.note, "");
+  assert.equal(plain.dryRun, false);
+
+  // Missing privileges keep wake in dry-run with a plain-language note naming them.
+  const mac = view({
+    skywakeEngine: {
+      openskyInstalled: true,
+      platform: "darwin",
+      osLabel: "macOS",
+      sessionType: "aqua",
+      privileges: { ok: false, granted: ["Screen Recording"], missing: ["Accessibility", "Screen Recording"], remediation: "Allow Opensky.app in System Settings, Privacy and Security." },
+    },
+  }).team.skywakeEngine;
+  assert.equal(mac.openskyInstalled, true);
+  assert.equal(mac.openskySay, "Opensky ready");
+  assert.equal(mac.osLabel, "macOS");
+  assert.equal(mac.sessionType, "aqua");
+  assert.equal(mac.privileges.ok, false);
+  assert.deepEqual(mac.privileges.missing, ["Accessibility", "Screen Recording"]);
+  assert.equal(mac.dryRun, true);
+  assert.match(mac.note, /dry-run/);
+  assert.match(mac.note, /Accessibility/);
+  assert.match(mac.note, /System Settings/);
+
+  // An OS label is derived from the platform when the hub omits it; absent Opensky is named plainly.
+  const linux = view({ skywakeEngine: { openskyInstalled: false, platform: "linux", privileges: { ok: false, missing: ["xdotool"] } } }).team.skywakeEngine;
+  assert.equal(linux.osLabel, "Linux");
+  assert.equal(linux.openskySay, "Opensky not installed");
+  assert.equal(linux.dryRun, true);
+  assert.match(linux.note, /xdotool/);
+
+  // Windows with privileges on: wake may leave dry-run.
+  const win = view({ skywakeEngine: { openskyInstalled: true, platform: "win32", privileges: { ok: true, granted: ["UI Automation"], missing: [] } } }).team.skywakeEngine;
+  assert.equal(win.osLabel, "Windows");
+  assert.equal(win.dryRun, false);
+  assert.equal(win.note, "");
+
+  // The hub may hand the engine status over in a status bag instead of the skywakeEngine option.
+  const viaStatus = view({ status: { skywakeEngine: { openskyInstalled: true, platform: "linux", privileges: { ok: true, granted: [], missing: [] } } } }).team.skywakeEngine;
+  assert.equal(viaStatus.osLabel, "Linux");
+  assert.equal(viaStatus.openskyInstalled, true);
+});
+
+test("each member exposes lastWakeTier from attached status or the newest wake record", (t) => {
+  const { view, root } = start(t);
+  for (const m of view().team.members) assert.equal(m.lastWakeTier, null);
+
+  const wakes = join(root, ".delegator", "supervision", "wakes");
+  mkdirSync(wakes, { recursive: true });
+  writeJson(join(wakes, "ada.json"), {
+    events: [
+      { state: "sent", tier: "pure-code", at: "2026-01-01T00:00:00Z" },
+      { state: "sent", tier: "opensky", at: "2026-01-01T00:02:00Z" },
+    ],
+  });
+  writeJson(join(wakes, "grace.json"), { state: "sent", tier: "skywake", dryRun: true, at: "2026-01-01T00:03:00Z" });
+  writeJson(join(wakes, "linus.json"), { events: [{ state: "sent", tier: "skywake-win32", at: "2026-01-01T00:04:00Z" }] });
+
+  let members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
+  assert.equal(members.ada.lastWakeTier, "opensky");
+  assert.equal(members.grace.lastWakeTier, "dry-run");
+  assert.equal(members.linus.lastWakeTier, "skywake");
+
+  // Hub status wins over the file, and a dry-run test wake is named dry-run.
+  members = Object.fromEntries(
+    view({
+      wakeStatus: {
+        ada: { lastWakeTier: "pure-code" },
+        grace: { lastWakeTier: "opensky" },
+        linus: { lastWake: { state: "sent", tier: "pure-code", dryRun: true } },
+      },
+    }).team.members.map((m) => [m.name, m]),
+  );
+  assert.equal(members.ada.lastWakeTier, "pure-code");
+  assert.equal(members.grace.lastWakeTier, "opensky");
+  assert.equal(members.linus.lastWakeTier, "dry-run");
+});
+
+test("Team screen shows SkyWake 1.0 status, missing privileges and each member's last-wake tier", (t) => {
+  domStub();
+  const { view, root } = start(t);
+  const wakes = join(root, ".delegator", "supervision", "wakes");
+  mkdirSync(wakes, { recursive: true });
+  writeJson(join(wakes, "ada.json"), { events: [{ state: "sent", tier: "opensky", at: "2026-01-01T00:01:00Z" }] });
+
+  const v = view({
+    skywakeEngine: {
+      openskyInstalled: true,
+      platform: "linux",
+      sessionType: "wayland",
+      privileges: { ok: false, granted: [], missing: ["Remote desktop portal"], remediation: "Allow remote interaction in the desktop portal." },
+    },
+  });
+  const ui = { editing: "ada", sure: null, wrong: null, dark: false, open: new Set(), shut: new Set(), found: {}, task: null };
+  const nodes = walk(teamPage(ui, v, { ides: [], tools: {} }));
+
+  const bar = nodes.find((n) => n.dataset?.what === "skywake-engine");
+  assert.ok(bar, "SkyWake 1.0 status card is on #team");
+  const barText = walk(bar).map((n) => n.textContent).join(" | ");
+  assert.match(barText, /SkyWake 1\.0/);
+  assert.match(barText, /Opensky ready/);
+  assert.match(barText, /Linux/);
+  assert.match(barText, /wayland/);
+  assert.match(barText, /Missing privileges/);
+  assert.match(barText, /Remote desktop portal/);
+  assert.match(barText, /dry-run/);
+
+  // The member editor shows the last-wake tier next to Auto-wake / Test wake / Wake now.
+  const form = nodes.find((n) => n.nodeName === "FORM" && n.attributes?.["data-submit"] === "save-member" && n.dataset?.name === "ada");
+  const formNodes = walk(form);
+  assert.ok(formNodes.some((n) => n.attributes?.class === "chip wake-last-tier" && n.textContent === "Last wake: Opensky"));
+  assert.ok(formNodes.some((n) => n.nodeName === "SELECT" && n.attributes?.["data-change"] === "wake-mode" && n.dataset?.agent === "ada"), "Auto-wake select still there");
+  assert.ok(formNodes.some((n) => n.dataset?.act === "test-wake" && n.textContent === "Test wake"));
+  assert.ok(formNodes.some((n) => n.dataset?.act === "wake" && n.textContent === "Wake now"));
+
+  // Privileges ready shows no dry-run warning.
+  const okV = view({ skywakeEngine: { openskyInstalled: false, platform: "win32", privileges: { ok: true, granted: ["UI Automation"], missing: [] } } });
+  const okNodes = walk(teamPage({ ...ui, editing: null }, okV, { ides: [], tools: {} }));
+  const okBar = okNodes.find((n) => n.dataset?.what === "skywake-engine");
+  const okText = walk(okBar).map((n) => n.textContent).join(" | ");
+  assert.match(okText, /Windows/);
+  assert.match(okText, /Opensky not installed/);
+  assert.match(okText, /OS privileges ready/);
+  assert.doesNotMatch(okText, /dry-run/);
+});

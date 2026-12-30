@@ -1596,6 +1596,21 @@ option {
   font: var(--note);
   color: var(--muted);
 }
+.skywake-bar small {
+  display: block;
+  font: var(--note);
+  color: var(--muted);
+}
+.skywake-missing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.wake-note {
+  font: var(--note);
+  color: var(--muted);
+}
 .how {
   display: grid;
   gap: 6px;

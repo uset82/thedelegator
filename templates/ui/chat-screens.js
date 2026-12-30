@@ -865,6 +865,9 @@ const WAKE = [
 /** What the Auto-wake selector explains under it on the Team screen. */
 export const WAKE_HELP = "Auto-wake is on by default: pure code resumes its session first, and SkyWake can use its window as a fallback. Choose Manual only to opt out.";
 
+/** How the Team screen names the tier a member's last wake went through. */
+export const WAKE_TIER_SAY = Object.freeze({ "pure-code": "Pure code", opensky: "Opensky", skywake: "SkyWake", "dry-run": "Dry run" });
+
 export const segments = (name, value, options, change, label) => h("div", { class: "segments", role: "radiogroup", "aria-label": label }, options.map(([id, say]) => h("label", null, h("input", { type: "radio", name, value: id, checked: id === value, "data-change": change }), h("span", null, say))));
 
 function memberRow(ui, v, extra, m) {
@@ -895,6 +898,7 @@ function memberRow(ui, v, extra, m) {
             "p",
             { class: "wake-tier" },
             h("span", { class: "badge" }, m.wakeTierSay || connection.say),
+            m.lastWakeTier && h("span", { class: "chip wake-last-tier" }, `Last wake: ${WAKE_TIER_SAY[m.lastWakeTier] ?? m.lastWakeTier}`),
             m.lastWake && h("small", { class: "wake-last" }, m.lastWake),
           ),
           h("div", { class: "acts" }, button("test-wake", "Test wake", { agent: m.name }), button("wake", "Wake now", { agent: m.name })),
@@ -927,6 +931,32 @@ function reaBar(ui, v) {
   );
 }
 
+/** SkyWake 1.0 on the Team screen: Opensky, this PC's OS, and the privileges live wake needs. */
+function skywakeBar(team) {
+  const engine = team?.skywakeEngine;
+  if (!engine) return null;
+  const priv = engine.privileges ?? {};
+  const missing = Array.isArray(priv.missing) ? priv.missing : [];
+  const ok = priv.ok !== false;
+  return h(
+    "section",
+    { class: `card box-note skywake-bar${ok ? "" : " is-dry-run"}`, data: { what: "skywake-engine" } },
+    h(
+      "p",
+      null,
+      icon(ok ? "device-desktop" : "alert-circle", ok ? "" : "is-needs-you"),
+      h(
+        "span",
+        null,
+        `SkyWake 1.0 · ${engine.openskySay ?? (engine.openskyInstalled ? "Opensky ready" : "Opensky not installed")} · ${engine.osLabel}${engine.sessionType ? ` (${engine.sessionType})` : ""}`,
+        h("small", null, ok ? "OS privileges ready." : "Wake stays dry-run until the missing privileges are granted."),
+      ),
+    ),
+    !ok && h("p", { class: "skywake-missing" }, h("span", { class: "badge" }, "Missing privileges"), missing.length ? missing.map((name) => h("span", { class: "chip" }, name)) : h("span", { class: "chip" }, "OS privileges")),
+    !ok && engine.note && h("p", { class: "wake-note" }, engine.note),
+  );
+}
+
 export function teamPage(ui, v, extra) {
   const { team } = v;
   const names = team.members.map((m) => [m.name, m.show]);
@@ -938,6 +968,7 @@ export function teamPage(ui, v, extra) {
     h("header", { class: "sheet-head" }, menuButton(), h("h1", null, "Team"), lookButton(ui)),
     h("p", { class: "lead" }, team.members.length ? "You choose who leads and who does what. A change counts at each IDE's next step." : "Add the IDEs you work with. Then you choose who leads and who does what."),
     reaBar(ui, v),
+    skywakeBar(team),
     team.notice && h("section", { class: "card box-note" }, h("p", null, icon("alert-circle", "is-needs-you"), h("span", null, "agents.manifest.json was changed outside this page. It says ", team.notice.changes, ". Your choice counts until you accept that.")), h("div", { class: "acts" }, strong("team-file", "Keep my choice", { file: "keep" }), button("team-file", "Use what the file says", { file: "accept" }))),
     team.older && h("section", { class: "card box-note" }, h("p", null, icon("info-circle"), h("span", null, team.older)), h("div", { class: "acts" }, button("keep-lead", `Keep ${names.find(([n]) => n === team.lead)?.[1] ?? team.lead}`, { lead: team.lead }))),
     team.seat && h("section", { class: "card box-note" }, h("p", null, icon("info-circle"), h("span", null, team.seat))),

@@ -146,3 +146,13 @@ test("the Auto-wake copy stays plain words and names the opt-out", () => {
   assert.match(src, /pick\("wakeMode", m\.wakeMode \?\? "skywake"/, "the Auto-wake selector defaults to skywake");
   for (const label of ["Manual only", "Pure code first", "Pure code + SkyWake window fallback"]) assert.ok(src.includes(label), label);
 });
+
+test("SkyWake 1.0 status stays plain words and reuses existing icons", () => {
+  const src = text("chat-screens.js");
+  assert.match(src, /SkyWake 1\.0/);
+  assert.match(src, /Wake stays dry-run until the missing privileges are granted/);
+  assert.match(src, /Missing privileges/);
+  assert.match(src, /icon\(ok \? "device-desktop" : "alert-circle"/, "the SkyWake bar uses the existing desktop and alert icons");
+  for (const name of ["device-desktop", "alert-circle"]) assert.ok(text("icons.svg").includes(`id="${name}"`), name);
+  assert.doesNotMatch(src, /skywake-logo|skywake-mouse|mouse-fly/i, "no new SkyWake logo or mouse art is added");
+});

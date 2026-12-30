@@ -575,6 +575,7 @@ const teamChange = (change) => act("/api/team", { change }, { at: "team", done: 
 function wakeVia(tier) {
   const t = String(tier ?? "").trim().toLowerCase();
   if (!t) return "";
+  if (["opensky", "skywake-opensky", "opensky-controls"].includes(t) || t.includes("opensky")) return " via Opensky";
   if (["skywake", "sky-wake", "skywake-win32", "tier-3", "tier3", "win32", "uia"].includes(t)) return " via SkyWake";
   if (["pure-code", "purecode", "tier-2", "tier2", "ide-wake"].includes(t)) return " via pure-code";
   if (["codex-app-server", "codex"].includes(t)) return " via Codex app-server";
