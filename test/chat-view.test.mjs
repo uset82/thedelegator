@@ -1031,15 +1031,16 @@ test("Team screen shows SkyWake 1.0 status, missing privileges and each member's
   const wakes = join(root, ".delegator", "supervision", "wakes");
   mkdirSync(wakes, { recursive: true });
   writeJson(join(wakes, "ada.json"), { events: [{ state: "sent", tier: "opensky", at: "2026-01-01T00:01:00Z" }] });
+  writeJson(join(wakes, "grace.json"), { events: [{ state: "sent", tier: "skywake", dryRun: true, at: "2026-01-01T00:02:00Z" }] });
+  writeJson(join(wakes, "linus.json"), { events: [{ state: "sent", tier: "pure-code", at: "2026-01-01T00:03:00Z" }] });
 
-  const v = view({
-    skywakeEngine: {
-      openskyInstalled: true,
-      platform: "linux",
-      sessionType: "wayland",
-      privileges: { ok: false, granted: [], missing: ["Remote desktop portal"], remediation: "Allow remote interaction in the desktop portal." },
-    },
-  });
+  const engine = {
+    openskyInstalled: true,
+    platform: "linux",
+    sessionType: "wayland",
+    privileges: { ok: false, granted: [], missing: ["Remote desktop portal"], remediation: "Allow remote interaction in the desktop portal." },
+  };
+  const v = view({ skywakeEngine: engine });
   const ui = { editing: "ada", sure: null, wrong: null, dark: false, open: new Set(), shut: new Set(), found: {}, task: null };
   const nodes = walk(teamPage(ui, v, { ides: [], tools: {} }));
 
@@ -1054,15 +1055,48 @@ test("Team screen shows SkyWake 1.0 status, missing privileges and each member's
   assert.match(barText, /Remote desktop portal/);
   assert.match(barText, /dry-run/);
 
+  // The SkyWake card shows the original SkyWake mark, and keeps the alert icon when privileges are missing.
+  const markOf = (root) => walk(root).find((n) => n.nodeName === "IMG" && n.attributes?.src === "/ui/logos/skywake.svg");
+  const barMark = markOf(bar);
+  assert.ok(barMark, "the SkyWake card shows /ui/logos/skywake.svg");
+  assert.equal(barMark.attributes.alt, "", "the mark is decorative; the words say what it is");
+  assert.equal(barMark.attributes.class, "wake-mark skywake-mark");
+  assert.ok(walk(bar).some((n) => n.nodeName === "USE" && n.attributes?.href === "/ui/icons.svg#alert-circle"), "missing privileges still show alert-circle");
+  assert.ok(!walk(bar).some((n) => n.nodeName === "USE" && n.attributes?.href === "/ui/icons.svg#device-desktop"), "the generic monitor icon is gone");
+
   // The member editor shows the last-wake tier next to Auto-wake / Test wake / Wake now.
   const form = nodes.find((n) => n.nodeName === "FORM" && n.attributes?.["data-submit"] === "save-member" && n.dataset?.name === "ada");
   const formNodes = walk(form);
-  assert.ok(formNodes.some((n) => n.attributes?.class === "chip wake-last-tier" && n.textContent === "Last wake: Opensky"));
+  const adaChip = formNodes.find((n) => n.attributes?.class === "chip wake-last-tier");
+  assert.equal(adaChip?.textContent, "Last wake: Opensky");
+  const chipMark = adaChip && markOf(adaChip);
+  assert.ok(chipMark, "an Opensky last-wake chip carries the same SkyWake mark");
+  assert.equal(chipMark.attributes.class, "wake-mark chip-mark");
   assert.ok(formNodes.some((n) => n.nodeName === "SELECT" && n.attributes?.["data-change"] === "wake-mode" && n.dataset?.agent === "ada"), "Auto-wake select still there");
   assert.ok(formNodes.some((n) => n.dataset?.act === "test-wake" && n.textContent === "Test wake"));
   assert.ok(formNodes.some((n) => n.dataset?.act === "wake" && n.textContent === "Wake now"));
 
-  // Privileges ready shows no dry-run warning.
+  // A SkyWake last-wake chip carries the mark too; Pure code and Dry run chips stay plain words.
+  const chipFor = (name, viewNow = v) => {
+    const page = walk(teamPage({ ...ui, editing: name }, viewNow, { ides: [], tools: {} }));
+    const memberForm = page.find((n) => n.nodeName === "FORM" && n.attributes?.["data-submit"] === "save-member" && n.dataset?.name === name);
+    const nodesOfForm = walk(memberForm);
+    return { nodes: nodesOfForm, chip: nodesOfForm.find((n) => n.attributes?.class === "chip wake-last-tier") };
+  };
+  const graceChip = chipFor("grace");
+  assert.equal(graceChip.chip?.textContent, "Last wake: Dry run", "a dry-run SkyWake test wake is named Dry run");
+  assert.ok(!markOf(graceChip.chip), "a Dry run chip has no SkyWake mark");
+  const linusChip = chipFor("linus");
+  assert.equal(linusChip.chip?.textContent, "Last wake: Pure code");
+  assert.ok(!markOf(linusChip.chip), "a Pure code chip has no SkyWake mark");
+
+  // A real SkyWake (not dry-run) wake carries the mark.
+  writeJson(join(wakes, "grace.json"), { events: [{ state: "sent", tier: "skywake", at: "2026-01-01T00:04:00Z" }] });
+  const graceLive = chipFor("grace", view({ skywakeEngine: engine }));
+  assert.equal(graceLive.chip?.textContent, "Last wake: SkyWake");
+  assert.ok(markOf(graceLive.chip), "a SkyWake last-wake chip carries the same SkyWake mark");
+
+  // Privileges ready shows no dry-run warning, keeps the mark, and drops the alert icon.
   const okV = view({ skywakeEngine: { openskyInstalled: false, platform: "win32", privileges: { ok: true, granted: ["UI Automation"], missing: [] } } });
   const okNodes = walk(teamPage({ ...ui, editing: null }, okV, { ides: [], tools: {} }));
   const okBar = okNodes.find((n) => n.dataset?.what === "skywake-engine");
@@ -1071,4 +1105,6 @@ test("Team screen shows SkyWake 1.0 status, missing privileges and each member's
   assert.match(okText, /Opensky not installed/);
   assert.match(okText, /OS privileges ready/);
   assert.doesNotMatch(okText, /dry-run/);
+  assert.ok(markOf(okBar), "the SkyWake mark stays when privileges are ready");
+  assert.ok(!walk(okBar).some((n) => n.nodeName === "USE" && n.attributes?.href === "/ui/icons.svg#alert-circle"), "no alert icon when privileges are ready");
 });

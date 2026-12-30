@@ -36,7 +36,7 @@ test("no emoji: icons are drawn, and words say what they mean", () => {
 
 test("no gradients, no blur, no capitals made by the style sheet", () => {
   for (const name of [...SHEETS, "theme.css"]) assert.doesNotMatch(css(name), /gradient\(|backdrop-filter|text-shadow|text-transform|font-variant:\s*small-caps|@import|url\((?!"fonts\/)/, name);
-  for (const name of ["mark.svg", "icons.svg"]) assert.doesNotMatch(text(name), /gradient|filter/i, name);
+  for (const name of ["mark.svg", "icons.svg", "logos/skywake.svg"]) assert.doesNotMatch(text(name), /gradient|filter/i, name);
 });
 
 test("colours, text sizes and corners only by their names", () => {
@@ -87,6 +87,10 @@ test("every icon and logo that is used is there", () => {
   assert.ok(used.length > 30);
   assert.deepEqual([...new Set(used)].filter((n) => !there.has(n)), []);
   for (const ide of ["claude_code", "codex", "antigravity", "cursor", "zcode", "workbuddy", "dsh"]) assert.ok(existsSync(join(UI, "logos", `${ide}.svg`)), ide);
+  // Every bundled logo the page points at is there, including the original SkyWake mark.
+  const localLogos = [...SCRIPTS, ...PAGES].flatMap((name) => [...text(name).matchAll(/\/ui\/logos\/([\w-]+)\.svg/g)].map((m) => m[1]));
+  assert.ok(localLogos.includes("skywake"), "the SkyWake mark is referenced from the page scripts");
+  for (const id of new Set(localLogos)) assert.ok(existsSync(join(UI, "logos", `${id}.svg`)), `/ui/logos/${id}.svg`);
 });
 
 test("what an IDE or a web page wrote never becomes part of the page", () => {
@@ -147,12 +151,26 @@ test("the Auto-wake copy stays plain words and names the opt-out", () => {
   for (const label of ["Manual only", "Pure code first", "Pure code + SkyWake window fallback"]) assert.ok(src.includes(label), label);
 });
 
-test("SkyWake 1.0 status stays plain words and reuses existing icons", () => {
+test("SkyWake 1.0 status shows the original SkyWake mark and keeps the alert icon", () => {
   const src = text("chat-screens.js");
   assert.match(src, /SkyWake 1\.0/);
   assert.match(src, /Wake stays dry-run until the missing privileges are granted/);
   assert.match(src, /Missing privileges/);
-  assert.match(src, /icon\(ok \? "device-desktop" : "alert-circle"/, "the SkyWake bar uses the existing desktop and alert icons");
-  for (const name of ["device-desktop", "alert-circle"]) assert.ok(text("icons.svg").includes(`id="${name}"`), name);
-  assert.doesNotMatch(src, /skywake-logo|skywake-mouse|mouse-fly/i, "no new SkyWake logo or mouse art is added");
+  assert.match(src, /WAKE_MARK_SRC = "\/ui\/logos\/skywake\.svg"/, "the SkyWake card points at the bundled original mark");
+  assert.match(src, /wakeMark\("skywake-mark"\)/, "the SkyWake card shows the mark in place of the monitor icon");
+  assert.match(src, /!ok && icon\("alert-circle"/, "missing privileges still show the alert icon");
+  assert.ok(text("icons.svg").includes('id="alert-circle"'), "alert-circle");
+  assert.doesNotMatch(src, /icon\("device-desktop"/, "the generic desktop monitor icon is replaced");
+  assert.match(src, /WAKE_TIERS_MARKED\.includes\(m\.lastWakeTier\) && wakeMark\("chip-mark"\)/, "Opensky and SkyWake last-wake chips carry the same mark");
+  assert.doesNotMatch(src, /skywake-mouse|mouse-fly/i, "no mouse art on the Team screen");
+});
+
+test("the SkyWake logo is an original mark, not borrowed brand art", () => {
+  const logo = text("logos/skywake.svg");
+  assert.match(logo, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 24 24"/, "a square 24 viewBox mark");
+  assert.match(logo, /<title>SkyWake<\/title>/);
+  assert.match(logo, /fill="#F7B844"/, "the sun is drawn in the mark's own amber");
+  assert.doesNotMatch(logo, /gradient|filter|script|onload|href="http|url\(/i, "no gradients, filters, scripts or outside links");
+  assert.ok(Buffer.byteLength(logo) < 1200, "small enough to ship with the page");
+  assert.doesNotMatch(logo, /chatgpt|openai|grok|xai|opensky|nimwing|anthropic|claude/i, "does not copy another product's logo");
 });

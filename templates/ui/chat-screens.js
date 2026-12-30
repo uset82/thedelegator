@@ -868,6 +868,11 @@ export const WAKE_HELP = "Auto-wake is on by default: pure code resumes its sess
 /** How the Team screen names the tier a member's last wake went through. */
 export const WAKE_TIER_SAY = Object.freeze({ "pure-code": "Pure code", opensky: "Opensky", skywake: "SkyWake", "dry-run": "Dry run" });
 
+/** The original SkyWake mark shipped with the page, and the tiers whose last wake carries it. */
+export const WAKE_MARK_SRC = "/ui/logos/skywake.svg";
+export const WAKE_TIERS_MARKED = Object.freeze(["opensky", "skywake"]);
+const wakeMark = (cls = "") => h("img", { class: `wake-mark ${cls}`.trim(), src: WAKE_MARK_SRC, alt: "" });
+
 export const segments = (name, value, options, change, label) => h("div", { class: "segments", role: "radiogroup", "aria-label": label }, options.map(([id, say]) => h("label", null, h("input", { type: "radio", name, value: id, checked: id === value, "data-change": change }), h("span", null, say))));
 
 function memberRow(ui, v, extra, m) {
@@ -898,7 +903,7 @@ function memberRow(ui, v, extra, m) {
             "p",
             { class: "wake-tier" },
             h("span", { class: "badge" }, m.wakeTierSay || connection.say),
-            m.lastWakeTier && h("span", { class: "chip wake-last-tier" }, `Last wake: ${WAKE_TIER_SAY[m.lastWakeTier] ?? m.lastWakeTier}`),
+            m.lastWakeTier && h("span", { class: "chip wake-last-tier" }, WAKE_TIERS_MARKED.includes(m.lastWakeTier) && wakeMark("chip-mark"), `Last wake: ${WAKE_TIER_SAY[m.lastWakeTier] ?? m.lastWakeTier}`),
             m.lastWake && h("small", { class: "wake-last" }, m.lastWake),
           ),
           h("div", { class: "acts" }, button("test-wake", "Test wake", { agent: m.name }), button("wake", "Wake now", { agent: m.name })),
@@ -944,7 +949,8 @@ function skywakeBar(team) {
     h(
       "p",
       null,
-      icon(ok ? "device-desktop" : "alert-circle", ok ? "" : "is-needs-you"),
+      wakeMark("skywake-mark"),
+      !ok && icon("alert-circle", "is-needs-you"),
       h(
         "span",
         null,

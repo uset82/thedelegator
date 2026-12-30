@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mentionsIn, partName, whoGets } from "../lib/mentions.mjs";
 import { read, readLine, shorten } from "../templates/ui/chat-text.js";
-import { WAKE_HELP, WAKE_TIER_SAY } from "../templates/ui/chat-screens.js";
+import { WAKE_HELP, WAKE_MARK_SRC, WAKE_TIER_SAY, WAKE_TIERS_MARKED } from "../templates/ui/chat-screens.js";
 
 const kinds = (text) => read(text).map((b) => b.kind);
 
@@ -125,4 +125,10 @@ test("last-wake tier labels stay plain text and cover the four SkyWake 1.0 tiers
     assert.equal(blocks[0].line, say, tier);
     assert.equal(shorten(blocks), null, tier);
   }
+});
+
+test("the SkyWake mark points at the bundled logo and only Opensky and SkyWake chips carry it", () => {
+  assert.equal(WAKE_MARK_SRC, "/ui/logos/skywake.svg");
+  assert.deepEqual([...WAKE_TIERS_MARKED], ["opensky", "skywake"]);
+  for (const tier of WAKE_TIERS_MARKED) assert.ok(tier in WAKE_TIER_SAY, tier);
 });

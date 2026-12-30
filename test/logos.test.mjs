@@ -5,8 +5,9 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { changeTeam } from "../lib/team.mjs";
 import { iconsIn, isSquareEnough, logoFile, logoUrl, rememberLogo, ensureLocalTeamLogos, ensureTeamLogos, needsTeamLogos } from "../lib/logos.mjs";
 import { chatView } from "../lib/chat-view.mjs";
@@ -174,4 +175,21 @@ test("VSC and VS Code members automatically get the official square VS Code vect
   assert.equal(hit.status, 200);
   assert.match(hit.headers["content-type"], /image\/svg\+xml/);
   assert.match(hit.text, /<svg\b/);
+});
+
+test("the original SkyWake mark ships as a bundled square logo and is served with the page", async (t) => {
+  const file = join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "ui", "logos", "skywake.svg");
+  assert.ok(existsSync(file), "templates/ui/logos/skywake.svg is bundled");
+  const svg = readFileSync(file, "utf8");
+  assert.match(svg, /viewBox="0 0 24 24"/);
+  assert.match(svg, /<title>SkyWake<\/title>/);
+  assert.doesNotMatch(svg, /gradient|filter|<script|href="http/i, "flat, self-contained vector mark");
+  assert.doesNotMatch(svg, /chatgpt|openai|grok|xai|opensky|nimwing/i, "original art, not a borrowed product logo");
+
+  const project = makeProject(t, { manifest: TEAM });
+  const hub = await startHub(t, project);
+  const hit = await hub.call("GET", "/ui/logos/skywake.svg");
+  assert.equal(hit.status, 200);
+  assert.match(hit.headers["content-type"], /image\/svg\+xml/);
+  assert.match(hit.text, /<title>SkyWake<\/title>/);
 });
