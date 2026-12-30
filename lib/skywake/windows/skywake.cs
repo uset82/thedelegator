@@ -722,6 +722,22 @@ namespace SkyWake
             r.focused = info.HasKeyboardFocus;
             r.writable = writable;
             r.value = r.secret ? null : (role == "field" ? (val ?? "") : null);
+            if (!r.secret && (role == "check" || role == "radio"))
+            {
+              object cp;
+              if (el.TryGetCachedPattern(TogglePattern.Pattern, out cp))
+              {
+                try { r.value = CheckValue((int)((TogglePattern)cp).Cached.ToggleState); } catch {}
+              }
+              if (r.value == null)
+              {
+                object sp2;
+                if (el.TryGetCachedPattern(SelectionItemPattern.Pattern, out sp2))
+                {
+                  try { r.value = ((SelectionItemPattern)sp2).Cached.IsSelected ? "on" : "off"; } catch {}
+                }
+              }
+            }
             r.native = new IntPtr(info.NativeWindowHandle);
             r.sx = (int)Math.Round(br.Left); r.sy = (int)Math.Round(br.Top);
             r.sw = (int)Math.Round(br.Width); r.sh = (int)Math.Round(br.Height);
@@ -924,15 +940,24 @@ namespace SkyWake
       public object left;
     }
 
+    static bool IsZeroWidth(char c) { return char.IsWhiteSpace(c) || c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\uFEFF'; }
     static bool IsEmptyText(string v)
     {
       if (string.IsNullOrEmpty(v)) return true;
-      foreach (char c in v)
-      {
-        if (!char.IsWhiteSpace(c) && c != '\u200B' && c != '\u200C' && c != '\u200D' && c != '\uFEFF') return false;
-      }
+      foreach (char c in v) if (!IsZeroWidth(c)) return false;
       return true;
     }
+    static string NormText(string s)
+    {
+      if (s == null) return "";
+      s = s.Replace("\r\n", "\n").Replace('\r', '\n');
+      int a = 0, b = s.Length;
+      while (a < b && IsZeroWidth(s[a])) a++;
+      while (b > a && IsZeroWidth(s[b - 1])) b--;
+      return s.Substring(a, b - a);
+    }
+    static bool SameText(string a, string b) { return NormText(a) == NormText(b); }
+    static string CheckValue(int n) { return n == 1 ? "on" : n == 2 ? "mixed" : n == 0 ? "off" : "mixed"; }
 
     static bool IsWebWindow(IntPtr hwnd)
     {
@@ -1159,11 +1184,22 @@ namespace SkyWake
               catch {}
               Thread.Sleep(300);
               try { after = vp.Current.Value ?? ""; } catch {}
-              if (after == want || (text.Length > 0 && after.Contains(text)) || (text.Length == 0 && clear && IsEmptyText(after))) break;
+              bool okNow = clear ? (text.Length == 0 ? IsEmptyText(after) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, cur));
+              if (okNow) break;
               Thread.Sleep(100);
             }
             res.value = after;
-            res.did = after == want || (text.Length > 0 ? after.Contains(text) : clear && IsEmptyText(after));
+            res.did = clear ? (text.Length == 0 ? IsEmptyText(after) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, cur));
+            if (!res.did && clear && text.Length > 0 && after != null && NormText(after).EndsWith(NormText(text)))
+            {
+              for (int k = 0; k < text.Length; k++)
+              {
+                Native.Send(hwnd, 0x0100, new IntPtr(0x08), new IntPtr(1), 300);
+                Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 300);
+              }
+              res.detail = "Text not replaced exactly; typed letters taken back";
+              return 0;
+            }
             if (!res.did) { res.detail = "Text not seen in field"; return 0; }
             if (enterKey)
             {
@@ -1348,6 +1384,7 @@ namespace SkyWake
           if (classic)
           {
             IntPtr t = row.native;
+            string classicBefore = ClassicText(t);
             if (clear) Native.Send(t, 0x00B1, IntPtr.Zero, new IntPtr(-1), 500);
             if (!clear)
             {
@@ -1358,7 +1395,7 @@ namespace SkyWake
             Thread.Sleep(40);
             string after = ClassicText(t);
             res.value = after;
-            res.did = text.Length == 0 ? (clear && IsEmptyText(after)) : after.Contains(text);
+            res.did = clear ? (text.Length == 0 ? IsEmptyText(after) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, classicBefore));
             if (!res.did && text.Length > 0)
             {
               Native.Send(t, 0x00B1, IntPtr.Zero, new IntPtr(-1), 500);
@@ -1431,7 +1468,8 @@ namespace SkyWake
               if (fresh != null && fresh.value != null)
               {
                 val = fresh.value;
-                if (text.Length == 0 ? IsEmptyText(val) : val.Contains(text)) { seen = true; break; }
+                bool okNow = clear ? (text.Length == 0 ? IsEmptyText(val) : SameText(val, text)) : (text.Length > 0 && val.Contains(text) && !SameText(val, row.value ?? ""));
+                if (okNow) { seen = true; break; }
               }
               Thread.Sleep(80);
             }
@@ -1494,7 +1532,7 @@ namespace SkyWake
             if (stateCheck)
             {
               int after = Native.SendMessageW(row.native, 0x00F0, IntPtr.Zero, IntPtr.Zero).ToInt32();
-              res.value = after.ToString(CultureInfo.InvariantCulture);
+              res.value = CheckValue(after);
               res.did = accepted && after != before;
             }
             else res.did = accepted;
@@ -1781,12 +1819,23 @@ namespace SkyWake
             if (fresh != null && fresh.value != null)
             {
               afterVal = fresh.value;
-              if (text.Length == 0 ? IsEmptyText(afterVal) : afterVal.Contains(text)) { seen = true; break; }
+              string frontBeforeVal = frontTemplate != null ? (frontTemplate.value ?? "") : "";
+              bool okNow = clear ? (text.Length == 0 ? IsEmptyText(afterVal) : SameText(afterVal, text)) : (text.Length > 0 && afterVal.Contains(text) && !SameText(afterVal, frontBeforeVal));
+              if (okNow) { seen = true; break; }
             }
           }
           Thread.Sleep(80);
         }
         if (text.Length == 0) seen = clear && afterVal != null && IsEmptyText(afterVal);
+        if (!seen && clear && text.Length > 0 && afterVal != null && NormText(afterVal).EndsWith(NormText(text)))
+        {
+          if (Native.GetForegroundWindow() == target) { for (int k = 0; k < text.Length; k++) SendBackspace(); }
+          res.detail = "Text not replaced exactly; typed letters taken back";
+          res.did = false;
+          res.left = false;
+          if (enterKey) res.entered = false;
+          return res;
+        }
         res.value = afterVal;
         res.did = typed && seen;
         if (enterKey)
@@ -1851,7 +1900,8 @@ namespace SkyWake
       string stopPath = Str(job, "stop", "");
       int quietMs = Int(job, "quietMs", 2000);
       int waitQuietMs = Int(job, "waitQuietMs", 0);
-      int seeMs = Math.Max(1, Int(job, "seeMs", 2500));
+      int timeoutMsJob = Int(job, "timeoutMs", 10000);
+      int seeMs = Math.Max(1, Math.Min(Int(job, "seeMs", 2500), Math.Max(1, timeoutMsJob - 1500)));
       if (StopHit(stopPath)) return Fail(id, "stopped", "Stopped by stop file");
       if (UserActive(hwnd, quietMs, waitQuietMs, stopPath))
       {
