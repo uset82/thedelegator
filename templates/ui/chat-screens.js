@@ -65,21 +65,18 @@ export function strip(ui, v) {
 
 const AWAKE = { working: "Working", listening: "Listening" };
 
-/** True when a member can be woken from the page: legacy wake, or any auto-wake mode but off. */
-const canWakeMember = (m) => Boolean(m && (m.wake || (m.wakeMode && m.wakeMode !== "off")));
+/** How each wake mode is said in plain words. */
+const WAKE_MODE_SAY = Object.freeze({ skywake: "SkyWake", "pure-code": "Code only", off: "Manual only" });
 
-/** What the connection to one member looks like right now: listening, wake, polling, or silent hooks. */
+/** True when a member can be woken from the page: legacy wake, or any wake-up choice but Manual only. */
+const canWakeMember = (m) => Boolean(m && (m.wakeMode ? m.wakeMode !== "off" : m.wake));
+
+/** What the connection to one member looks like right now: listening, working, or how it is woken. */
 function memberConnection(m) {
   if (m.state === "working") return { tier: "awake", say: "Working" };
   if (m.state === "listening") return { tier: "awake", say: "Listening" };
-  // OpenCode's plugin, or an active listening hook, wakes the IDE without anybody clicking.
-  if (m.wakeTierSay === "Always-awake" || m.alwaysAwake) return { tier: "awake", say: "Always-awake" };
-  if (!m.connected) {
-    // A consented Pure-Code or SkyWake member is woken from outside, even before its hooks are active.
-    if (m.wakeMode && m.wakeMode !== "off") return { tier: "polls", say: m.wakeTierSay || "Wake ready" };
-    return m.wake ? { tier: "setup", say: "Setup needed" } : { tier: "hooks", say: "Hooks not active yet" };
-  }
-  if (m.wakeTierSay && m.wakeTierSay !== "Poll-only") return { tier: "polls", say: m.wakeTierSay };
+  const mode = m.wakeMode && WAKE_MODE_SAY[m.wakeMode];
+  if (mode) return { tier: "polls", say: mode };
   return m.wake ? { tier: "polls", say: "Turn-end wake" } : { tier: "polls", say: "Poll-only" };
 }
 
@@ -695,7 +692,7 @@ export function talk(ui, v) {
   const out = [];
   // Besides itself, a message shows names, and what its IDEs do now when it waits for them.
   const names = JSON.stringify(v.people);
-  const doing = JSON.stringify(v.team.members.map((m) => [m.name, m.state, m.held, m.wake, m.wakeMode, m.wakeTierSay, m.alwaysAwake]));
+  const doing = JSON.stringify(v.team.members.map((m) => [m.name, m.state, m.held, m.wake, m.wakeMode, m.skywakeOwn, m.lastWake?.state, m.lastWake?.at, m.lastFlight?.at]));
   if (v.more) out.push(h("p", { class: "earlier", key: "earlier" }, button("earlier", "Show earlier messages")));
   let day = null;
   let before = null;
@@ -885,23 +882,91 @@ const CONTROL = [
 ];
 const MINUTES = [["answerMinutes", "Answer a question"], ["reviewMinutes", "Review or finish changes"], ["leadSilentMinutes", "Delegator silent, the backup leads"], ["listenMinutes", "A finished IDE keeps listening"], ["loopMessages", "Messages without progress before two IDEs are stopped"]];
 
-/** How an IDE may be woken from the page when a message waits for it. */
-const WAKE = [
+/** How an IDE may be woken from the page, in plain words. */
+export const WAKE = [
+  ["skywake", "SkyWake"],
+  ["pure-code", "Code only"],
   ["off", "Manual only"],
-  ["pure-code", "Pure code first"],
-  ["skywake", "Pure code + SkyWake window fallback"],
 ];
 
-/** What the Auto-wake selector explains under it on the Team screen. */
-export const WAKE_HELP = "Auto-wake is on by default: pure code resumes its session first, and SkyWake can use its window as a fallback. Choose Manual only to opt out.";
+/** What the Wake-up selector explains under it on the Team screen. */
+export const WAKE_HELP = "SkyWake writes one line into its chat. Code only never touches a window. Manual only: nobody wakes it.";
 
 /** How the Team screen names the tier a member's last wake went through. */
-export const WAKE_TIER_SAY = Object.freeze({ "pure-code": "Pure code", opensky: "Opensky", skywake: "SkyWake", "dry-run": "Dry run" });
+export const WAKE_TIER_SAY = Object.freeze({ "pure-code": "Code only", skywake: "SkyWake", "dry-run": "Dry run" });
 
-/** The original SkyWake mark shipped with the page, and the tiers whose last wake carries it. */
+/** The original SkyWake mark shipped with the page. */
 export const WAKE_MARK_SRC = "/ui/logos/skywake.svg";
-export const WAKE_TIERS_MARKED = Object.freeze(["opensky", "skywake"]);
 const wakeMark = (cls = "") => h("img", { class: `wake-mark ${cls}`.trim(), src: WAKE_MARK_SRC, alt: "" });
+
+/** What helps when a wake did not get through, in one sentence (the same words as lib/chat-view.mjs). */
+export const WAKE_REASON_HELP = Object.freeze({
+  window_closed: "Open its window once, or let SkyWake start it if that is allowed.",
+  screen_locked: "Unlock the screen; it will try again on its own.",
+  not_allowed: "Check that SkyWake is allowed to control windows on this PC (permissions and the program).",
+  user_active: "It will try again when you are not working in that window.",
+  changed: "Try again; the window changed while it was being woken.",
+  no_way: "This program can't be driven from outside; wake it yourself once.",
+  not_in_front: "Keep its window reachable and SkyWake will try again.",
+  no_chat_box: "Open its chat box so SkyWake can find it.",
+  draft_waiting: "Send or clear the half-written draft in its chat box.",
+  not_sent: "Check its chat box; the wake line did not leave the box.",
+  busy: "Another wake is using that window; it will try again shortly.",
+  asks: "Answer the question card in the chat so it can go on.",
+  denied: "You said no; it will not retry that step.",
+  forbidden: "SkyWake never goes there; wake it yourself.",
+  stopped: "You pressed Stop; it will try again while the task is open.",
+  failed: "Check SkyWake on the Team page and try again.",
+});
+export const wakeHelp = (reason) => WAKE_REASON_HELP[String(reason ?? "").trim()] ?? WAKE_REASON_HELP.failed;
+
+const lowerFirst = (s) => {
+  const t = String(s ?? "").trim();
+  return t ? t[0].toLowerCase() + t.slice(1) : "";
+};
+const atHour = (at) => (at && Number.isFinite(Date.parse(at)) ? hour.format(new Date(at)) : "");
+
+/** The last wake in one short line with the time; the PC's name only when it isn't this one. */
+export function lastWakeLine(wake, engine = null) {
+  if (!wake || typeof wake !== "object" || !wake.state) return null;
+  const t = atHour(wake.at);
+  const reason = lowerFirst(wake.reasonSay);
+  let say;
+  if (wake.state === "verified_awake") say = t ? `Woken at ${t}` : "Woken";
+  else if (wake.state === "sent") say = t ? `Called at ${t}, no answer yet` : "Called, no answer yet";
+  else if (wake.state === "failed") {
+    const next = atHour(wake.nextTryAt);
+    say = `${t ? `Not reached at ${t}` : "Not reached"}: ${reason || "something went wrong"}${next ? `. Next try ${next}` : ""}`;
+  } else if (wake.state === "deferred") say = `Waiting: ${reason || "you are in that window"}`;
+  else say = t ? `Last wake at ${t}` : "Last wake";
+  if (wake.pc && engine?.pc && wake.pc !== engine.pc) say += ` on ${wake.pc}`;
+  return say;
+}
+
+/** The last flight of one IDE in one line: what it did and how many steps, or how it ended. */
+export function lastFlightLine(flight) {
+  if (!flight || typeof flight !== "object") return null;
+  const t = atHour(flight.at);
+  const head = `${flight.program || "Flight"}${t ? `, ${t}` : ""}: `;
+  if (flight.ok === false) return `${head}${flight.reason === "stopped" ? "stopped by you" : lowerFirst(flight.reasonSay) || "did not finish"}`;
+  const steps = Number(flight.steps) > 0 ? `, ${flight.steps} ${Number(flight.steps) === 1 ? "step" : "steps"}` : "";
+  return `${head}${flight.why || "done"}${steps}`;
+}
+
+/** A small arrow in the flight's colour, the same shape the pointer has. */
+const flightArrow = (colour) => h("svg", { class: "flight-arrow", viewBox: "0 0 24 24", "aria-hidden": "true" }, h("polygon", { points: "0,0 23.4,8 11.8,11.8 8,23.4", fill: colour || "currentColor" }));
+
+function flightRow(f) {
+  const who = f.label || [f.agent, f.program].filter(Boolean).join(" → ") || "Flight";
+  return h(
+    "li",
+    { class: "flight", key: f.flight },
+    h("span", { class: "flight-who" }, flightArrow(f.colour), h("span", null, who)),
+    f.why && h("span", { class: "flight-why" }, f.why),
+    f.startedAt && h("span", { class: "flight-since" }, "since ", clock(f.startedAt)),
+    button("stop-flight", "Stop", { flight: f.flight }, { "aria-label": `Stop ${who}` }),
+  );
+}
 
 export const segments = (name, value, options, change, label) => h("div", { class: "segments", role: "radiogroup", "aria-label": label }, options.map(([id, say]) => h("label", null, h("input", { type: "radio", name, value: id, checked: id === value, "data-change": change }), h("span", null, say))));
 
@@ -910,6 +975,11 @@ function memberRow(ui, v, extra, m) {
   const tools = extra?.tools?.[m.name];
   const connection = memberConnection(m);
   const say = m.paused ? "Control paused" : m.hold ? `Stopped: ${m.hold.short}` : m.state === "working" ? m.say : connection.say;
+  const own = m.skywakeOwn !== false;
+  const running = ui.flying?.agent === m.name ? ui.flying.act : null;
+  const wakeLine = lastWakeLine(m.lastWake, v.team.skywakeEngine);
+  const flightLine = lastFlightLine(m.lastFlight);
+  const wakeButton = (act, label, name) => h("button", { type: "button", class: "button", act, data: { agent: name }, disabled: running ? true : null }, running === act ? "Flying..." : label);
   return h(
     "li",
     { key: m.name },
@@ -925,18 +995,19 @@ function memberRow(ui, v, extra, m) {
         field("Files it may edit", h("textarea", { name: "owns", rows: String(Math.max(2, m.files.length)), spellcheck: "false" }, m.files.join("\n")), "One per line, for example pages/**. Two IDEs can't have the same file."),
         field("Model", input("model", m.model, { placeholder: "Any" }), m.running ? `It runs ${m.running} now. TheDelegator can't switch it: with another model this IDE keeps its files, but doesn't lead or review.` : "Leave it empty unless only one model will do."),
         field("Its own folder", input("worktree", m.folder, { placeholder: "None, it works in the project folder" })),
-        field("Auto-wake", pick("wakeMode", m.wakeMode ?? "skywake", WAKE, "wake-mode", "Auto-wake", { agent: m.name }), WAKE_HELP),
+        setting(
+          "Own SkyWake",
+          h("input", { type: "checkbox", role: "switch", class: "switch", name: "skywakeOwn", checked: own, "data-change": "skywake-own", data: { agent: m.name } }),
+          `${own ? "May work in other programs on its own. Risky steps ask you first." : "Stays inside its own window."} What it sees goes to this IDE's AI provider.`,
+        ),
+        field("Wake-up", pick("wakeMode", m.wakeMode ?? "skywake", WAKE, "wake-mode", "Wake-up", { agent: m.name }), WAKE_HELP),
         h(
           "div",
           { class: "wake-controls" },
-          h(
-            "p",
-            { class: "wake-tier" },
-            h("span", { class: "badge" }, m.wakeTierSay || connection.say),
-            m.lastWakeTier && h("span", { class: "chip wake-last-tier" }, WAKE_TIERS_MARKED.includes(m.lastWakeTier) && wakeMark("chip-mark"), `Last wake: ${WAKE_TIER_SAY[m.lastWakeTier] ?? m.lastWakeTier}`),
-            m.lastWake && h("small", { class: "wake-last" }, m.lastWake),
-          ),
-          h("div", { class: "acts" }, button("test-wake", "Test wake", { agent: m.name }), button("wake", "Wake now", { agent: m.name })),
+          wakeLine && h("p", { class: "wake-last" }, m.lastWake?.pointerFlown === true && wakeMark("wake-last-mark"), h("span", null, wakeLine)),
+          wakeLine && m.lastWake?.state === "failed" && h("small", { class: "wake-help" }, m.lastWake.help || wakeHelp(m.lastWake.reason)),
+          flightLine && h("p", { class: "wake-flight" }, flightLine),
+          m.name !== "human" && h("div", { class: "acts" }, canWakeMember(m) && wakeButton("wake", "Wake now", m.name), wakeButton("demo", "Show me", m.name)),
         ),
         ui.wrong?.at === `member:${m.name}` && h("p", { class: "wrong", role: "alert" }, ui.wrong.say),
         h("div", { class: "acts" }, h("button", { type: "submit", class: "button strong" }, "Save"), quiet("edit-member", "Cancel", { name: m.name }), h("span", { class: "gap" }), quiet("pause", m.paused ? "Turn control on again" : "Pause control", { agent: m.name, paused: String(!m.paused) }), quiet("remove-member", ui.sure === m.name ? "Yes, take it out" : "Take out of the team", { name: m.name }, { class: ui.sure === m.name ? "quiet is-stopped" : "quiet" })),
@@ -966,30 +1037,54 @@ function reaBar(ui, v) {
   );
 }
 
-/** SkyWake 1.0 on the Team screen: Opensky, this PC's OS, and the privileges live wake needs. */
-function skywakeBar(team) {
+/** SkyWake 2.0 on the Team screen: can it fly here, what is missing, and who is in the air now. */
+function skywakeBar(v) {
+  const team = v?.team;
   const engine = team?.skywakeEngine;
   if (!engine) return null;
-  const priv = engine.privileges ?? {};
-  const missing = Array.isArray(priv.missing) ? priv.missing : [];
-  const ok = priv.ok !== false;
+  const flights = Array.isArray(team.skywakeFlights) ? team.skywakeFlights : [];
+  const missing = Array.isArray(engine.missing) ? engine.missing : [];
+  const ok = engine.ready === true && !engine.hubIsOld;
+  const port = v.port || (typeof globalThis.location !== "undefined" && globalThis.location?.port) || "4151";
+  const restart = `${v.command || "delegator"} chat --port=${port} --replace`;
   return h(
     "section",
     { class: `card box-note skywake-bar${ok ? "" : " is-dry-run"}`, data: { what: "skywake-engine" } },
-    h(
-      "p",
-      null,
-      wakeMark("skywake-mark"),
-      !ok && icon("alert-circle", "is-needs-you"),
+    h("p", { class: "skywake-head" }, wakeMark("skywake-mark"), !ok && icon("alert-circle", "is-needs-you"), h("span", null, h("b", null, "SkyWake 2.0"))),
+    engine.hubIsOld
+      ? h(
+          "div",
+          { class: "skywake-body" },
+          h("p", { class: "skywake-say" }, "This page runs older code than the project folder. Restart it to use the new SkyWake."),
+          command(restart),
+        )
+      : ok
+        ? h(
+            "div",
+            { class: "skywake-body" },
+            h("p", { class: "skywake-state" }, `Ready on ${engine.systemLabel}`),
+            h("p", { class: "skywake-say" }, "Every IDE has its own pointer for jobs outside its window. Your mouse and keyboard stay yours."),
+          )
+        : h(
+            "div",
+            { class: "skywake-body" },
+            h("p", { class: "skywake-state" }, "Can't fly yet"),
+            missing.length > 0
+              ? h(
+                  "ul",
+                  { class: "skywake-missing-list" },
+                  missing.map((m) => h("li", { class: "skywake-missing", key: m.id }, h("span", { class: "skywake-missing-say" }, m.say), m.fix && command(m.fix))),
+                )
+              : h("p", { class: "skywake-say" }, "SkyWake isn't ready on this PC yet."),
+          ),
+    flights.length > 0 &&
       h(
-        "span",
-        null,
-        `SkyWake 1.0 · ${engine.openskySay ?? (engine.openskyInstalled ? "Opensky ready" : "Opensky not installed")} · ${engine.osLabel}${engine.sessionType ? ` (${engine.sessionType})` : ""}`,
-        h("small", null, ok ? "OS privileges ready." : "Wake stays dry-run until the missing privileges are granted."),
+        "div",
+        { class: "skywake-flights", data: { what: "skywake-flights" } },
+        h("p", { class: "skywake-flights-title" }, h("b", null, "In the air now")),
+        h("ul", { class: "flight-list" }, flights.map(flightRow)),
+        flights.length >= 2 && h("div", { class: "acts" }, button("stop-all-flights", "Stop all")),
       ),
-    ),
-    !ok && h("p", { class: "skywake-missing" }, h("span", { class: "badge" }, "Missing privileges"), missing.length ? missing.map((name) => h("span", { class: "chip" }, name)) : h("span", { class: "chip" }, "OS privileges")),
-    !ok && engine.note && h("p", { class: "wake-note" }, engine.note),
   );
 }
 
@@ -1004,7 +1099,7 @@ export function teamPage(ui, v, extra) {
     h("header", { class: "sheet-head" }, menuButton(), h("h1", null, "Team"), lookButton(ui)),
     h("p", { class: "lead" }, team.members.length ? "You choose who leads and who does what. A change counts at each IDE's next step." : "Add the IDEs you work with. Then you choose who leads and who does what."),
     reaBar(ui, v),
-    skywakeBar(team),
+    skywakeBar(v),
     team.notice && h("section", { class: "card box-note" }, h("p", null, icon("alert-circle", "is-needs-you"), h("span", null, "agents.manifest.json was changed outside this page. It says ", team.notice.changes, ". Your choice counts until you accept that.")), h("div", { class: "acts" }, strong("team-file", "Keep my choice", { file: "keep" }), button("team-file", "Use what the file says", { file: "accept" }))),
     team.older && h("section", { class: "card box-note" }, h("p", null, icon("info-circle"), h("span", null, team.older)), h("div", { class: "acts" }, button("keep-lead", `Keep ${names.find(([n]) => n === team.lead)?.[1] ?? team.lead}`, { lead: team.lead }))),
     team.seat && h("section", { class: "card box-note" }, h("p", null, icon("info-circle"), h("span", null, team.seat))),

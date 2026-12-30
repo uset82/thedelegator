@@ -138,31 +138,70 @@ test("every text can be read on every surface, in light and in dark", () => {
   }
 });
 
-test("the Auto-wake copy stays plain words and names the opt-out", () => {
+test("the Wake-up copy stays plain words and lists the three choices", () => {
   const src = text("chat-screens.js");
   const help = /export const WAKE_HELP = "([^"]+)"/.exec(src)?.[1];
   assert.ok(help, "WAKE_HELP is there");
-  assert.match(help, /Auto-wake is on by default/i);
-  assert.match(help, /Pure code/i);
-  assert.match(help, /SkyWake/);
-  assert.match(help, /Manual only/);
+  assert.equal(help, "SkyWake writes one line into its chat. Code only never touches a window. Manual only: nobody wakes it.");
   assert.doesNotMatch(help, /<|`|\*|#|https?:/, "helper copy is plain text, not markup or a link");
-  assert.match(src, /pick\("wakeMode", m\.wakeMode \?\? "skywake"/, "the Auto-wake selector defaults to skywake");
-  for (const label of ["Manual only", "Pure code first", "Pure code + SkyWake window fallback"]) assert.ok(src.includes(label), label);
+  assert.match(src, /pick\("wakeMode", m\.wakeMode \?\? "skywake"/, "the Wake-up selector defaults to skywake");
+  for (const [value, label] of [["skywake", "SkyWake"], ["pure-code", "Code only"], ["off", "Manual only"]]) {
+    assert.match(src, new RegExp(`\\["${value}", "${label}"\\]`), `${value} is named ${label}`);
+  }
+  assert.doesNotMatch(src, /Pure code \+ SkyWake window fallback|Auto-wake is on by default/);
 });
 
-test("SkyWake 1.0 status shows the original SkyWake mark and keeps the alert icon", () => {
+test("SkyWake 2.0 card and IDE controls show the original SkyWake mark and keep the alert icon", () => {
   const src = text("chat-screens.js");
-  assert.match(src, /SkyWake 1\.0/);
-  assert.match(src, /Wake stays dry-run until the missing privileges are granted/);
-  assert.match(src, /Missing privileges/);
+  for (const words of [
+    "SkyWake 2.0",
+    "Every IDE has its own pointer for jobs outside its window. Your mouse and keyboard stay yours.",
+    "Can't fly yet",
+    "This page runs older code than the project folder. Restart it to use the new SkyWake.",
+    "In the air now",
+    "Own SkyWake",
+    "May work in other programs on its own. Risky steps ask you first.",
+    "Stays inside its own window.",
+    "What it sees goes to this IDE's AI provider.",
+    "Wake now",
+    "Show me",
+    "Flying...",
+    "Stop all",
+  ]) assert.ok(src.includes(words), words);
+  assert.match(src, /`Ready on \$\{engine\.systemLabel\}`/, "ready names the system");
+  assert.match(src, /chat --port=\$\{port\} --replace/, "the old hub restart names this page's port");
   assert.match(src, /WAKE_MARK_SRC = "\/ui\/logos\/skywake\.svg"/, "the SkyWake card points at the bundled original mark");
   assert.match(src, /wakeMark\("skywake-mark"\)/, "the SkyWake card shows the mark in place of the monitor icon");
-  assert.match(src, /!ok && icon\("alert-circle"/, "missing privileges still show the alert icon");
+  assert.match(src, /!ok && icon\("alert-circle", "is-needs-you"\)/, "something missing still shows the alert icon");
   assert.ok(text("icons.svg").includes('id="alert-circle"'), "alert-circle");
   assert.doesNotMatch(src, /icon\("device-desktop"/, "the generic desktop monitor icon is replaced");
-  assert.match(src, /WAKE_TIERS_MARKED\.includes\(m\.lastWakeTier\) && wakeMark\("chip-mark"\)/, "Opensky and SkyWake last-wake chips carry the same mark");
+  assert.match(src, /m\.lastWake\?\.pointerFlown === true && wakeMark\("wake-last-mark"\)/, "the SkyWake mark stands beside a last wake only when the pointer flew");
   assert.doesNotMatch(src, /skywake-mouse|mouse-fly/i, "no mouse art on the Team screen");
+});
+
+test("the word Opensky is gone from every text the page shows", () => {
+  for (const name of [...PAGES, ...SCRIPTS, ...SHEETS]) assert.doesNotMatch(text(name), /Opensky/, name);
+});
+
+test("the page sends the SkyWake requests the agreement names", () => {
+  const src = text("chat.js");
+  assert.match(src, /"stop-flight": \(\{ flight \}\) => act\("\/api\/chat\/skywake", \{ stop: flight \}/);
+  assert.match(src, /"stop-all-flights": \(\) => act\("\/api\/chat\/skywake", \{ stop: "all" \}/);
+  assert.match(src, /"skywake-own": \(el\) => act\("\/api\/chat\/skywake", \{ agent: el\.dataset\.agent, on: el\.checked \}/);
+  assert.match(src, /wake: \(\{ agent \}\) => flyWake\(agent, \{ agent \}\)/);
+  assert.match(src, /demo: \(\{ agent \}\) => flyWake\(agent, \{ agent, demo: true \}\)/);
+  assert.match(src, /await act\("\/api\/chat\/wake", body, \{/);
+  assert.doesNotMatch(src, /via Opensky/, "the toast never names Opensky");
+});
+
+test("the SkyWake card and flight lines do not move on their own", () => {
+  const sheet = css("chat.css");
+  for (const selector of [".skywake-flights {", ".flight {", ".flight-arrow {", ".wake-last,", ".wake-flight {"]) {
+    const at = sheet.indexOf(selector);
+    assert.ok(at >= 0, selector);
+    const block = sheet.slice(at, sheet.indexOf("}", at));
+    assert.doesNotMatch(block, /animation|transition/, selector);
+  }
 });
 
 test("the SkyWake logo is an original mark, not borrowed brand art", () => {

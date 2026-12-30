@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mentionsIn, partName, whoGets } from "../lib/mentions.mjs";
 import { read, readLine, shorten } from "../templates/ui/chat-text.js";
-import { WAKE_HELP, WAKE_MARK_SRC, WAKE_TIER_SAY, WAKE_TIERS_MARKED } from "../templates/ui/chat-screens.js";
+import { WAKE_HELP, WAKE_MARK_SRC, WAKE_TIER_SAY, lastFlightLine, lastWakeLine } from "../templates/ui/chat-screens.js";
 
 const kinds = (text) => read(text).map((b) => b.kind);
 
@@ -103,11 +103,10 @@ test("who gets it is what the box says", () => {
   assert.deepEqual(to({ text: "@ada look", chat: "claude" }).names, ["claude"], "in a chat with one IDE, that one");
 });
 
-test("the Auto-wake helper copy is one plain line and says Auto-Wake is on by default", () => {
-  assert.match(WAKE_HELP, /on by default/i);
-  assert.match(WAKE_HELP, /Pure code/i);
-  assert.match(WAKE_HELP, /SkyWake/);
-  assert.match(WAKE_HELP, /Manual only/);
+test("the Wake-up helper copy is one plain line and says what each choice does", () => {
+  assert.equal(WAKE_HELP, "SkyWake writes one line into its chat. Code only never touches a window. Manual only: nobody wakes it.");
+  for (const word of ["SkyWake", "Code only", "Manual only"]) assert.ok(WAKE_HELP.includes(word), word);
+  assert.doesNotMatch(WAKE_HELP, /Opensky/i);
   const blocks = read(WAKE_HELP);
   assert.equal(blocks.length, 1, "one paragraph");
   assert.equal(blocks[0].kind, "text");
@@ -115,8 +114,9 @@ test("the Auto-wake helper copy is one plain line and says Auto-Wake is on by de
   assert.equal(shorten(blocks), null, "short enough to never be folded");
 });
 
-test("last-wake tier labels stay plain text and cover the four SkyWake 1.0 tiers", () => {
-  assert.deepEqual(Object.keys(WAKE_TIER_SAY), ["pure-code", "opensky", "skywake", "dry-run"]);
+test("last-wake and last-flight labels stay plain text, without the word Opensky", () => {
+  assert.deepEqual(Object.keys(WAKE_TIER_SAY), ["pure-code", "skywake", "dry-run"]);
+  assert.deepEqual(Object.values(WAKE_TIER_SAY), ["Code only", "SkyWake", "Dry run"]);
   for (const [tier, say] of Object.entries(WAKE_TIER_SAY)) {
     assert.equal(typeof say, "string", tier);
     const blocks = read(say);
@@ -125,10 +125,30 @@ test("last-wake tier labels stay plain text and cover the four SkyWake 1.0 tiers
     assert.equal(blocks[0].line, say, tier);
     assert.equal(shorten(blocks), null, tier);
   }
+  const at = "2026-01-01T14:32:00Z";
+  const hhmm = (iso) => new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+  const lines = [
+    lastWakeLine({ state: "verified_awake", at, pointerFlown: true }, { pc: "PC-1" }),
+    lastWakeLine({ state: "sent", at }, { pc: "PC-1" }),
+    lastWakeLine({ state: "failed", reasonSay: "Its chat box wasn't found", at, nextTryAt: "2026-01-01T14:37:00Z" }, { pc: "PC-1" }),
+    lastWakeLine({ state: "deferred", reasonSay: "You are in that window" }, { pc: "PC-1" }),
+    lastFlightLine({ program: "Edge", why: "filled in the test form", ok: true, steps: 3, at }),
+    lastFlightLine({ program: "Edge", why: "filled in the test form", ok: false, reason: "stopped", at }),
+  ];
+  assert.deepEqual(lines, [
+    `Woken at ${hhmm(at)}`,
+    `Called at ${hhmm(at)}, no answer yet`,
+    `Not reached at ${hhmm(at)}: its chat box wasn't found. Next try ${hhmm("2026-01-01T14:37:00Z")}`,
+    "Waiting: you are in that window",
+    `Edge, ${hhmm(at)}: filled in the test form, 3 steps`,
+    `Edge, ${hhmm(at)}: stopped by you`,
+  ]);
+  for (const line of lines) {
+    assert.doesNotMatch(line, /Opensky/i, line);
+    assert.equal(read(line)[0].line, line, "no markdown changes the line");
+  }
 });
 
-test("the SkyWake mark points at the bundled logo and only Opensky and SkyWake chips carry it", () => {
+test("the SkyWake mark points at the bundled logo", () => {
   assert.equal(WAKE_MARK_SRC, "/ui/logos/skywake.svg");
-  assert.deepEqual([...WAKE_TIERS_MARKED], ["opensky", "skywake"]);
-  for (const tier of WAKE_TIERS_MARKED) assert.ok(tier in WAKE_TIER_SAY, tier);
 });

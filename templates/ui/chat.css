@@ -1586,17 +1586,21 @@ option {
   display: grid;
   gap: 8px;
 }
-.wake-tier {
+.wake-last,
+.wake-flight {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-}
-.wake-last {
+  gap: 6px;
+  margin: 0;
   font: var(--note);
   color: var(--muted);
 }
-/* The original SkyWake mark: on the SkyWake card and on Opensky/SkyWake last-wake chips. */
+.wake-help {
+  font: var(--note);
+  color: var(--muted);
+}
+/* The original SkyWake mark: on the SkyWake card and beside a last wake whose pointer flew. */
 .wake-mark {
   width: 22px;
   height: 22px;
@@ -1607,24 +1611,100 @@ option {
   width: 26px;
   height: 26px;
 }
-.chip .wake-mark {
-  width: 13px;
-  height: 13px;
+.wake-last .wake-mark {
+  width: 14px;
+  height: 14px;
 }
-.skywake-bar small {
-  display: block;
+.skywake-head {
+  align-items: center;
+  margin: 0;
+}
+.skywake-head b {
+  font: var(--row);
+  font-weight: var(--bold);
+}
+.skywake-body {
+  display: grid;
+  gap: 8px;
+}
+.skywake-state {
+  margin: 0;
+  font: var(--row);
+  font-weight: var(--bold);
+  color: var(--text);
+}
+.skywake-say {
+  margin: 0;
   font: var(--note);
   color: var(--muted);
 }
+.skywake-missing-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .skywake-missing {
+  display: grid;
+  gap: 4px;
+  font: var(--row);
+}
+.skywake-missing-say {
+  color: var(--text);
+}
+.skywake-flights {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.skywake-flights-title {
+  margin: 0;
+  font: var(--row);
+}
+.flight-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.flight {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  min-height: 32px;
+  font: var(--row);
 }
-.wake-note {
+.flight-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: var(--medium);
+  color: var(--text);
+}
+.flight-arrow {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: block;
+}
+.flight-why {
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.flight-since {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font: var(--note);
   color: var(--muted);
+}
+.flight .button {
+  margin-left: auto;
 }
 .how {
   display: grid;

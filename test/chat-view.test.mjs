@@ -17,7 +17,7 @@ import { ANSWERS, openPermission } from "../lib/permissions.mjs";
 import { markSeen, noteWindow } from "../lib/presence.mjs";
 import { recordReceipt } from "../lib/receipts.mjs";
 import { writeJson, writeText } from "../lib/store.mjs";
-import { head, planTalk, taskList, teamPage } from "../templates/ui/chat-screens.js";
+import { askCard, head, planTalk, taskList, teamPage } from "../templates/ui/chat-screens.js";
 import { TEAM, fakeClock, git, makeProject } from "./team-helpers.mjs";
 
 const led = { ...structuredClone(TEAM), leadership: { lead: "linus", backup: "grace" } };
@@ -743,20 +743,21 @@ function wakeConsent(root, agents) {
   writeJson(join(root, ".delegator", "consent.json"), { version: 1, agents });
 }
 
-test("team members expose wakeMode, wakeTierSay and lastWake from consent and wake records", (t) => {
+test("team members expose wakeMode, skywakeOwn and lastWake from consent and wake records", (t) => {
   const { view, root } = start(t);
-  // UP61-03: Auto-Wake is on by default (skywake), even with no consent entry.
+  // Auto-Wake is on by default (SkyWake), Own SkyWake is on, and nothing was recorded yet.
   for (const m of view().team.members) {
     assert.equal(m.wakeMode, "skywake");
-    assert.equal(m.wakeTierSay, "SkyWake ready");
+    assert.equal(m.skywakeOwn, true);
     assert.equal(m.lastWake, null);
+    assert.equal(m.lastFlight, null);
   }
 
-  // Legacy autoStart consent, granted before wake modes existed, stays pure-code wake.
+  // Legacy autoStart consent, granted before wake modes existed, stays code-only wake.
   wakeConsent(root, { ada: { autoStart: true, connector: "codex-app-server", project: root, threadId: "t1", grantedAt: "2026-01-01T00:00:00Z", pausedAt: null, revokedAt: null } });
   let members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
-  assert.deepEqual([members.ada.wakeMode, members.ada.wakeTierSay], ["pure-code", "Pure-code wake"]);
-  assert.deepEqual([members.linus.wakeMode, members.linus.wakeTierSay], ["skywake", "SkyWake ready"], "no consent entry keeps the default-on mode");
+  assert.equal(members.ada.wakeMode, "pure-code");
+  assert.equal(members.linus.wakeMode, "skywake", "no consent entry keeps the default-on mode");
 
   // Explicit modes win; an explicit "off" opts out.
   wakeConsent(root, {
@@ -765,9 +766,9 @@ test("team members expose wakeMode, wakeTierSay and lastWake from consent and wa
     linus: { autoStart: true, wakeMode: "off" },
   });
   members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
-  assert.deepEqual([members.ada.wakeMode, members.ada.wakeTierSay], ["skywake", "SkyWake ready"]);
-  assert.deepEqual([members.grace.wakeMode, members.grace.wakeTierSay], ["pure-code", "Pure-code wake"]);
-  assert.deepEqual([members.linus.wakeMode, members.linus.wakeTierSay], ["off", "Poll-only"]);
+  assert.equal(members.ada.wakeMode, "skywake");
+  assert.equal(members.grace.wakeMode, "pure-code");
+  assert.equal(members.linus.wakeMode, "off");
 
   // Explicit opt-outs stay off: revoked, paused, autoStart false and "off".
   wakeConsent(root, {
@@ -776,9 +777,20 @@ test("team members expose wakeMode, wakeTierSay and lastWake from consent and wa
     linus: { autoStart: false, wakeMode: "skywake" },
   });
   members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
-  for (const name of ["ada", "grace", "linus"]) {
-    assert.deepEqual([members[name].wakeMode, members[name].wakeTierSay], ["off", "Poll-only"], name);
-  }
+  for (const name of ["ada", "grace", "linus"]) assert.equal(members[name].wakeMode, "off", name);
+
+  // Own SkyWake is separate from the wake-up choice: off only when the owner switched it off.
+  wakeConsent(root, {
+    ada: { wakeMode: "skywake", skywakeOwn: false },
+    grace: { wakeMode: "off" },
+  });
+  members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
+  assert.equal(members.ada.skywakeOwn, false);
+  assert.equal(members.ada.wakeMode, "skywake", "Manual only and Own SkyWake are separate switches");
+  assert.equal(members.grace.skywakeOwn, true);
+  assert.equal(members.grace.wakeMode, "off");
+  // Hub status wins for the switch too.
+  assert.equal(view({ wakeStatus: { ada: { skywakeOwn: true } } }).team.members.find((m) => m.name === "ada").skywakeOwn, true);
 
   // Back to explicit modes for the wake-record checks.
   wakeConsent(root, {
@@ -787,206 +799,268 @@ test("team members expose wakeMode, wakeTierSay and lastWake from consent and wa
     linus: { autoStart: true, wakeMode: "off" },
   });
 
-  // A recorded wake is only "verified awake" when its state says so.
+  // A recorded wake is only "verified awake" when its state says so; the newest record wins.
   const wakes = join(root, ".delegator", "supervision", "wakes");
   mkdirSync(wakes, { recursive: true });
+  const at = (m) => `2026-01-01T00:${String(m).padStart(2, "0")}:00Z`;
   writeJson(join(wakes, "ada.json"), {
     events: [
-      { state: "sent", tier: "skywake", at: "2026-01-01T00:00:00Z" },
-      { state: "verified_awake", tier: "pure-code", at: "2026-01-01T00:01:00Z" },
+      { state: "sent", tier: "skywake", at: at(0) },
+      { state: "verified_awake", tier: "pure-code", at: at(1) },
     ],
   });
-  writeJson(join(wakes, "grace.json"), { state: "sent", tier: "skywake", at: "2026-01-01T00:02:00Z" });
+  writeJson(join(wakes, "grace.json"), { state: "sent", tier: "skywake", at: at(2) });
   members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
-  assert.equal(members.ada.lastWake, "Verified awake via pure-code");
-  assert.equal(members.grace.lastWake, "Sent via SkyWake (awaiting reply)");
+  assert.deepEqual([members.ada.lastWake.state, members.ada.lastWake.tier, members.ada.lastWakeTier], ["verified_awake", "pure-code", "pure-code"]);
+  assert.equal(members.ada.lastWake.at, at(1));
+  assert.deepEqual([members.grace.lastWake.state, members.grace.lastWake.tier], ["sent", "skywake"]);
   assert.equal(members.linus.lastWake, null);
 
-  // A status attached by the hub is respected as well.
-  const attached = view({ wakeStatus: { linus: { wakeMode: "skywake", lastWake: { state: "deferred", tier: "skywake" } } } });
-  const linus = attached.team.members.find((m) => m.name === "linus");
-  assert.equal(linus.wakeMode, "skywake");
-  assert.equal(linus.wakeTierSay, "SkyWake ready");
-  assert.equal(linus.lastWake, "Wake deferred via SkyWake");
+  // A status attached by the hub is respected as well: every state, its reason in plain words and what helps.
+  const attached = (lastWake) => view({ wakeStatus: { linus: { wakeMode: "skywake", lastWake } } }).team.members.find((m) => m.name === "linus");
+  const verified = attached({ state: "verified", tier: "skywake", pointerFlown: true, pc: "DESKTOP-2", at: at(3) }).lastWake;
+  assert.deepEqual([verified.state, verified.pointerFlown, verified.pc, verified.at], ["verified_awake", true, "DESKTOP-2", at(3)]);
+  const sent = attached({ state: "sending", tier: "opensky", at: at(4) }).lastWake;
+  assert.deepEqual([sent.state, sent.tier, sent.tierSay, sent.reason], ["sent", "skywake", "SkyWake", null], "an old Opensky receipt shows as SkyWake");
+  const failed = attached({ state: "error", reason: "no_chat_box", at: at(5), nextTryAt: at(6), pointerFlown: false }).lastWake;
+  assert.deepEqual([failed.state, failed.reason, failed.reasonSay, failed.help, failed.nextTryAt], ["failed", "no_chat_box", "Its chat box wasn't found", "Open its chat box so SkyWake can find it.", at(6)]);
+  const deferred = attached({ state: "deferred", reason: "user_active", reasonSay: "You are in that window", pointerFlown: false }).lastWake;
+  assert.deepEqual([deferred.state, deferred.reasonSay, deferred.help], ["deferred", "You are in that window", "It will try again when you are not working in that window."]);
+  // A reason the page doesn't know never breaks it.
+  assert.equal(attached({ state: "failed", reason: "something_new" }).lastWake.reasonSay, "Something else went wrong");
 
-  // An unreadable consent file grants nothing: Auto-Wake stays off.
+  // wake-meta and the event ledger together give the schedule fields too.
+  const metaDir = join(root, ".delegator", "supervision", "wake-meta");
+  mkdirSync(metaDir, { recursive: true });
+  writeJson(join(metaDir, "grace.json"), { state: "failed", tier: "skywake-win32", reason: "no_chat_box", pointerFlown: true, pc: "DESKTOP-2", sentAt: at(7), nextTryAt: at(8) });
+  const fromDisk = view().team.members.find((m) => m.name === "grace");
+  assert.deepEqual([fromDisk.lastWake.state, fromDisk.lastWake.reason, fromDisk.lastWake.pointerFlown, fromDisk.lastWake.pc, fromDisk.lastWake.nextTryAt], ["failed", "no_chat_box", true, "DESKTOP-2", at(8)]);
+  assert.equal(fromDisk.lastWakeTier, "skywake", "an old skywake-win32 receipt shows as SkyWake");
+
+  // An unreadable consent file grants nothing: Auto-Wake stays off and Own SkyWake is off.
   writeFileSync(join(root, ".delegator", "consent.json"), "{ not json", "utf8");
   for (const m of view().team.members) {
     assert.equal(m.wakeMode, "off", m.name);
-    assert.equal(m.wakeTierSay, "Poll-only", m.name);
+    assert.equal(m.skywakeOwn, false, m.name);
   }
 });
 
-test("OpenCode with its plugin or a live listening hook is Always-awake", (t) => {
-  const manifest = {
-    ...structuredClone(TEAM),
-    leadership: { lead: "ada" },
-    agents: { ...structuredClone(TEAM.agents), opencode: { role: "builder", branch: "main", owns: ["lib/**"], title: "Builds", ide: "opencode" } },
-  };
-  const { view, root, where } = start(t, { manifest });
-  const opencode = () => view().team.members.find((m) => m.name === "opencode");
-  assert.equal(opencode().wakeMode, "skywake", "default-on Auto-Wake");
-  assert.equal(opencode().wakeTierSay, "SkyWake ready", "no plugin yet");
-  assert.equal(opencode().alwaysAwake, false);
+test("team view exposes SkyWake 2.0 status: ready, missing parts, and an old hub", (t) => {
+  const { view } = start(t);
 
-  const plugin = join(root, ".opencode", "plugins", "thedelegator.mjs");
-  mkdirSync(dirname(plugin), { recursive: true });
-  writeFileSync(plugin, "// TheDelegator plugin\n", "utf8");
-  assert.equal(opencode().wakeMode, "skywake");
-  assert.equal(opencode().wakeTierSay, "Always-awake");
-  assert.equal(opencode().alwaysAwake, true);
+  // Without a hub engine payload the page reads as an old hub, never as ready.
+  const plain = view().team.skywakeEngine;
+  assert.ok(plain, "skywakeEngine is always present on team");
+  assert.equal(plain.version, "2.0");
+  assert.equal(plain.hubIsOld, true);
+  assert.equal(plain.ready, false);
+  assert.deepEqual(plain.missing, []);
+  assert.deepEqual(plain.ways, []);
+  assert.equal(plain.pc, null);
 
-  noteWindow(where, { agent: "ada", session: "ada-1", turn: "listening" });
-  const ada = view().team.members.find((m) => m.name === "ada");
-  assert.equal(ada.wakeTierSay, "Always-awake", "a live listening hook is always-awake");
-  assert.equal(ada.alwaysAwake, true);
+  // Ready on this PC: Windows, the PC's name, the ways it may fly and no missing parts.
+  const win = view({
+    skywakeEngine: { version: "2.0", system: "windows", systemLabel: "Windows", pc: "DESKTOP-1", display: "windows", ready: true, ways: ["direct", "own", "front"], missing: [] },
+  }).team.skywakeEngine;
+  assert.deepEqual([win.ready, win.hubIsOld, win.system, win.systemLabel, win.pc, win.display], [true, false, "windows", "Windows", "DESKTOP-1", "windows"]);
+  assert.deepEqual(win.ways, ["direct", "own", "front"]);
+  assert.deepEqual(win.missing, []);
+
+  // Something missing: not ready, each part in plain words with how to fix it.
+  const mac = view({
+    skywakeEngine: {
+      version: "2.0",
+      system: "darwin",
+      systemLabel: "macOS",
+      pc: "MacBook",
+      ready: false,
+      ways: [],
+      missing: [
+        { id: "accessibility", say: "Accessibility is off", fix: "System Settings > Privacy & Security > Accessibility" },
+        { id: "helper", say: "The helper is missing", fix: null },
+      ],
+    },
+  }).team.skywakeEngine;
+  assert.equal(mac.ready, false);
+  assert.equal(mac.hubIsOld, false);
+  assert.equal(mac.systemLabel, "macOS");
+  assert.deepEqual(mac.missing, [
+    { id: "accessibility", say: "Accessibility is off", fix: "System Settings > Privacy & Security > Accessibility" },
+    { id: "helper", say: "The helper is missing", fix: null },
+  ]);
+  // A ready flag with a missing part is still not ready.
+  assert.equal(view({ skywakeEngine: { version: "2.0", ready: true, missing: [{ id: "x", say: "X is off", fix: "do x" }] } }).team.skywakeEngine.ready, false);
+
+  // An old hub, or old SkyWake 1.0 data, reads as an old hub and never as ready.
+  for (const old of [
+    { version: "2.0", ready: true, hubIsOld: true, missing: [] },
+    { openskyInstalled: true, platform: "win32", osLabel: "Windows", privileges: { ok: true, granted: ["UI Automation"], missing: [] } },
+  ]) {
+    const engine = view({ skywakeEngine: old }).team.skywakeEngine;
+    assert.equal(engine.hubIsOld, true);
+    assert.equal(engine.ready, false);
+    assert.deepEqual(engine.missing, [], "old privilege data is not read as the new missing parts");
+  }
+
+  // The system label is derived from the platform when the hub omits it; junk ways are skipped.
+  const linux = view({ skywakeEngine: { version: "2.0", platform: "linux", ready: true, ways: ["own", null, "", "front"], missing: [] } }).team.skywakeEngine;
+  assert.deepEqual([linux.system, linux.systemLabel, linux.ready], ["linux", "Linux", true]);
+  assert.deepEqual(linux.ways, ["own", "front"]);
+
+  // The hub may hand the engine status over in a status bag or on wakeStatus._engine.
+  const viaStatus = view({ status: { skywakeEngine: { version: "2.0", system: "windows", ready: true, missing: [] } } }).team.skywakeEngine;
+  assert.equal(viaStatus.ready, true);
+  const viaWake = view({ wakeStatus: { _engine: { version: "2.0", system: "windows", pc: "PC-2", ready: true, missing: [] } } }).team.skywakeEngine;
+  assert.deepEqual([viaWake.ready, viaWake.pc], [true, "PC-2"]);
 });
 
-test("Team member editor has Auto-wake, Test wake and Wake now; chats wake follows wakeMode", (t) => {
+test("Team member editor has Own SkyWake, Wake-up, last wake and last flight, with Wake now and Show me", (t) => {
   domStub();
-  const manifest = {
-    ...structuredClone(TEAM),
-    leadership: { lead: "ada" },
-    agents: { ...structuredClone(TEAM.agents), opencode: { role: "builder", branch: "main", owns: ["lib/**"], title: "Builds", ide: "opencode" } },
-  };
-  const { view, root } = start(t, { manifest });
-  const plugin = join(root, ".opencode", "plugins", "thedelegator.mjs");
-  mkdirSync(dirname(plugin), { recursive: true });
-  writeFileSync(plugin, "// TheDelegator plugin\n", "utf8");
+  const { view, root } = start(t);
   wakeConsent(root, { ada: { wakeMode: "skywake" }, grace: { wakeMode: "pure-code" }, linus: { autoStart: false, wakeMode: "off" } });
   const wakes = join(root, ".delegator", "supervision", "wakes");
   mkdirSync(wakes, { recursive: true });
-  writeJson(join(wakes, "ada.json"), { events: [{ state: "verified_awake", tier: "skywake", at: "2026-01-01T00:01:00Z" }] });
+  writeJson(join(wakes, "ada.json"), { events: [{ state: "verified_awake", tier: "skywake", pointerFlown: true, pc: "DESKTOP-1", at: "2026-01-01T00:01:00Z" }] });
 
-  const v = view();
+  const engine = { version: "2.0", system: "windows", systemLabel: "Windows", pc: "DESKTOP-1", ready: true, ways: ["direct"], missing: [] };
+  const v = view({ skywakeEngine: engine });
   const ui = { editing: "ada", sure: null, wrong: null, dark: false, open: new Set(), shut: new Set(), found: {}, task: null };
-  const page = walk(teamPage(ui, v, { ides: [{ id: "opencode", label: "OpenCode" }], tools: {} }));
+  const page = walk(teamPage(ui, v, { ides: [], tools: {} }));
 
-  // The member rows show the accurate wake badge.
+  // The member rows say how each IDE is woken.
   const badge = (name) => {
     const row = page.find((n) => n.dataset?.act === "edit-member" && n.dataset?.name === name);
     return row.children.find((c) => c.attributes?.class === "member-state")?.textContent;
   };
-  assert.equal(badge("opencode"), "Always-awake");
-  assert.equal(badge("ada"), "SkyWake ready");
-  assert.equal(badge("grace"), "Pure-code wake");
-  assert.equal(badge("linus"), "Hooks not active yet");
+  assert.equal(badge("ada"), "SkyWake");
+  assert.equal(badge("grace"), "Code only");
+  assert.equal(badge("linus"), "Manual only");
 
-  // The open member editor has the Auto-wake select with the three modes, plus Test wake and Wake now.
-  const selects = page.filter((n) => n.nodeName === "SELECT" && n.attributes?.["data-change"] === "wake-mode");
-  assert.equal(selects.length, 1, "the open member editor is the one for Ada");
-  const adaSelect = selects.find((n) => n.dataset?.agent === "ada");
+  const formOf = (name, viewNow = v, uiNow = ui) => {
+    const pageNow = walk(teamPage({ ...uiNow, editing: name }, viewNow, { ides: [], tools: {} }));
+    const form = pageNow.find((n) => n.nodeName === "FORM" && n.attributes?.["data-submit"] === "save-member" && n.dataset?.name === name);
+    return { form, nodes: walk(form) };
+  };
+
+  // Own SkyWake: a switch, on by default, with what it means and where what it sees goes.
+  const ada = formOf("ada");
+  const ownSwitch = ada.nodes.find((n) => n.nodeName === "INPUT" && n.attributes?.["data-change"] === "skywake-own");
+  assert.ok(ownSwitch, "Own SkyWake switch is in the editor");
+  assert.equal(ownSwitch.dataset.agent, "ada");
+  assert.equal(ownSwitch.attributes.type, "checkbox");
+  assert.equal(ownSwitch.attributes.role, "switch");
+  assert.ok("checked" in ownSwitch.attributes, "on by default");
+  assert.match(ada.form.textContent, /May work in other programs on its own\. Risky steps ask you first\./);
+  assert.match(ada.form.textContent, /What it sees goes to this IDE's AI provider\./);
+  // Off says it stays inside its own window.
+  const offV = view({ skywakeEngine: engine, wakeStatus: { ada: { skywakeOwn: false } } });
+  const adaOff = formOf("ada", offV);
+  const offSwitch = adaOff.nodes.find((n) => n.attributes?.["data-change"] === "skywake-own");
+  assert.ok(!("checked" in offSwitch.attributes), "off when the owner switched it off");
+  assert.match(adaOff.form.textContent, /Stays inside its own window\./);
+  assert.doesNotMatch(adaOff.form.textContent, /May work in other programs on its own/);
+
+  // Wake-up: three plain choices with the stored values kept.
+  const wakeSelect = ada.nodes.find((n) => n.nodeName === "SELECT" && n.attributes?.["data-change"] === "wake-mode");
   assert.deepEqual(
-    adaSelect.children.filter((c) => c.nodeName === "OPTION").map((o) => [o.attributes.value, o.textContent]),
-    [["off", "Manual only"], ["pure-code", "Pure code first"], ["skywake", "Pure code + SkyWake window fallback"]],
+    wakeSelect.children.filter((c) => c.nodeName === "OPTION").map((o) => [o.attributes.value, o.textContent]),
+    [["skywake", "SkyWake"], ["pure-code", "Code only"], ["off", "Manual only"]],
   );
-  assert.equal(adaSelect.children.find((c) => c.nodeName === "OPTION" && "selected" in c.attributes)?.attributes.value, "skywake", "the saved mode is selected");
-  const adaForm = page.find((n) => n.nodeName === "FORM" && n.attributes?.["data-submit"] === "save-member" && n.dataset?.name === "ada");
-  const formNodes = walk(adaForm);
-  assert.ok(formNodes.some((n) => n.dataset?.act === "test-wake" && n.dataset?.agent === "ada" && n.textContent === "Test wake"));
-  assert.ok(formNodes.some((n) => n.dataset?.act === "wake" && n.dataset?.agent === "ada" && n.textContent === "Wake now"));
-  assert.ok(formNodes.some((n) => n.attributes?.class === "wake-last" && n.textContent === "Verified awake via SkyWake"));
-  assert.ok(
-    formNodes.some((n) => n.nodeName === "SMALL" && /Auto-wake is on by default/i.test(n.textContent) && /pure code/i.test(n.textContent) && /SkyWake/.test(n.textContent) && /Manual only/.test(n.textContent)),
-    "helper copy explains Auto-Wake is on by default and Manual only opts out",
-  );
+  assert.equal(wakeSelect.children.find((c) => c.nodeName === "OPTION" && "selected" in c.attributes)?.attributes.value, "skywake");
+  assert.ok(ada.nodes.some((n) => n.nodeName === "SMALL" && n.textContent === "SkyWake writes one line into its chat. Code only never touches a window. Manual only: nobody wakes it."));
+  assert.equal(formOf("grace").nodes.find((n) => n.attributes?.["data-change"] === "wake-mode").children.find((c) => "selected" in c.attributes)?.attributes.value, "pure-code");
+  assert.equal(formOf("linus").nodes.find((n) => n.attributes?.["data-change"] === "wake-mode").children.find((c) => "selected" in c.attributes)?.attributes.value, "off");
 
-  // Another member's editor shows its own saved mode.
-  const gracePage = walk(teamPage({ ...ui, editing: "grace" }, v, { ides: [], tools: {} }));
-  const graceSelect = gracePage.find((n) => n.nodeName === "SELECT" && n.attributes?.["data-change"] === "wake-mode");
-  assert.equal(graceSelect.dataset?.agent, "grace");
-  assert.equal(graceSelect.children.find((c) => c.nodeName === "OPTION" && "selected" in c.attributes)?.attributes.value, "pure-code");
+  // Last wake: one line with the time, and the SkyWake mark only when the pointer flew.
+  const hhmm = (iso) => new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+  const lastWake = ada.nodes.find((n) => n.attributes?.class === "wake-last");
+  assert.equal(lastWake?.textContent, `Woken at ${hhmm("2026-01-01T00:01:00Z")}`);
+  const mark = ada.nodes.find((n) => n.nodeName === "IMG" && n.attributes?.src === "/ui/logos/skywake.svg");
+  assert.ok(mark, "the SkyWake mark stands beside the last wake when the pointer flew");
+  assert.equal(mark.attributes.alt, "");
+  assert.equal(mark.attributes.class, "wake-mark wake-last-mark");
 
-  // A member with no consent entry opens on the default-on mode.
-  const opencodePage = walk(teamPage({ ...ui, editing: "opencode" }, v, { ides: [], tools: {} }));
-  const opencodeSelect = opencodePage.find((n) => n.nodeName === "SELECT" && n.attributes?.["data-change"] === "wake-mode");
-  assert.equal(opencodeSelect.dataset?.agent, "opencode");
-  assert.equal(opencodeSelect.children.find((c) => c.nodeName === "OPTION" && "selected" in c.attributes)?.attributes.value, "skywake");
+  // Wake now and Show me: two buttons; Manual only keeps Show me and hides Wake now.
+  const acts = (nodes) => nodes.filter((n) => n.dataset?.act === "wake" || n.dataset?.act === "demo").map((n) => [n.dataset.act, n.dataset.agent, n.textContent]);
+  assert.deepEqual(acts(ada.nodes), [["wake", "ada", "Wake now"], ["demo", "ada", "Show me"]]);
+  assert.deepEqual(acts(formOf("linus").nodes), [["demo", "linus", "Show me"]], "Manual only hides Wake now");
+  // While one runs, that button says Flying... and neither can be pressed again.
+  const flying = formOf("ada", v, { ...ui, flying: { agent: "ada", act: "wake" } });
+  const buttons = flying.nodes.filter((n) => n.dataset?.act === "wake" || n.dataset?.act === "demo");
+  assert.deepEqual(buttons.map((n) => [n.dataset.act, n.textContent]), [["wake", "Flying..."], ["demo", "Show me"]]);
+  assert.ok(buttons.every((n) => "disabled" in n.attributes), "both buttons are disabled while it runs");
+  const flyingDemo = formOf("ada", v, { ...ui, flying: { agent: "ada", act: "demo" } });
+  assert.deepEqual(flyingDemo.nodes.filter((n) => n.dataset?.act === "demo").map((n) => n.textContent), ["Flying..."]);
 
-  // The chat header keeps the Wake it button for any wakeMode but off, even without legacy m.wake.
+  // The chat header keeps Wake it for any wake-up choice but Manual only, and never for your own chat.
   const uiChat = { section: "chats", chat: "ada", dark: false, task: null };
-  const adaHead = walk(head(uiChat, view({ chat: "ada" })));
-  assert.ok(adaHead.some((n) => n.dataset?.act === "wake" && n.dataset?.agent === "ada"), "wake button shown for consented SkyWake");
-  assert.ok(!walk(head({ ...uiChat, chat: "linus" }, view({ chat: "linus" }))).some((n) => n.dataset?.act === "wake"), "no wake button for manual-only member");
+  assert.ok(walk(head(uiChat, view({ chat: "ada" }))).some((n) => n.dataset?.act === "wake" && n.dataset?.agent === "ada"));
+  assert.ok(!walk(head({ ...uiChat, chat: "linus" }, view({ chat: "linus" }))).some((n) => n.dataset?.act === "wake"), "no wake button for Manual only");
+  assert.ok(!walk(head({ ...uiChat, chat: "everyone" }, view({ chat: "everyone" }))).some((n) => n.dataset?.act === "wake"), "no wake button for your own chat");
 });
 
-// ── SW10-04: SkyWake 1.0 engine status, OS privileges and last-wake tier ─────
+// ── SW20-05: SkyWake 2.0 on the Team page ────────────────────────────────────
 
-test("team view exposes SkyWake 1.0 status: Opensky, OS label, missing privileges and dry-run note", (t) => {
+test("skywakeFlights exposes the flights in the air now and each member's last flight", (t) => {
   const { view } = start(t);
 
-  // Without a hub engine payload, the view still reports this PC's OS and a safe default.
-  const plain = view().team.skywakeEngine;
-  assert.ok(plain, "skywakeEngine is always present on team");
-  assert.equal(typeof plain.openskyInstalled, "boolean");
-  assert.ok(["Windows", "macOS", "Linux"].includes(plain.osLabel), plain.osLabel);
-  assert.equal(plain.platform, process.platform);
-  assert.equal(plain.privileges.ok, true);
-  assert.equal(plain.note, "");
-  assert.equal(plain.dryRun, false);
+  // Nobody flying: an empty list, never a crash, even with junk or an old hub.
+  for (const raw of [null, {}, [], { now: null }, "old", { now: [{}, null, { label: "no flight id" }] }]) {
+    const v = view({ skywakeFlights: raw });
+    assert.deepEqual(v.team.skywakeFlights, [], JSON.stringify(raw));
+    for (const m of v.team.members) assert.equal(m.lastFlight, null);
+  }
 
-  // Missing privileges keep wake in dry-run with a plain-language note naming them.
-  const mac = view({
-    skywakeEngine: {
-      openskyInstalled: true,
-      platform: "darwin",
-      osLabel: "macOS",
-      sessionType: "aqua",
-      privileges: { ok: false, granted: ["Screen Recording"], missing: ["Accessibility", "Screen Recording"], remediation: "Allow Opensky.app in System Settings, Privacy and Security." },
-    },
-  }).team.skywakeEngine;
-  assert.equal(mac.openskyInstalled, true);
-  assert.equal(mac.openskySay, "Opensky ready");
-  assert.equal(mac.osLabel, "macOS");
-  assert.equal(mac.sessionType, "aqua");
-  assert.equal(mac.privileges.ok, false);
-  assert.deepEqual(mac.privileges.missing, ["Accessibility", "Screen Recording"]);
-  assert.equal(mac.dryRun, true);
-  assert.match(mac.note, /dry-run/);
-  assert.match(mac.note, /Accessibility/);
-  assert.match(mac.note, /System Settings/);
+  const flight = (n, extra = {}) => ({
+    flight: `f${n}`,
+    agent: "opencode",
+    label: `OpenCode → Edge ${n}`,
+    colour: "#15803D",
+    program: "Edge",
+    title: `Window ${n}`,
+    why: `fill in the test form ${n}`,
+    steps: n,
+    startedAt: `2026-01-01T00:0${n}:00Z`,
+    pc: "DESKTOP-1",
+    system: "windows",
+    ...extra,
+  });
 
-  // An OS label is derived from the platform when the hub omits it; absent Opensky is named plainly.
-  const linux = view({ skywakeEngine: { openskyInstalled: false, platform: "linux", privileges: { ok: false, missing: ["xdotool"] } } }).team.skywakeEngine;
-  assert.equal(linux.osLabel, "Linux");
-  assert.equal(linux.openskySay, "Opensky not installed");
-  assert.equal(linux.dryRun, true);
-  assert.match(linux.note, /xdotool/);
+  // One flight, then three flights, each kept with its colour, why and start time.
+  const one = view({ skywakeFlights: { now: [flight(1)], last: {} } }).team;
+  assert.equal(one.skywakeFlights.length, 1);
+  assert.deepEqual(
+    { ...one.skywakeFlights[0], startedAt: one.skywakeFlights[0].startedAt },
+    { flight: "f1", agent: "opencode", label: "OpenCode → Edge 1", colour: "#15803D", program: "Edge", title: "Window 1", why: "fill in the test form 1", steps: 1, startedAt: "2026-01-01T00:01:00Z", pc: "DESKTOP-1", system: "windows" },
+  );
+  const three = view({ skywakeFlights: { now: [flight(1), flight(2, { flight: "f2", label: "Grok → Notepad" }), flight(3, { flight: "f3", colour: "" })], last: {} } }).team.skywakeFlights;
+  assert.deepEqual(three.map((f) => [f.flight, f.label, f.colour]), [["f1", "OpenCode → Edge 1", "#15803D"], ["f2", "Grok → Notepad", "#15803D"], ["f3", "OpenCode → Edge 3", ""]]);
+  // A bare list works too, and a missing label falls back to "Agent → program".
+  const bare = view({ skywakeFlights: [{ flight: "f9", agent: "grok", program: "Edge", why: "open the test page" }] }).team.skywakeFlights;
+  assert.deepEqual([bare.length, bare[0].label, bare[0].why, bare[0].colour, bare[0].steps], [1, "grok → Edge", "open the test page", "", 0]);
 
-  // Windows with privileges on: wake may leave dry-run.
-  const win = view({ skywakeEngine: { openskyInstalled: true, platform: "win32", privileges: { ok: true, granted: ["UI Automation"], missing: [] } } }).team.skywakeEngine;
-  assert.equal(win.osLabel, "Windows");
-  assert.equal(win.dryRun, false);
-  assert.equal(win.note, "");
-
-  // The hub may hand the engine status over in a status bag instead of the skywakeEngine option.
-  const viaStatus = view({ status: { skywakeEngine: { openskyInstalled: true, platform: "linux", privileges: { ok: true, granted: [], missing: [] } } } }).team.skywakeEngine;
-  assert.equal(viaStatus.osLabel, "Linux");
-  assert.equal(viaStatus.openskyInstalled, true);
-
-  // SW10-02 hub shape: privilege ids from the OS probe are named in plain words, null remediation is fine,
-  // and the engine may arrive on wakeStatus._engine.
-  const hub = view({
-    wakeStatus: {
-      _engine: {
-        openskyInstalled: false,
-        platform: "darwin",
-        osLabel: "macOS",
-        sessionType: "aqua",
-        privileges: { ok: false, granted: [], missing: ["accessibility", "screen_recording"], remediation: null },
-      },
-    },
-  }).team.skywakeEngine;
-  assert.deepEqual(hub.privileges.missing, ["Accessibility", "Screen Recording"]);
-  assert.equal(hub.privileges.remediation, "");
-  assert.equal(hub.dryRun, true);
-  assert.match(hub.note, /Accessibility, Screen Recording/);
-  assert.equal(hub.openskySay, "Opensky not installed");
+  // Last flight per member: from skywakeFlights.last, or attached by the hub; an unknown reason never breaks it.
+  const last = {
+    ada: { program: "Edge", why: "fill in the test form", ok: true, reason: null, reasonSay: null, steps: 3, at: "2026-01-01T00:40:00Z", pc: "DESKTOP-1", system: "windows" },
+    grace: { program: "Edge", why: "fill in the test form", ok: false, reason: "stopped", reasonSay: "It was stopped", steps: 1, at: "2026-01-01T00:41:00Z" },
+  };
+  const v = view({ skywakeFlights: { now: [], last } });
+  const byName = Object.fromEntries(v.team.members.map((m) => [m.name, m]));
+  assert.deepEqual(byName.ada.lastFlight, { program: "Edge", why: "fill in the test form", ok: true, reason: null, reasonSay: null, steps: 3, at: "2026-01-01T00:40:00Z", pc: "DESKTOP-1", system: "windows" });
+  assert.deepEqual([byName.grace.lastFlight.program, byName.grace.lastFlight.ok, byName.grace.lastFlight.reason, byName.grace.lastFlight.reasonSay], ["Edge", false, "stopped", "It was stopped"]);
+  const unknown = view({ skywakeFlights: { now: [], last: { ada: { program: "Edge", ok: false, reason: "meteor", at: "bad date" } } } }).team.members.find((m) => m.name === "ada").lastFlight;
+  assert.deepEqual([unknown.reason, unknown.reasonSay, unknown.at, unknown.steps, unknown.why], ["failed", "Something else went wrong", null, 0, ""]);
+  // Hub status attached to the member wins over the list.
+  const attached = view({ wakeStatus: { ada: { lastFlight: { program: "Notepad", why: "write a note", ok: true, steps: 1, at: "2026-01-01T00:50:00Z" } } }, skywakeFlights: { now: [], last } }).team.members.find((m) => m.name === "ada").lastFlight;
+  assert.deepEqual([attached.program, attached.why], ["Notepad", "write a note"]);
 });
 
-test("each member exposes lastWakeTier from attached status or the newest wake record", (t) => {
+test("an old Opensky or Win32 receipt shows as SkyWake, and each member's tier comes from status or the newest record", (t) => {
   const { view, root } = start(t);
-  for (const m of view().team.members) assert.equal(m.lastWakeTier, null);
+  for (const m of view().team.members) {
+    assert.equal(m.lastWakeTier, null);
+    assert.equal(m.lastWake, null);
+  }
 
   const wakes = join(root, ".delegator", "supervision", "wakes");
   mkdirSync(wakes, { recursive: true });
@@ -1000,9 +1074,11 @@ test("each member exposes lastWakeTier from attached status or the newest wake r
   writeJson(join(wakes, "linus.json"), { events: [{ state: "sent", tier: "skywake-win32", at: "2026-01-01T00:04:00Z" }] });
 
   let members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
-  assert.equal(members.ada.lastWakeTier, "opensky");
+  assert.equal(members.ada.lastWakeTier, "skywake", "an old opensky receipt shows as SkyWake");
+  assert.equal(members.ada.lastWake.tier, "skywake");
+  assert.equal(members.ada.lastWake.tierSay, "SkyWake");
   assert.equal(members.grace.lastWakeTier, "dry-run");
-  assert.equal(members.linus.lastWakeTier, "skywake");
+  assert.equal(members.linus.lastWakeTier, "skywake", "an old skywake-win32 receipt shows as SkyWake");
 
   // Hub records that name the CLI/HTTP wake or a missing-privilege hold map to the page tiers too.
   writeJson(join(wakes, "ada.json"), { state: "sent", tier: "opencode-http", at: "2026-01-01T00:05:00Z" });
@@ -1010,6 +1086,7 @@ test("each member exposes lastWakeTier from attached status or the newest wake r
   members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
   assert.equal(members.ada.lastWakeTier, "pure-code");
   assert.equal(members.grace.lastWakeTier, "dry-run");
+  assert.equal(members.grace.lastWake.reason, "not_allowed", "old missing_privilege reads as not_allowed");
 
   // Hub status wins over the file, and a dry-run test wake is named dry-run.
   members = Object.fromEntries(
@@ -1022,92 +1099,205 @@ test("each member exposes lastWakeTier from attached status or the newest wake r
     }).team.members.map((m) => [m.name, m]),
   );
   assert.equal(members.ada.lastWakeTier, "pure-code");
-  assert.equal(members.grace.lastWakeTier, "opensky");
+  assert.equal(members.grace.lastWakeTier, "skywake", "an old opensky tier from the hub shows as SkyWake");
   assert.equal(members.linus.lastWakeTier, "dry-run");
 });
 
-test("Team screen shows SkyWake 1.0 status, missing privileges and each member's last-wake tier", (t) => {
+test("Team screen shows SkyWake 2.0: ready, can't fly yet with what helps, or an old hub", (t) => {
   domStub();
-  const { view, root } = start(t);
-  const wakes = join(root, ".delegator", "supervision", "wakes");
-  mkdirSync(wakes, { recursive: true });
-  writeJson(join(wakes, "ada.json"), { events: [{ state: "sent", tier: "opensky", at: "2026-01-01T00:01:00Z" }] });
-  writeJson(join(wakes, "grace.json"), { events: [{ state: "sent", tier: "skywake", dryRun: true, at: "2026-01-01T00:02:00Z" }] });
-  writeJson(join(wakes, "linus.json"), { events: [{ state: "sent", tier: "pure-code", at: "2026-01-01T00:03:00Z" }] });
-
-  const engine = {
-    openskyInstalled: true,
-    platform: "linux",
-    sessionType: "wayland",
-    privileges: { ok: false, granted: [], missing: ["Remote desktop portal"], remediation: "Allow remote interaction in the desktop portal." },
+  const { view } = start(t);
+  const ui = { editing: null, sure: null, wrong: null, dark: false, open: new Set(), shut: new Set(), found: {}, task: null };
+  const engine = (what) => ({ version: "2.0", system: "windows", systemLabel: "Windows", pc: "DESKTOP-1", display: "windows", ready: true, ways: ["direct", "own", "front"], missing: [], ...what });
+  const barOf = (v) => {
+    const nodes = walk(teamPage(ui, v, { ides: [], tools: {} }));
+    return nodes.find((n) => n.dataset?.what === "skywake-engine");
   };
-  const v = view({ skywakeEngine: engine });
-  const ui = { editing: "ada", sure: null, wrong: null, dark: false, open: new Set(), shut: new Set(), found: {}, task: null };
-  const nodes = walk(teamPage(ui, v, { ides: [], tools: {} }));
-
-  const bar = nodes.find((n) => n.dataset?.what === "skywake-engine");
-  assert.ok(bar, "SkyWake 1.0 status card is on #team");
-  const barText = walk(bar).map((n) => n.textContent).join(" | ");
-  assert.match(barText, /SkyWake 1\.0/);
-  assert.match(barText, /Opensky ready/);
-  assert.match(barText, /Linux/);
-  assert.match(barText, /wayland/);
-  assert.match(barText, /Missing privileges/);
-  assert.match(barText, /Remote desktop portal/);
-  assert.match(barText, /dry-run/);
-
-  // The SkyWake card shows the original SkyWake mark, and keeps the alert icon when privileges are missing.
   const markOf = (root) => walk(root).find((n) => n.nodeName === "IMG" && n.attributes?.src === "/ui/logos/skywake.svg");
-  const barMark = markOf(bar);
-  assert.ok(barMark, "the SkyWake card shows /ui/logos/skywake.svg");
-  assert.equal(barMark.attributes.alt, "", "the mark is decorative; the words say what it is");
-  assert.equal(barMark.attributes.class, "wake-mark skywake-mark");
-  assert.ok(walk(bar).some((n) => n.nodeName === "USE" && n.attributes?.href === "/ui/icons.svg#alert-circle"), "missing privileges still show alert-circle");
-  assert.ok(!walk(bar).some((n) => n.nodeName === "USE" && n.attributes?.href === "/ui/icons.svg#device-desktop"), "the generic monitor icon is gone");
 
-  // The member editor shows the last-wake tier next to Auto-wake / Test wake / Wake now.
-  const form = nodes.find((n) => n.nodeName === "FORM" && n.attributes?.["data-submit"] === "save-member" && n.dataset?.name === "ada");
-  const formNodes = walk(form);
-  const adaChip = formNodes.find((n) => n.attributes?.class === "chip wake-last-tier");
-  assert.equal(adaChip?.textContent, "Last wake: Opensky");
-  const chipMark = adaChip && markOf(adaChip);
-  assert.ok(chipMark, "an Opensky last-wake chip carries the same SkyWake mark");
-  assert.equal(chipMark.attributes.class, "wake-mark chip-mark");
-  assert.ok(formNodes.some((n) => n.nodeName === "SELECT" && n.attributes?.["data-change"] === "wake-mode" && n.dataset?.agent === "ada"), "Auto-wake select still there");
-  assert.ok(formNodes.some((n) => n.dataset?.act === "test-wake" && n.textContent === "Test wake"));
-  assert.ok(formNodes.some((n) => n.dataset?.act === "wake" && n.textContent === "Wake now"));
+  // Ready: the SkyWake 2.0 card, the mark, and what it means in plain sentences.
+  const ready = barOf({ ...view({ skywakeEngine: engine() }), port: "4151" });
+  assert.ok(ready, "SkyWake 2.0 card is on #team");
+  const readyText = walk(ready).map((n) => n.textContent).join(" | ");
+  assert.match(readyText, /SkyWake 2\.0/);
+  assert.match(readyText, /Ready on Windows/);
+  assert.match(readyText, /Every IDE has its own pointer for jobs outside its window\. Your mouse and keyboard stay yours\./);
+  assert.doesNotMatch(readyText, /Opensky/i, "the word Opensky is gone from every text");
+  assert.doesNotMatch(readyText, /SkyWake 1\.0/);
+  assert.ok(markOf(ready), "the card shows /ui/logos/skywake.svg");
+  assert.equal(markOf(ready).attributes.alt, "", "the mark is decorative; the words say what it is");
+  assert.ok(!walk(ready).some((n) => n.nodeName === "USE" && n.attributes?.href === "/ui/icons.svg#alert-circle"), "no alert icon when ready");
+  assert.equal(walk(ready).some((n) => n.dataset?.what === "skywake-flights"), false, "no flight list when nobody flies");
 
-  // A SkyWake last-wake chip carries the mark too; Pure code and Dry run chips stay plain words.
-  const chipFor = (name, viewNow = v) => {
-    const page = walk(teamPage({ ...ui, editing: name }, viewNow, { ides: [], tools: {} }));
-    const memberForm = page.find((n) => n.nodeName === "FORM" && n.attributes?.["data-submit"] === "save-member" && n.dataset?.name === name);
-    const nodesOfForm = walk(memberForm);
-    return { nodes: nodesOfForm, chip: nodesOfForm.find((n) => n.attributes?.class === "chip wake-last-tier") };
+  // Something missing: Can't fly yet, each part in plain words, and its fix as code with a Copy button.
+  const missing = barOf(
+    view({
+      skywakeEngine: engine({
+        system: "darwin",
+        systemLabel: "macOS",
+        pc: "MacBook",
+        ready: false,
+        ways: [],
+        missing: [
+          { id: "accessibility", say: "Accessibility is off", fix: "open System Settings and allow SkyWake" },
+          { id: "helper", say: "The helper is missing", fix: null },
+        ],
+      }),
+    }),
+  );
+  const missingText = walk(missing).map((n) => n.textContent).join(" | ");
+  assert.match(missingText, /Can't fly yet/);
+  assert.match(missingText, /Accessibility is off/);
+  assert.match(missingText, /The helper is missing/);
+  assert.ok(walk(missing).some((n) => n.nodeName === "USE" && n.attributes?.href === "/ui/icons.svg#alert-circle"), "missing parts show the alert icon");
+  const fixes = walk(missing).filter((n) => n.attributes?.class === "command");
+  assert.equal(fixes.length, 1, "a missing part without a fix shows no command");
+  assert.match(fixes[0].textContent, /open System Settings and allow SkyWake/);
+  assert.equal(walk(fixes[0]).find((n) => n.dataset?.act === "copy")?.dataset.text, "open System Settings and allow SkyWake", "the Copy button copies the fix");
+
+  // Old hub: say so plainly, with the restart command for this page's port and a Copy button.
+  const old = barOf({ ...view({ skywakeEngine: engine({ hubIsOld: true, ready: false }) }), port: "4199" });
+  const oldText = walk(old).map((n) => n.textContent).join(" | ");
+  assert.match(oldText, /This page runs older code than the project folder\. Restart it to use the new SkyWake\./);
+  const restart = walk(old).find((n) => n.attributes?.class === "command");
+  assert.ok(restart);
+  assert.match(restart.textContent, /chat --port=4199 --replace/);
+  assert.equal(walk(restart).find((n) => n.dataset?.act === "copy")?.dataset.text, walk(restart).find((n) => n.nodeName === "CODE")?.textContent);
+  assert.doesNotMatch(oldText, /Ready on|Can't fly yet/);
+  assert.doesNotMatch(oldText, /Opensky/i);
+});
+
+test("In the air now shows one line per flight with Stop, and Stop all only with two or more", (t) => {
+  domStub();
+  const { view } = start(t);
+  const ui = { editing: null, sure: null, wrong: null, dark: false, open: new Set(), shut: new Set(), found: {}, task: null };
+  const engine = { version: "2.0", system: "windows", systemLabel: "Windows", pc: "DESKTOP-1", ready: true, ways: ["direct"], missing: [] };
+  const flight = (n, extra = {}) => ({
+    flight: `f${n}`,
+    agent: n === 2 ? "grok" : "opencode",
+    label: n === 2 ? "Grok → Notepad" : `OpenCode → Edge ${n}`,
+    colour: n === 2 ? "#334155" : "#15803D",
+    program: "Edge",
+    title: "Test form",
+    why: n === 3 ? "fill in the very long test form that keeps going and going across lines" : `fill in the test form ${n}`,
+    steps: n,
+    startedAt: `2026-01-01T00:0${n}:00Z`,
+    pc: "DESKTOP-1",
+    system: "windows",
+    ...extra,
+  });
+  const barOf = (flights) => {
+    const nodes = walk(teamPage(ui, view({ skywakeEngine: engine, skywakeFlights: { now: flights, last: {} } }), { ides: [], tools: {} }));
+    return nodes.find((n) => n.dataset?.what === "skywake-engine");
   };
-  const graceChip = chipFor("grace");
-  assert.equal(graceChip.chip?.textContent, "Last wake: Dry run", "a dry-run SkyWake test wake is named Dry run");
-  assert.ok(!markOf(graceChip.chip), "a Dry run chip has no SkyWake mark");
-  const linusChip = chipFor("linus");
-  assert.equal(linusChip.chip?.textContent, "Last wake: Pure code");
-  assert.ok(!markOf(linusChip.chip), "a Pure code chip has no SkyWake mark");
+  const hhmm = (iso) => new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
 
-  // A real SkyWake (not dry-run) wake carries the mark.
-  writeJson(join(wakes, "grace.json"), { events: [{ state: "sent", tier: "skywake", at: "2026-01-01T00:04:00Z" }] });
-  const graceLive = chipFor("grace", view({ skywakeEngine: engine }));
-  assert.equal(graceLive.chip?.textContent, "Last wake: SkyWake");
-  assert.ok(markOf(graceLive.chip), "a SkyWake last-wake chip carries the same SkyWake mark");
+  // One flight: a line with its arrow in the flight's colour, who and where, why, since when, and Stop.
+  const one = barOf([flight(1)]);
+  const list = walk(one).find((n) => n.dataset?.what === "skywake-flights");
+  assert.ok(list, "In the air now is on the same card");
+  assert.match(list.textContent, /In the air now/);
+  const rows = walk(list).filter((n) => n.attributes?.class === "flight");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].children[0].textContent, "OpenCode → Edge 1");
+  assert.equal(rows[0].children[0].children[0].nodeName, "SVG");
+  assert.equal(rows[0].children[0].children[0].children[0].attributes.fill, "#15803D", "the arrow is drawn in the flight's colour");
+  assert.equal(rows[0].children[1].textContent, "fill in the test form 1");
+  assert.match(rows[0].children[2].textContent, new RegExp(`since ${hhmm("2026-01-01T00:01:00Z")}`));
+  const stop = walk(rows[0]).find((n) => n.dataset?.act === "stop-flight");
+  assert.equal(stop?.dataset.flight, "f1");
+  assert.equal(stop?.textContent, "Stop");
+  assert.equal(walk(list).some((n) => n.dataset?.act === "stop-all-flights"), false, "no Stop all with one flight");
 
-  // Privileges ready shows no dry-run warning, keeps the mark, and drops the alert icon.
-  const okV = view({ skywakeEngine: { openskyInstalled: false, platform: "win32", privileges: { ok: true, granted: ["UI Automation"], missing: [] } } });
-  const okNodes = walk(teamPage({ ...ui, editing: null }, okV, { ides: [], tools: {} }));
-  const okBar = okNodes.find((n) => n.dataset?.what === "skywake-engine");
-  const okText = walk(okBar).map((n) => n.textContent).join(" | ");
-  assert.match(okText, /Windows/);
-  assert.match(okText, /Opensky not installed/);
-  assert.match(okText, /OS privileges ready/);
-  assert.doesNotMatch(okText, /dry-run/);
-  assert.ok(markOf(okBar), "the SkyWake mark stays when privileges are ready");
-  assert.ok(!walk(okBar).some((n) => n.nodeName === "USE" && n.attributes?.href === "/ui/icons.svg#alert-circle"), "no alert icon when privileges are ready");
+  // Three flights: one Stop each, and Stop all once.
+  const three = barOf([flight(1), flight(2), flight(3)]);
+  const list3 = walk(three).find((n) => n.dataset?.what === "skywake-flights");
+  const stops = walk(list3).filter((n) => n.dataset?.act === "stop-flight");
+  assert.deepEqual(stops.map((n) => n.dataset.flight), ["f1", "f2", "f3"]);
+  assert.equal(walk(list3).filter((n) => n.dataset?.act === "stop-all-flights").length, 1);
+  assert.equal(walk(list3).find((n) => n.dataset?.act === "stop-all-flights").textContent, "Stop all");
+  const rows3 = walk(list3).filter((n) => n.attributes?.class === "flight");
+  assert.equal(rows3.length, 3);
+  assert.match(rows3[2].textContent, /fill in the very long test form that keeps going and going across lines/, "a long reason stays whole; the line wraps");
+  assert.equal(rows3[1].children[0].children[0].children[0].attributes.fill, "#334155");
+
+  // Nobody flying: no In the air now at all.
+  const none = barOf([]);
+  assert.equal(walk(none).some((n) => n.dataset?.what === "skywake-flights"), false);
+});
+
+test("Each IDE's last wake and last flight read in plain words, with the PC name and the SkyWake mark only when they apply", (t) => {
+  domStub();
+  const { view } = start(t);
+  const engine = { version: "2.0", system: "windows", systemLabel: "Windows", pc: "DESKTOP-1", ready: true, ways: ["direct"], missing: [] };
+  const hhmm = (iso) => new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+  const at = "2026-01-01T14:32:00Z";
+  const next = "2026-01-01T14:37:00Z";
+  const form = (extra = {}) => {
+    const v = view({ skywakeEngine: engine, wakeStatus: { ada: { wakeMode: "skywake", skywakeOwn: true, ...extra } } });
+    const nodes = walk(teamPage({ editing: "ada", sure: null, wrong: null, dark: false, open: new Set(), shut: new Set(), found: {}, task: null }, v, { ides: [], tools: {} }));
+    return walk(nodes.find((n) => n.nodeName === "FORM" && n.attributes?.["data-submit"] === "save-member" && n.dataset?.name === "ada"));
+  };
+  const line = (extra, cls = "wake-last") => {
+    const nodes = form(extra);
+    const el = nodes.find((n) => n.attributes?.class === cls);
+    return { nodes, el, text: el?.textContent ?? "" };
+  };
+
+  // verified_awake: Woken at 14:32; the mark stands beside it only when the pointer flew.
+  const verified = line({ lastWake: { state: "verified_awake", reasonSay: null, pointerFlown: true, pc: "DESKTOP-1", at } });
+  assert.equal(verified.text, `Woken at ${hhmm(at)}`);
+  assert.ok(verified.nodes.some((n) => n.nodeName === "IMG" && n.attributes?.src === "/ui/logos/skywake.svg" && n.attributes?.class === "wake-mark wake-last-mark"));
+  const noPointer = line({ lastWake: { state: "verified_awake", pointerFlown: false, pc: "DESKTOP-1", at } });
+  assert.equal(noPointer.text, `Woken at ${hhmm(at)}`);
+  assert.equal(noPointer.nodes.some((n) => n.nodeName === "IMG" && n.attributes?.src === "/ui/logos/skywake.svg"), false, "no SkyWake mark when the pointer did not fly");
+
+  // sent: Called at 14:32, no answer yet.
+  assert.equal(line({ lastWake: { state: "sent", pointerFlown: false, at } }).text, `Called at ${hhmm(at)}, no answer yet`);
+
+  // failed: the reason from the server and when it tries next, plus what helps in a small line.
+  const failed = line({ lastWake: { state: "failed", reason: "no_chat_box", reasonSay: "Its chat box wasn't found", pointerFlown: false, at, nextTryAt: next } });
+  assert.equal(failed.text, `Not reached at ${hhmm(at)}: its chat box wasn't found. Next try ${hhmm(next)}`);
+  assert.equal(failed.nodes.find((n) => n.attributes?.class === "wake-help")?.textContent, "Open its chat box so SkyWake can find it.");
+
+  // deferred: Waiting: you are in that window.
+  assert.equal(line({ lastWake: { state: "deferred", reason: "user_active", reasonSay: "You are in that window", pointerFlown: false } }).text, "Waiting: you are in that window");
+
+  // The PC's name only when it isn't this one.
+  assert.equal(line({ lastWake: { state: "verified_awake", pointerFlown: true, pc: "DESKTOP-2", at } }).text, `Woken at ${hhmm(at)} on DESKTOP-2`);
+
+  // lastFlight: what it did and how many steps, or that you stopped it.
+  assert.equal(line({ lastFlight: { program: "Edge", why: "filled in the test form", ok: true, reason: null, reasonSay: null, steps: 3, at } }, "wake-flight").text, `Edge, ${hhmm(at)}: filled in the test form, 3 steps`);
+  assert.equal(line({ lastFlight: { program: "Edge", why: "filled in the test form", ok: false, reason: "stopped", reasonSay: "It was stopped", steps: 2, at } }, "wake-flight").text, `Edge, ${hhmm(at)}: stopped by you`);
+  assert.equal(line({ lastFlight: { program: "Edge", why: "fill in the test form", ok: false, reason: "no_chat_box", reasonSay: "Its chat box wasn't found", steps: 0, at } }, "wake-flight").text, `Edge, ${hhmm(at)}: its chat box wasn't found`);
+});
+
+test("A risky SkyWake step asks in its own words with Allow once, Allow for this task and Deny", (t) => {
+  domStub();
+  const { view, say, where } = start(t);
+  const { permission } = openPermission(where, { agent: "ada", key: "skywake-send", family: "skywake", tool: "skywake_act", title: "press 'Send' in Edge (Test form)", taskId: null });
+  say("ada", "Ada wants to press 'Send' in Edge (Test form). It counts as risky because it sends something.", {
+    to: "human",
+    type: "question",
+    options: [ANSWERS.once, ANSWERS.task, ANSWERS.no],
+    metadata: { kind: "permission", permission: permission.id },
+  });
+  const v = view();
+  const ask = v.asks.find((a) => a.kind === "permission");
+  assert.ok(ask, "the risky step waits for you");
+  assert.deepEqual([ask.title, ask.text, ask.more], ["Ada asks first", "Ada wants to press 'Send' in Edge (Test form). It counts as risky because it sends something.", ""]);
+  assert.deepEqual(ask.options.map((o) => o.label), ["Allow once", "Allow for this task", "Deny"]);
+  const card = walk(askCard({ task: null }, v, v.asks, v.asks.indexOf(ask)));
+  const cardText = card.map((n) => n.textContent).join(" | ");
+  assert.match(cardText, /press 'Send' in Edge \(Test form\)/);
+  assert.doesNotMatch(cardText, /REA/, "no REA words leak into a SkyWake question");
+  assert.deepEqual(card.filter((n) => n.dataset?.act === "choose").map((n) => n.textContent), ["Allow once", "Allow for this task", "Deny"]);
+
+  // A risky step whose message has no options still offers the three answers.
+  const second = openPermission(where, { agent: "ada", key: "skywake-delete", family: "skywake", tool: "skywake_act", title: "delete the draft", taskId: null });
+  say("ada", "Ada wants to delete the draft in Notepad (Draft). It counts as risky because it deletes something.", { to: "human", type: "question", metadata: { kind: "permission", permission: second.permission.id } });
+  const secondAsk = view().asks.find((a) => a.kind === "permission" && /delete the draft/.test(a.text));
+  assert.ok(secondAsk, "the second risky step waits too");
+  assert.deepEqual(secondAsk.options.map((o) => o.label), ["Allow once", "Allow for this task", "Deny"]);
 });
 
 // ── SW20-05 p2: the plans page draws the parallel track too ──────────────────

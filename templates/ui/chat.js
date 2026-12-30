@@ -6,7 +6,7 @@
  */
 
 import { $, doneBurst, face, fill, fillPart, h, icon } from "./chat-dom.js";
-import { askCard, chatList, chips, head, planTalk, settingsPage, sidePanel, strip, talk, taskList, teamPage, toLine } from "./chat-screens.js";
+import { askCard, chatList, chips, head, planTalk, settingsPage, sidePanel, strip, talk, taskList, teamPage, toLine, wakeHelp } from "./chat-screens.js";
 import { homePage } from "./home.js";
 import { copy, hub, kept, listen, look, menu, toast } from "./common.js";
 import { YOU, mentionsIn, partName, whoGets } from "./mentions.mjs";
@@ -486,8 +486,10 @@ const ACTS = {
   },
   cancel: ({ id }) => act("/api/chat/cancel", { id }),
   withdraw: ({ task, agent }) => act("/api/chat/withdraw", { task, agent }, { done: `${v.people[agent]?.show ?? "It"} no longer has ${task}` }),
-  wake: ({ agent }) => act("/api/chat/wake", { agent }, { done: (said) => wakeSaid(agent, said) }),
-  "test-wake": ({ agent }) => act("/api/chat/wake", { agent, dryRun: true }, { done: (said) => wakeSaid(agent, said, true) }),
+  wake: ({ agent }) => flyWake(agent, { agent }),
+  demo: ({ agent }) => flyWake(agent, { agent, demo: true }),
+  "stop-flight": ({ flight }) => act("/api/chat/skywake", { stop: flight }, { done: "Flight stopped" }),
+  "stop-all-flights": () => act("/api/chat/skywake", { stop: "all" }, { done: "All flights stopped" }),
   "go-on": ({ agent }) => act("/api/chat/release", { agent }),
   reply({ id }) {
     const item = v.items.find((i) => i.id === id);
@@ -571,28 +573,53 @@ const ACTS = {
 
 const teamChange = (change) => act("/api/team", { change }, { at: "team", done: ({ changed }) => changed.join(" ") });
 
-/** How the hub names the tier a wake went through, for the toast. */
+/** Wake an IDE or show its pointer flying; the pressed button says Flying... until the hub answers. */
+async function flyWake(agent, body) {
+  const which = body.demo ? "demo" : "wake";
+  ui.flying = { agent, act: which };
+  again();
+  try {
+    await act("/api/chat/wake", body, {
+      at: `member:${agent}`,
+      done: (said) => {
+        ui.flying = null;
+        return wakeSaid(agent, said, Boolean(body.dryRun), Boolean(body.demo));
+      },
+    });
+  } finally {
+    if (ui.flying?.agent === agent) ui.flying = null;
+    again();
+  }
+}
+
+/** How the hub names the way a wake went, for the toast. Old receipts show as SkyWake. */
 function wakeVia(tier) {
   const t = String(tier ?? "").trim().toLowerCase();
   if (!t) return "";
-  if (["opensky", "skywake-opensky", "opensky-controls"].includes(t) || t.includes("opensky")) return " via Opensky";
-  if (["skywake", "sky-wake", "skywake-win32", "tier-3", "tier3", "win32", "uia"].includes(t)) return " via SkyWake";
-  if (["pure-code", "purecode", "tier-2", "tier2", "ide-wake"].includes(t)) return " via pure-code";
+  if (t.includes("opensky") || ["skywake", "sky-wake", "skywake-win32", "tier-3", "tier3", "win32", "uia"].includes(t)) return " via SkyWake";
+  if (["pure-code", "purecode", "tier-2", "tier2", "ide-wake"].includes(t)) return " via code";
   if (["codex-app-server", "codex"].includes(t)) return " via Codex app-server";
   return ` via ${t}`;
 }
 
-/** What a wake or test-wake answer honestly means: sent is not the same as awake. */
-function wakeSaid(agent, said, dryRun = false) {
+/** What a wake or Show me answer honestly means: sent is not the same as awake, and a failure says what helps. */
+function wakeSaid(agent, said, dryRun = false, demo = false) {
   const show = v?.team.members.find((m) => m.name === agent)?.show ?? v?.people?.[agent]?.show ?? agent;
   const result = said?.result ?? said ?? {};
   const state = String(result.state ?? result.status ?? "").toLowerCase();
   const tier = result.tier ?? said?.tier;
+  const reasonSay = typeof result.reasonSay === "string" ? result.reasonSay : "";
+  const help = result.reason ? wakeHelp(result.reason) : "";
+  const why = reasonSay ? `: ${reasonSay[0].toLowerCase()}${reasonSay.slice(1)}` : "";
   if (dryRun || said?.dryRun) return `Test only: ${show} would be woken${wakeVia(tier)}`;
+  if (demo || result.demo || state === "demo") {
+    if (result.ok === false || ["failed", "deferred"].includes(state)) return `Show me didn't finish for ${show}${why}${help ? `. ${help}` : ""}`;
+    return `${show} is flying its pointer`;
+  }
   if (state === "verified_awake" || state === "verified") return `${show} is awake`;
   if (state === "sent" || state === "sending") return `Wake sent to ${show}${wakeVia(tier)} (awaiting reply)`;
-  if (state === "failed" || state === "error") return `Couldn't wake ${show}`;
-  if (state === "deferred") return `Wake for ${show} deferred`;
+  if (state === "failed") return `Couldn't wake ${show}${why}${help ? `. ${help}` : ""}`;
+  if (state === "deferred") return `Wake for ${show} is waiting${why}${help ? `. ${help}` : ""}`;
   return `${show} is reading its messages`;
 }
 
@@ -608,7 +635,8 @@ const CHANGES = {
   reviewer: (el) => teamChange({ reviewer: el.value || null }),
   sharedOwner: (el) => teamChange({ sharedOwner: el.value || null }),
   mode: (el) => teamChange({ supervision: { mode: el.value } }),
-  "wake-mode": (el) => act("/api/team/wake-mode", { agent: el.dataset.agent, mode: el.value }, { at: `member:${el.dataset.agent}`, done: "Auto-wake saved" }),
+  "wake-mode": (el) => act("/api/team/wake-mode", { agent: el.dataset.agent, mode: el.value }, { at: `member:${el.dataset.agent}`, done: "Wake-up saved" }),
+  "skywake-own": (el) => act("/api/chat/skywake", { agent: el.dataset.agent, on: el.checked }, { at: `member:${el.dataset.agent}`, done: el.checked ? "Own SkyWake is on" : "Own SkyWake is off" }),
   look: (el) => setLook(el.value),
   activity(el) {
     ui.activity = el.value;
