@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { cancelRequest, postMessage, routeMessage } from "../lib/chat.mjs";
 import { earlierUse, noteUse, recentChecks, targetOf, useKey } from "../lib/evidence.mjs";
-import { detectNimwing, detectOpensky, discoverWakeTargets, serversOf } from "../lib/ide-settings.mjs";
+import { detectNimwing, discoverWakeTargets, serversOf } from "../lib/ide-settings.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { answerMeans, readPermission } from "../lib/permissions.mjs";
 import { actsBy, checkGuide, connectionDiagnostics, connections, findRea, judgeTool, learnLabels, readLabels, renderTools, setupCommand } from "../lib/real-tools.mjs";
@@ -58,7 +58,7 @@ function setup(t, { mode = "block", lead = "linus", agents = {}, rea = true, bro
   put(join(home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { thedelegator: { command: "node", args: ["x"] } } }));
   const ctx = { repoRoot: project.root, storageDir: project.storageDir };
   rememberTeam(ctx);
-  const where = { home, repoRoot: project.root, env: {}, platform: "win32" };
+  const where = { home, repoRoot: project.root, env: {}, platform: "win32", skywake: { ready: true, display: "windows", ways: ["own", "direct", "front"], missing: [] } };
   const now = () => ({ ...ctx, manifest: loadTeam(ctx), bus: project.bus() });
   return {
     ...project,
@@ -105,24 +105,25 @@ test("reads the MCP servers of each IDE's own settings format", (t) => {
   assert.deepEqual([cursor.found, cursor.servers.size, cursor.unreadable.length], [true, 0, 1]);
 });
 
+const SW_READY = { ready: true, display: "windows", ways: ["own", "direct", "front"], missing: [] };
 const NO_IDE_WAKE = {
   tier1: { available: false, kind: null, path: null },
   tier2: { available: false, binary: null, script: null },
-  tier3: { available: false, opensky: false, skywake: false, nimwing: false },
-  openskyAvailable: false,
+  tier3: { available: false, skywake: true, nimwing: false },
+  skywake: SW_READY,
   nimwingAvailable: false,
   sessionStorePath: null,
   windowProcessNames: [],
   preferredTier: null,
 };
 
-const wakeCaps = ({ kind = "hook", path = null, binary = null, script = null, sessionStorePath = null, processNames = [], skywake = true, opensky = false, nimwing = false } = {}) => {
-  const preferredTier = path ? "tier1" : binary || script ? "tier2" : skywake || opensky ? "tier3" : "poll-only";
+const wakeCaps = ({ kind = "hook", path = null, binary = null, script = null, sessionStorePath = null, processNames = [], skywake = true, nimwing = false } = {}) => {
+  const preferredTier = path ? "tier1" : binary || script ? "tier2" : skywake ? "tier3" : "poll-only";
   return {
     tier1: { available: Boolean(path), kind, path },
     tier2: { available: Boolean(binary || script), binary, script },
-    tier3: { available: skywake || opensky, opensky, skywake, nimwing },
-    openskyAvailable: opensky,
+    tier3: { available: skywake, skywake, nimwing },
+    skywake: skywake ? SW_READY : { ready: false, display: "unknown", ways: [], missing: [] },
     nimwingAvailable: nimwing,
     sessionStorePath,
     windowProcessNames: processNames,
@@ -424,8 +425,7 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
     tier2Script: null,
     sessionStorePath: opencodePlugin,
     windowProcessNames: ["OpenCode.exe", "opencode-cli.exe", "opencode.exe"],
-    nimwingAvailable: true,
-    openskyAvailable: false,
+    nimwingAvailable: true,
   });
   assert.deepEqual(targets.wb, {
     ide: "workbuddy",
@@ -436,8 +436,7 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
     tier2Script: null,
     sessionStorePath: wbStore,
     windowProcessNames: ["WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "workbuddy.exe", "codebuddy.exe"],
-    nimwingAvailable: true,
-    openskyAvailable: false,
+    nimwingAvailable: true,
   });
   assert.deepEqual(targets.zc, {
     ide: "zcode",
@@ -448,8 +447,7 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
     tier2Script: zcodeScript,
     sessionStorePath: zcodeDb,
     windowProcessNames: ["ZCode.exe", "zcode.exe"],
-    nimwingAvailable: true,
-    openskyAvailable: false,
+    nimwingAvailable: true,
   });
   assert.deepEqual(targets.cl, {
     ide: "claude_code",
@@ -460,8 +458,7 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
     tier2Script: null,
     sessionStorePath: claudeStore,
     windowProcessNames: ["claude.exe"],
-    nimwingAvailable: true,
-    openskyAvailable: false,
+    nimwingAvailable: true,
   });
   assert.deepEqual(targets.cx, {
     ide: "codex",
@@ -472,8 +469,7 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
     tier2Script: codexScript,
     sessionStorePath: codexStore,
     windowProcessNames: ["codex.exe"],
-    nimwingAvailable: true,
-    openskyAvailable: false,
+    nimwingAvailable: true,
   });
   assert.deepEqual(targets.wren, {
     ide: null,
@@ -484,8 +480,7 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
     tier2Script: null,
     sessionStorePath: null,
     windowProcessNames: [],
-    nimwingAvailable: true,
-    openskyAvailable: false,
+    nimwingAvailable: true,
   });
 
   // An empty fixture finds nothing, uses zcode config.json when the db is missing, and can find nimwing on PATH.
@@ -497,8 +492,8 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
   const zcodeConfig = put(join(bareHome, ".zcode", "cli", "config.json"), "{}");
   const bare = discoverWakeTargets({ agents: { z: { ide: "zcode", role: "builder", branch: "main", owns: [] } } }, { repoRoot: emptyRepo, home: bareHome, env: bareEnv, platform });
   assert.deepEqual(
-    [bare.z.tier1Available, bare.z.tier2Binary, bare.z.tier2Script, bare.z.sessionStorePath, bare.z.nimwingAvailable, bare.z.openskyAvailable],
-    [false, null, null, zcodeConfig, false, false],
+    [bare.z.tier1Available, bare.z.tier2Binary, bare.z.tier2Script, bare.z.sessionStorePath, bare.z.nimwingAvailable],
+    [false, null, null, zcodeConfig, false],
   );
   const pathBin = put(join(bareHome, "bin", "nimwing.exe"));
   const fromPath = detectNimwing({ home: bareHome, env: { ...bareEnv, PATH: join(bareHome, "bin") }, platform });
@@ -533,14 +528,14 @@ test("connections, diagnostics and renderTools report wake tiers per member", (t
   const wbBin = put(join(env.LOCALAPPDATA, "Programs", "WorkBuddyAI", "WorkBuddyAI.exe"));
   const zcodeScript = put(join(env.ProgramFiles, "ZCode", "resources", "glm", "zcode.cjs"));
   put(join(env.LOCALAPPDATA, "Programs", "Nimwing", "bin", "nimwing.cmd"));
-  const where = { home, repoRoot: p.root, env, platform: "win32" };
+  const where = { home, repoRoot: p.root, env, platform: "win32", skywake: { ready: true, display: "windows", ways: ["own", "direct", "front"], missing: [] } };
 
   const has = connections(manifest, where);
   assert.deepEqual(has.op.wakeCapabilities, {
     tier1: { available: true, kind: "plugin", path: plugin },
     tier2: { available: true, binary: opencodeBin, script: null },
-    tier3: { available: true, opensky: false, skywake: true, nimwing: true },
-    openskyAvailable: false,
+    tier3: { available: true, skywake: true, nimwing: true },
+    skywake: SW_READY,
     nimwingAvailable: true,
     sessionStorePath: plugin,
     windowProcessNames: ["OpenCode.exe", "opencode-cli.exe", "opencode.exe"],
@@ -549,8 +544,8 @@ test("connections, diagnostics and renderTools report wake tiers per member", (t
   assert.deepEqual(has.wb.wakeCapabilities, {
     tier1: { available: true, kind: "hook", path: hook },
     tier2: { available: true, binary: wbBin, script: null },
-    tier3: { available: true, opensky: false, skywake: true, nimwing: true },
-    openskyAvailable: false,
+    tier3: { available: true, skywake: true, nimwing: true },
+    skywake: SW_READY,
     nimwingAvailable: true,
     sessionStorePath: null,
     windowProcessNames: ["WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "workbuddy.exe", "codebuddy.exe"],
@@ -559,8 +554,8 @@ test("connections, diagnostics and renderTools report wake tiers per member", (t
   assert.deepEqual(has.zc.wakeCapabilities, {
     tier1: { available: false, kind: "hook", path: null },
     tier2: { available: true, binary: null, script: zcodeScript },
-    tier3: { available: true, opensky: false, skywake: true, nimwing: true },
-    openskyAvailable: false,
+    tier3: { available: true, skywake: true, nimwing: true },
+    skywake: SW_READY,
     nimwingAvailable: true,
     sessionStorePath: null,
     windowProcessNames: ["ZCode.exe", "zcode.exe"],
@@ -571,112 +566,35 @@ test("connections, diagnostics and renderTools report wake tiers per member", (t
   assert.deepEqual(diag.zc.wakeCapabilities, has.zc.wakeCapabilities);
 
   const text = renderTools({ manifest, rea: null, labels: null, where });
-  assert.ok(text.includes(`wake tiers: Tier 1 hook/plugin: yes (plugin: ${plugin}); Tier 2 pure-code: yes (${opencodeBin}); Tier 3 Opensky/SkyWake/Nimwing: yes (SkyWake); Nimwing optional: yes; preferred: tier1`));
-  assert.ok(text.includes(`wake tiers: Tier 1 hook/plugin: yes (hook: ${hook}); Tier 2 pure-code: yes (${wbBin}); Tier 3 Opensky/SkyWake/Nimwing: yes (SkyWake); Nimwing optional: yes; preferred: tier1`));
-  assert.ok(text.includes(`wake tiers: Tier 1 hook/plugin: no (hook); Tier 2 pure-code: yes (${zcodeScript}); Tier 3 Opensky/SkyWake/Nimwing: yes (SkyWake); Nimwing optional: yes; preferred: tier2`));
+  assert.ok(text.includes(`wake tiers: Tier 1 hook/plugin: yes (plugin: ${plugin}); Tier 2 pure-code: yes (${opencodeBin}); Tier 3 SkyWake: yes; SkyWake: ready; Nimwing optional: yes; preferred: tier1`));
+  assert.ok(text.includes(`wake tiers: Tier 1 hook/plugin: yes (hook: ${hook}); Tier 2 pure-code: yes (${wbBin}); Tier 3 SkyWake: yes; SkyWake: ready; Nimwing optional: yes; preferred: tier1`));
+  assert.ok(text.includes(`wake tiers: Tier 1 hook/plugin: no (hook); Tier 2 pure-code: yes (${zcodeScript}); Tier 3 SkyWake: yes; SkyWake: ready; Nimwing optional: yes; preferred: tier2`));
 });
 
-test("detectOpensky finds desktop wake capability on win32, darwin and linux but never opensky-cli alone", (t) => {
+test("SW20-07: StepCode settings and programs across Windows, Mac and Linux; Opensky is gone", (t) => {
   const p = makeProject(t, { manifest: null });
-  const put = (file, text = "") => {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, text);
-    return file;
-  };
-  const mkdir = (dir) => {
-    mkdirSync(dir, { recursive: true });
-    return dir;
-  };
-  const manifest = { agents: { op: { ide: "opencode", role: "builder", branch: "main", owns: [] } } };
-  const emptyRepo = join(p.root, ".empty-repo");
-  mkdir(emptyRepo);
-  const offEnv = (home) => ({ LOCALAPPDATA: join(home, "none"), APPDATA: join(home, "none"), ProgramFiles: join(home, "none") });
-
-  // win32: desktop app + native helper
-  const winHome = join(p.root, ".win");
-  const winEnv = { LOCALAPPDATA: join(winHome, "AppData", "Local"), APPDATA: join(winHome, "AppData", "Roaming"), ProgramFiles: join(winHome, "ProgramFiles"), PATH: "", PATHEXT: ".exe;.cmd;.bat" };
-  const winExe = put(join(winEnv.LOCALAPPDATA, "Programs", "Opensky", "Opensky.exe"));
-  const winHelper = put(join(winEnv.LOCALAPPDATA, "Programs", "Opensky", "opensky-controls.exe"));
-  assert.deepEqual(detectOpensky({ home: winHome, env: winEnv, platform: "win32" }), { available: true, binary: winExe, helper: winHelper, app: dirname(winExe) });
-  const winCaps = connections(manifest, { repoRoot: emptyRepo, home: winHome, env: winEnv, platform: "win32" }).op.wakeCapabilities;
-  assert.deepEqual(winCaps.tier3, { available: true, opensky: true, skywake: true, nimwing: false });
-  assert.equal(winCaps.openskyAvailable, true);
-  assert.equal(winCaps.preferredTier, "tier3");
-
-  // win32: %LOCALAPPDATA%/Opensky/Opensky.exe (without Programs)
-  const winHome3 = join(p.root, ".win3");
-  const winEnv3 = { LOCALAPPDATA: join(winHome3, "AppData", "Local"), APPDATA: join(winHome3, "AppData", "Roaming"), ProgramFiles: join(winHome3, "ProgramFiles"), PATH: "", PATHEXT: ".exe;.cmd;.bat" };
-  const localExe = put(join(winEnv3.LOCALAPPDATA, "Opensky", "Opensky.exe"));
-  assert.deepEqual(detectOpensky({ home: winHome3, env: winEnv3, platform: "win32" }), { available: true, binary: localExe, helper: null, app: join(winEnv3.LOCALAPPDATA, "Opensky") });
-  const winLocalCaps = connections(manifest, { repoRoot: emptyRepo, home: winHome3, env: winEnv3, platform: "win32" }).op.wakeCapabilities;
-  assert.deepEqual(winLocalCaps.tier3, { available: true, opensky: true, skywake: true, nimwing: false });
-  assert.equal(winLocalCaps.openskyAvailable, true);
-
-  // win32: ProgramFiles fallback and native helper found on PATH
-  const winHome2 = join(p.root, ".win2");
-  const winEnv2 = { LOCALAPPDATA: join(winHome2, "AppData", "Local"), APPDATA: join(winHome2, "AppData", "Roaming"), ProgramFiles: join(winHome2, "ProgramFiles"), PATH: join(winHome2, "bin"), PATHEXT: ".exe;.cmd;.bat" };
-  const pfExe = put(join(winEnv2.ProgramFiles, "Opensky", "Opensky.exe"));
-  const pathHelper = put(join(winHome2, "bin", "opensky-controls.exe"));
-  assert.deepEqual(detectOpensky({ home: winHome2, env: winEnv2, platform: "win32" }), { available: true, binary: pfExe, helper: pathHelper, app: join(winEnv2.ProgramFiles, "Opensky") });
-
-  // win32: opensky-cli alone is not a desktop wake capability
-  const winCliHome = join(p.root, ".win-cli");
-  const winCliEnv = { ...offEnv(winCliHome), PATH: join(winCliHome, "bin"), PATHEXT: ".exe;.cmd;.bat" };
-  put(join(winCliHome, "bin", "opensky-cli.exe"));
-  assert.deepEqual(detectOpensky({ home: winCliHome, env: winCliEnv, platform: "win32" }), { available: false, binary: null, helper: null, app: null });
-
-  // darwin: ~/Applications/Opensky.app with its executable inside
+  const put = (file, text = "") => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); return file; };
+  const manifest = { agents: { sc: { ide: "stepcode", role: "builder", branch: "main", owns: [] } } };
+  const repo = join(p.root, ".repo"); mkdirSync(repo, { recursive: true });
+  const toml = put(join(repo, ".stepcode", "config.toml"), '[mcp_servers.rea]\ncommand = "node"\n');
+  put(join(p.root, ".home", ".stepcode", "login.json"), "{}");
+  const home = join(p.root, ".home");
+  const winEnv = { ProgramFiles: join(home, "ProgramFiles"), LOCALAPPDATA: join(home, "AppData", "Local"), APPDATA: join(home, "AppData", "Roaming"), PATH: "", PATHEXT: ".exe;.cmd;.bat" };
+  const winExe = put(join(winEnv.ProgramFiles, "StepCode", "StepCode.exe"));
+  const win = discoverWakeTargets(manifest, { repoRoot: repo, home, env: winEnv, platform: "win32" });
+  assert.equal(win.sc.tier2Binary, winExe);
+  assert.equal("openskyAvailable" in win.sc, false);
   const macHome = join(p.root, ".mac");
-  const macApp = mkdir(join(macHome, "Applications", "Opensky.app"));
-  const macBin = put(join(macApp, "Contents", "MacOS", "Opensky"));
-  assert.deepEqual(detectOpensky({ home: macHome, env: offEnv(macHome), platform: "darwin" }), { available: true, binary: macBin, helper: null, app: macApp });
-  const macCaps = connections(manifest, { repoRoot: emptyRepo, home: macHome, env: offEnv(macHome), platform: "darwin" }).op.wakeCapabilities;
-  assert.deepEqual(macCaps.tier3, { available: true, opensky: true, skywake: false, nimwing: false });
-  assert.equal(macCaps.openskyAvailable, true);
-  assert.equal(macCaps.preferredTier, "tier3");
-
-  // darwin: opensky-cli alone and Nimwing optional never make tier3 available
-  const macCliHome = join(p.root, ".mac-cli");
-  const macCliEnv = { ...offEnv(macCliHome), PATH: join(macCliHome, "bin") };
-  put(join(macCliHome, "bin", "opensky-cli"));
-  put(join(macCliHome, ".local", "bin", "nimwing"));
-  assert.equal(detectOpensky({ home: macCliHome, env: macCliEnv, platform: "darwin" }).available, false);
-  const macCliCaps = connections(manifest, { repoRoot: emptyRepo, home: macCliHome, env: macCliEnv, platform: "darwin" }).op.wakeCapabilities;
-  assert.deepEqual(macCliCaps.tier3, { available: false, opensky: false, skywake: false, nimwing: true });
-  assert.equal(macCliCaps.nimwingAvailable, true);
-  assert.equal(macCliCaps.preferredTier, "poll-only");
-
-  // linux: ~/.local/bin/opensky, AppImage on PATH, and ~/Applications/Opensky.AppImage
+  const macExe = put(join(macHome, "Applications", "StepCode.app", "Contents", "MacOS", "StepCode"));
+  const mac = discoverWakeTargets(manifest, { repoRoot: repo, home: macHome, env: { PATH: "" }, platform: "darwin" });
+  assert.equal(mac.sc.tier2Binary, macExe);
   const linHome = join(p.root, ".lin");
-  const linEnv = { ...offEnv(linHome), PATH: join(linHome, "bin") };
-  const linBin = put(join(linHome, ".local", "bin", "opensky"));
-  assert.deepEqual(detectOpensky({ home: linHome, env: linEnv, platform: "linux" }), { available: true, binary: linBin, helper: null, app: null });
-  const linCaps = connections(manifest, { repoRoot: emptyRepo, home: linHome, env: linEnv, platform: "linux" }).op.wakeCapabilities;
-  assert.deepEqual(linCaps.tier3, { available: true, opensky: true, skywake: false, nimwing: false });
-  assert.equal(linCaps.openskyAvailable, true);
-  assert.equal(linCaps.preferredTier, "tier3");
-
-  const linHome2 = join(p.root, ".lin2");
-  const linEnv2 = { ...offEnv(linHome2), PATH: join(linHome2, "bin") };
-  const appImage = put(join(linHome2, "bin", "Opensky.AppImage"));
-  assert.deepEqual(detectOpensky({ home: linHome2, env: linEnv2, platform: "linux" }), { available: true, binary: appImage, helper: null, app: null });
-
-  const linHome3 = join(p.root, ".lin3");
-  const linEnv3 = { ...offEnv(linHome3), PATH: "" };
-  const appImageHome = put(join(linHome3, "Applications", "Opensky.AppImage"));
-  assert.deepEqual(detectOpensky({ home: linHome3, env: linEnv3, platform: "linux" }), { available: true, binary: appImageHome, helper: null, app: null });
-
-  // linux: opensky-cli alone and Nimwing optional never make tier3 available
-  const linCliHome = join(p.root, ".lin-cli");
-  const linCliEnv = { ...offEnv(linCliHome), PATH: join(linCliHome, "bin") };
-  put(join(linCliHome, "bin", "opensky-cli"));
-  put(join(linCliHome, ".local", "bin", "nimwing"));
-  assert.equal(detectOpensky({ home: linCliHome, env: linCliEnv, platform: "linux" }).available, false);
-  const linCliCaps = connections(manifest, { repoRoot: emptyRepo, home: linCliHome, env: linCliEnv, platform: "linux" }).op.wakeCapabilities;
-  assert.deepEqual(linCliCaps.tier3, { available: false, opensky: false, skywake: false, nimwing: true });
-  assert.equal(linCliCaps.preferredTier, "poll-only");
-  const linCliRender = renderTools({ manifest, rea: null, labels: null, where: { home: linCliHome, repoRoot: emptyRepo, env: linCliEnv, platform: "linux" } });
-  assert.ok(linCliRender.includes("Tier 3 Opensky/SkyWake/Nimwing: no; Nimwing optional: yes; preferred: poll-only"));
+  const linExe = put(join(linHome, ".local", "bin", "stepcode"));
+  const lin = discoverWakeTargets(manifest, { repoRoot: repo, home: linHome, env: { PATH: "" }, platform: "linux" });
+  assert.equal(lin.sc.tier2Binary, linExe);
+  const servers = serversOf("stepcode", { home, repoRoot: repo, env: {} }).servers;
+  assert.equal(servers.get("rea").command, "node");
+  assert.doesNotMatch(JSON.stringify(toml), /login/);
 });
 
 test("a short text keeps names whole and drops only markdown", () => {
