@@ -5,8 +5,9 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, mkdirSync } from "node:fs";
+import { writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { markPhase } from "../lib/plans.mjs";
 import { acknowledgeAssignment, assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { chatView, findMessages, forYou, taskStateFor } from "../lib/chat-view.mjs";
 import { cancelRequest, markChatRead, postMessage } from "../lib/chat.mjs";
@@ -1107,4 +1108,81 @@ test("Team screen shows SkyWake 1.0 status, missing privileges and each member's
   assert.doesNotMatch(okText, /dry-run/);
   assert.ok(markOf(okBar), "the SkyWake mark stays when privileges are ready");
   assert.ok(!walk(okBar).some((n) => n.nodeName === "USE" && n.attributes?.href === "/ui/icons.svg#alert-circle"), "no alert icon when privileges are ready");
+});
+
+// ── SW20-05 p2: the plans page draws the parallel track too ──────────────────
+
+test("Tasks overview draws each parallel track: main plan, IDE plans with phases and Copy prompt, open active first", (t) => {
+  domStub();
+  const manifest = { ...structuredClone(TEAM), leadership: { lead: "linus", secondLead: "grace" } };
+  const { view, now, where } = start(t, { manifest });
+  const root = now().repoRoot;
+  const iso = "2026-01-01T00:00:00Z";
+  writePlans(root, {
+    main: { title: "Main", phases: [{ id: "m1", uid: "ph_m", text: "Main phase", done: false }], done: 0, total: 1, writtenAt: iso },
+    members: { ada: { title: "Ada", who: "ada", show: "Ada", phases: [{ id: "a1", uid: "ph_a", text: "Ada phase", done: false }], done: 0, total: 1, writtenAt: iso } },
+    tracks: {
+      second: {
+        main: { title: "SkyWake 2.0", detail: "Every IDE gets its own wings", phases: [{ id: "s1", uid: "ph_s", text: "Second phase", done: true }], done: 1, total: 1, writtenAt: iso },
+        members: { grace: { title: "Grace track", who: "grace", show: "Grace", phases: [{ id: "g1", uid: "ph_g", text: "Grace phase", done: true }], done: 1, total: 1, writtenAt: iso } },
+      },
+      third: {
+        main: { title: "Third main", phases: [{ id: "t1", uid: "ph_t", text: "Third phase", done: false }], done: 0, total: 1, writtenAt: iso },
+        members: { ada: { title: "Ada on third", who: "ada", show: "Ada", phases: [{ id: "t2", uid: "ph_t2", text: "Ada third phase", done: false }], done: 0, total: 1, writtenAt: iso } },
+      },
+    },
+  });
+
+  const v = view();
+  const ui = { found: {}, open: new Set(), shut: new Set(), task: null };
+  const nodes = walk(planTalk(ui, v, { overview: true }));
+
+  // The primary main plan and IDE plans are still there.
+  assert.ok(nodes.some((n) => n.attributes?.class === "plan-card" && n.children.some((c) => c.textContent === "Main Task")));
+  assert.ok(nodes.some((n) => n.attributes?.class === "plans-each" && n.textContent === "IDE / Model Tasks"));
+  assert.ok(nodes.some((n) => n.attributes?.class === "parallel-tracks"), "the small parallel-track summary card stays");
+
+  // Each parallel track is drawn as a section with its main plan, then each IDE's plan.
+  const sections = nodes.filter((n) => n.attributes?.class === "track-plans");
+  assert.deepEqual(sections.map((s) => s.dataset.track), ["third", "second"], "an active track whose main plan is still open comes before a finished one");
+
+  const second = sections.find((s) => s.dataset.track === "second");
+  const secondNodes = walk(second);
+  assert.ok(secondNodes.some((n) => n.attributes?.class === "plans-each" && n.textContent === "Parallel track"));
+  assert.ok(secondNodes.some((n) => n.attributes?.class === "badge" && n.textContent === "Leader: Grace"));
+  assert.ok(secondNodes.some((n) => n.attributes?.class === "badge done-badge" && n.textContent === "Done"), "a finished track says Done");
+  assert.ok(secondNodes.some((n) => n.attributes?.class === "plan-title" && n.textContent === "SkyWake 2.0"), "the track's main plan is drawn");
+  assert.ok(secondNodes.some((n) => n.textContent === "Track main plan"));
+  assert.ok(secondNodes.some((n) => n.attributes?.class === "plan-title" && n.textContent === "Grace track"), "each IDE plan of the track is drawn");
+
+  const s1 = secondNodes.find((n) => n.dataset?.act === "toggle-phase" && n.dataset?.phase === "s1");
+  assert.ok(s1, "the track main plan has tickable phases");
+  assert.deepEqual([s1.dataset.plan, s1.dataset.track, s1.dataset.done], ["main", "second", "false"]);
+  const g1 = secondNodes.find((n) => n.dataset?.act === "toggle-phase" && n.dataset?.phase === "g1");
+  assert.deepEqual([g1.dataset.plan, g1.dataset.track, g1.attributes["aria-checked"]], ["grace", "second", "true"]);
+
+  // Copy prompt works for the track's plans, and its Personal Prompt toggle does not collide with the primary track.
+  const copies = secondNodes.filter((n) => n.dataset?.act === "copy");
+  assert.ok(copies.length >= 2, "the track main plan and the IDE plan both have Copy prompt");
+  assert.ok(copies.some((n) => n.dataset.text && n.dataset.text.length > 20), "Copy prompt carries the full prompt text");
+  assert.ok(copies.some((n) => n.textContent === "Copy prompt"));
+  assert.ok(secondNodes.some((n) => n.dataset?.act === "toggle" && n.dataset?.what === "prompt:second:grace"));
+  assert.ok(secondNodes.some((n) => n.dataset?.act === "toggle" && n.dataset?.what === "prompt:second:main"));
+
+  // The primary main plan's tick has no track, so it keeps marking the main track.
+  const m1 = nodes.find((n) => n.dataset?.act === "toggle-phase" && n.dataset?.phase === "m1");
+  assert.equal(m1.dataset.track, undefined);
+  assert.equal(m1.dataset.plan, "main");
+
+  // Ticking with the track reaches the second track (the hub forwards body.track to markPhase).
+  const ctx = { ...where, manifest: now().manifest };
+  const ticked = markPhase(ctx, { agent: "human", plan: "main", phase: "s1", done: false, track: "second" });
+  assert.deepEqual([ticked.for, ticked.track, ticked.phase.done], ["main", "second", false]);
+  const graceTick = markPhase(ctx, { agent: "human", plan: "grace", phase: "g1", done: false, track: "second" });
+  assert.deepEqual([graceTick.for, graceTick.track], ["grace", "second"]);
+  const saved = JSON.parse(readFileSync(join(root, ".delegator", "plans.json"), "utf8"));
+  assert.equal(saved.tracks.second.main.phases[0].done, false, "the second-track main phase was ticked");
+  assert.equal(saved.tracks.second.members.grace.phases[0].done, false, "the second-track IDE phase was ticked");
+  assert.equal(saved.main.phases[0].done, false, "the primary main plan was untouched");
+  assert.equal(saved.tracks.third.main.phases[0].done, false, "the other track was untouched");
 });

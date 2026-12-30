@@ -243,9 +243,10 @@ function whenDone(p, v) {
   return ["Done", who && `by ${who}`, p.doneModel, p.doneAt && clock(p.doneAt)].filter(Boolean).flatMap((part, i) => (i ? [" · ", part] : [part]));
 }
 
-function phaseList(plan, v) {
+function phaseList(plan, v, track = null) {
   if (!plan.total) return h("p", { class: "hint" }, "The delegator hasn't written this plan yet.");
   const which = plan.id === "main" || !plan.who ? "main" : plan.id;
+  const onTrack = track && track !== "main" ? { track } : {};
   return h(
     "ol",
     { class: "phases" },
@@ -253,7 +254,7 @@ function phaseList(plan, v) {
       h(
         "li",
         { key: p.id, class: p.done ? "done" : null },
-        h("button", { type: "button", class: "phase-toggle", act: "toggle-phase", data: { plan: which, phase: p.id, done: String(!p.done) }, role: "checkbox", "aria-checked": String(Boolean(p.done)), "aria-label": p.done ? `Mark ${p.text} as open` : `Mark ${p.text} as done` }, icon(p.done ? "circle-check" : "circle-dashed", p.done ? "is-done" : "is-waiting")),
+        h("button", { type: "button", class: "phase-toggle", act: "toggle-phase", data: { plan: which, phase: p.id, done: String(!p.done), ...onTrack }, role: "checkbox", "aria-checked": String(Boolean(p.done)), "aria-label": p.done ? `Mark ${p.text} as open` : `Mark ${p.text} as done` }, icon(p.done ? "circle-check" : "circle-dashed", p.done ? "is-done" : "is-waiting")),
         h("span", null, p.text),
         h("small", null, whenDone(p, v)),
       ),
@@ -261,10 +262,10 @@ function phaseList(plan, v) {
   );
 }
 
-function promptCard(ui, plan) {
+function promptCard(ui, plan, track = null) {
   const text = String(plan.prompt || plan.detail || "").trim();
   if (!text) return null;
-  const what = `prompt:${plan.id}`;
+  const what = track && track !== "main" ? `prompt:${track}:${plan.id}` : `prompt:${plan.id}`;
   const open = ui.open.has(what);
   return h(
     "div",
@@ -280,8 +281,8 @@ function promptCard(ui, plan) {
 }
 
 /** Per-IDE plan completion from the forecast, with plan counts as a fallback. */
-export function planDone(v, row = {}) {
-  const perIde = Array.isArray(v?.plans?.forecast?.perIde) ? v.plans.forecast.perIde : [];
+export function planDone(v, row = {}, forecast = null) {
+  const perIde = Array.isArray((forecast ?? v?.plans?.forecast)?.perIde) ? (forecast ?? v.plans.forecast).perIde : [];
   const who = String(row.who ?? row.id ?? "").trim().toLowerCase();
   const found = who ? perIde.find((p) => String(p?.who ?? p?.id ?? "").trim().toLowerCase() === who) : null;
   if (found && typeof found.complete === "boolean") return found.complete;
@@ -291,27 +292,56 @@ export function planDone(v, row = {}) {
 }
 
 /** The green Done badge for a finished personal plan; empty and standby plans stay hidden. */
-export function doneBadge(v, row) {
-  return planDone(v, row) ? h("span", { class: "badge done-badge" }, "Done") : null;
+export function doneBadge(v, row, forecast = null) {
+  return planDone(v, row, forecast) ? h("span", { class: "badge done-badge" }, "Done") : null;
 }
 
-function onePlan(ui, v, plan, heading) {
+function onePlan(ui, v, plan, heading, { track = null, forecast = null } = {}) {
   const member = plan.who ? v.team.members.find((m) => m.name === plan.who) : null;
   const model = member?.running || member?.model;
   const prompt = String(plan.prompt || "").trim();
   const detail = String(plan.detail || "").trim();
-  const done = plan.id !== "main" ? doneBadge(v, { who: plan.who, id: plan.id, done: plan.done, total: plan.total }) : null;
+  const onTrack = track && track !== "main" ? track : null;
+  const done = plan.id !== "main" ? doneBadge(v, { who: plan.who, id: plan.id, done: plan.done, total: plan.total }, forecast) : null;
   const who = plan.id !== "main" ? String(plan.who ?? plan.id ?? "").trim().toLowerCase() : "";
+  const data = { ...(done && who ? { doneFor: who } : {}), ...(onTrack ? { track: onTrack } : {}) };
   return h(
     "section",
-    { class: "plan-card", key: plan.id, ...(done && who ? { data: { doneFor: who } } : {}) },
+    { class: "plan-card", key: plan.id, ...(Object.keys(data).length ? { data } : {}) },
     h("h2", null, heading, model && h("span", { class: "badge" }, model), done),
     plan.title && h("p", { class: "plan-title" }, plan.title),
     detail && prompt && detail !== prompt && h("p", { class: "plan-detail" }, plan.detail),
-    plan.id === "main" && v.plans?.forecast && thermometerCard(ui, v),
-    phaseList(plan, v),
-    promptCard(ui, plan),
+    plan.id === "main" && !onTrack && v.plans?.forecast && thermometerCard(ui, v),
+    phaseList(plan, v, onTrack),
+    promptCard(ui, plan, onTrack),
   );
+}
+
+/** Tracks other than the primary one, with their plans and prompts: the open active track first, finished ones last. */
+function trackPlans(ui, v) {
+  const tracks = (Array.isArray(v?.plans?.tracks) ? v.plans.tracks : []).filter((t) => t && t.id !== "main" && t.track !== "main");
+  const hasContent = (t) => Number(t.total ?? t.main?.total ?? 0) > 0 || Boolean(String(t.main?.title ?? t.title ?? "").trim()) || (t.members ?? []).some((m) => Number(m.total ?? 0) > 0 || Boolean(String(m.title ?? "").trim()));
+  const rank = (t) => (t.active && !t.complete ? 0 : t.complete ? 2 : 1);
+  return tracks
+    .map((track, index) => ({ track, index }))
+    .filter(({ track }) => hasContent(track))
+    .sort((a, b) => rank(a.track) - rank(b.track) || a.index - b.index)
+    .map(({ track }) => {
+      const id = track.id ?? track.track;
+      const forecast = track.forecast ?? track.planForecast ?? null;
+      const title = id === "second" ? "Parallel track" : `${id} track`;
+      const mainPlan = track.main ?? { id: "main", show: "Main plan", title: track.title ?? "", detail: track.detail ?? "", phases: track.phases ?? [], done: track.done ?? 0, total: track.total ?? 0, prompt: track.prompt ?? "" };
+      const members = (track.members ?? []).filter((m) => Number(m.total ?? 0) > 0 || Boolean(String(m.title ?? "").trim()));
+      const complete = Boolean(track.complete ?? (Number(track.total ?? mainPlan.total ?? 0) > 0 && Number(track.done ?? mainPlan.done ?? 0) === Number(track.total ?? mainPlan.total ?? 0)));
+      return h(
+        "section",
+        { class: "track-plans", key: `track:${id}`, data: { track: id, open: complete ? "false" : "true" } },
+        h("div", { class: "track-plans-head" }, h("h2", { class: "plans-each" }, title), track.leaderShow && h("span", { class: "badge" }, `Leader: ${track.leaderShow}`), complete && h("span", { class: "badge done-badge" }, "Done")),
+        onePlan(ui, v, mainPlan, "Track main plan", { track: id, forecast }),
+        members.length > 0 && h("h3", { class: "plans-each" }, "IDE plans on this track"),
+        ...members.map((m) => onePlan(ui, v, m, m.show, { track: id, forecast })),
+      );
+    });
 }
 
 // ── execution thermometer ────────────────────────────────────────────────
@@ -492,7 +522,7 @@ export function planTalk(ui, v, { overview = false } = {}) {
   const plans = v.plans ?? { main: { id: "main", show: "Main Task", title: "", detail: "", phases: [], done: 0, total: 0 }, members: [] };
   if (overview) {
     const shown = workingPlans(ui, plans);
-    return h("div", { class: "plans", key: "plans" }, onePlan(ui, v, plans.main, "Main Task"), parallelTracks(v), h("h2", { class: "plans-each" }, "IDE / Model Tasks"), shown.toggle, ...(shown.members.length ? shown.members.map((p) => onePlan(ui, v, p, p.show)) : [h("p", { class: "hint" }, "Add the IDEs on the Team screen. Then the delegator writes a plan for each one.")]), v.tasks.length > 0 && h("button", { type: "button", class: "button only-narrow", act: "menu" }, "Show the tasks"));
+    return h("div", { class: "plans", key: "plans" }, onePlan(ui, v, plans.main, "Main Task"), parallelTracks(v), ...trackPlans(ui, v), h("h2", { class: "plans-each" }, "IDE / Model Tasks"), shown.toggle, ...(shown.members.length ? shown.members.map((p) => onePlan(ui, v, p, p.show)) : [h("p", { class: "hint" }, "Add the IDEs on the Team screen. Then the delegator writes a plan for each one.")]), v.tasks.length > 0 && h("button", { type: "button", class: "button only-narrow", act: "menu" }, "Show the tasks"));
   }
   const id = ui.task.slice(5);
   const plan = id === "main" ? plans.main : plans.members.find((p) => p.id === id);

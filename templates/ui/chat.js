@@ -441,7 +441,7 @@ const again = () => (render(), undefined);
 const ACTS = {
   toggle: ({ what }) => (ui.open.has(what) ? ui.open.delete(what) : ui.open.add(what), again()),
   "toggle-folder": ({ folder }) => (ui.shut.has(folder) ? ui.shut.delete(folder) : ui.shut.add(folder), again()),
-  "toggle-phase": ({ plan, phase, done }) => act("/api/chat/phase", { plan, phase, done: done === "true" }),
+  "toggle-phase": ({ plan, phase, done, track }) => act("/api/chat/phase", { plan, phase, done: done === "true", ...(track ? { track } : {}) }),
   "refresh-logo": ({ name }) => act("/api/team/logo", { name }, { at: `member:${name}`, done: "Looked up the logo" }),
   look: () => setLook(ui.dark ? "light" : "dark"),
   menu,

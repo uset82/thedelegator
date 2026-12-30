@@ -174,3 +174,11 @@ test("the SkyWake logo is an original mark, not borrowed brand art", () => {
   assert.ok(Buffer.byteLength(logo) < 1200, "small enough to ship with the page");
   assert.doesNotMatch(logo, /chatgpt|openai|grok|xai|opensky|nimwing|anthropic|claude/i, "does not copy another product's logo");
 });
+
+test("ticking a phase on a parallel track sends its track id", () => {
+  const src = text("chat.js");
+  assert.match(src, /"toggle-phase": \(\{ plan, phase, done, track \}\) => act\("\/api\/chat\/phase", \{ plan, phase, done: done === "true", \.\.\.\(track \? \{ track \} : \{\}\) \}\)/);
+  const screens = text("chat-screens.js");
+  assert.match(screens, /const onTrack = track && track !== "main" \? \{ track \} : \{\};/);
+  assert.match(screens, /trackPlans\(ui, v\)/);
+});

@@ -1694,6 +1694,20 @@ option {
   font: var(--row);
   font-weight: var(--bold);
 }
+/* A parallel track's plans and prompts on the Tasks page. */
+.track-plans {
+  display: grid;
+  gap: 10px;
+}
+.track-plans-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.track-plans-head .plans-each {
+  color: var(--text);
+}
 
 /* Execution thermometer card on the Tasks Main Plan card. */
 .thermometer-card {
