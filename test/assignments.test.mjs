@@ -626,3 +626,27 @@ test("UP61-02: an owner actively working a newer assignment is left alone; a new
     r.cleanup();
   }
 });
+
+test("UP61-02/SW20-04: a running tool is given 15 minutes before an IDE counts as stuck", () => {
+  const r = repo();
+  try {
+    const ctx = { repoRoot: r.root, storageDir: r.storageDir, manifest };
+    const a = assignTask({ ...ctx, sender: "claude", receiver: "codex", taskId: "S4", content: "run a five minute test suite" });
+    acknowledgeAssignment({ ...ctx, agent: "codex", taskId: "S4", state: "started", key: "tool-run" });
+    const t0 = Date.parse(buildAttention(ctx).assignments.find((x) => x.taskId === "S4").lastSignal.at);
+    // Hooks speak before and after a tool: while the test command runs there is
+    // a sign of life in `doing`, but no new hook for minutes.
+    noteWindow(ctx, { agent: "codex", session: "s4", turn: "working", doing: { text: "Running tests", at: new Date(t0).toISOString() }, now: t0 });
+
+    assert.equal(assignmentsNeedingWake(ctx, { now: t0 + 180_000 }).length, 0, "3 minutes into a tool run is not stuck");
+    assert.equal(assignmentsNeedingWake(ctx, { now: t0 + 300_000 }).length, 0, "a 5 minute test run is still a running tool");
+    assert.equal(assignmentsNeedingWake(ctx, { now: t0 + 15 * 60_000 - 1 }).length, 0, "just before 15 minutes it is still not stuck");
+    const due = assignmentsNeedingWake(ctx, { now: t0 + 15 * 60_000 });
+    assert.equal(due.length, 1, "after 15 minutes a running tool no longer protects it");
+    assert.equal(due[0].taskId, "S4");
+    assert.equal(due[0].wakeReason, "stuck_working");
+    assert.equal(due[0].wakeStuckWorkingMs, 15 * 60_000);
+  } finally {
+    r.cleanup();
+  }
+});

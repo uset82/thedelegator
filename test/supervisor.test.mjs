@@ -7,6 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -24,7 +25,8 @@ import { markSeen, noteTouched, noteWindow } from "../lib/presence.mjs";
 import { contentKey } from "../lib/store.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
 import { pulseIdleAgents, superviseOnce, turnEnd } from "../lib/supervisor.mjs";
-import { setWakeMode, readConsent, readWakeMode } from "../lib/consent.mjs";
+import { grantConsent, setWakeMode, readConsent, readWakeMode } from "../lib/consent.mjs";
+import { CODEX_CONNECTOR } from "../lib/connectors/codex-app-server.mjs";
 import { wakeViaPureCode } from "../lib/connectors/ide-wake.mjs";
 import { buildSafeWakeText, isAllowedIdeProcess, selectAllowedWindow, targetSpecFor, wakeViaSkyWake } from "../lib/connectors/skywake-win32.mjs";
 import {
@@ -38,7 +40,21 @@ import {
 } from "../lib/connectors/skywake-opensky.mjs";
 import { createEngineEnvelope, dispatchEngineEnvelope, listenEngineNodeOnce } from "../lib/device-engine.mjs";
 import { initDevice, pairDevice } from "../lib/device-transport.mjs";
-import { canWake, formatWakeSummary, lastWakeTierOf, readWakeRecord, verifyPendingWakes, wake } from "../lib/wake.mjs";
+import { recordReceipt } from "../lib/receipts.mjs";
+import {
+  DEFAULT_REASONS,
+  SILENT_AFTER_AWAKE_MS,
+  TOOL_RUNNING_STUCK_MS,
+  WAKE_SCHEDULE_MS,
+  canWake,
+  formatWakeSummary,
+  lastWakeTierOf,
+  readWakeRecord,
+  verifyPendingWakes,
+  wake,
+  wakeRetryDelayMs,
+  writeWakeRecord,
+} from "../lib/wake.mjs";
 import { activeLead, changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
 import { childEnv } from "./helpers.mjs";
 import { TEAM, atEnd, cli, fakeClock, git, makeProject, readyPlans, removeDir } from "./team-helpers.mjs";
@@ -77,6 +93,59 @@ function team(t, { lead = "linus", backup = "", mode = "block", repo = false, fi
 }
 
 const paths = (judged) => judged.problems.map((p) => [p.kind, p.owner]);
+
+/** A pretend SkyWake 2.0 core: no window is touched and no IDE is started. */
+function pretendEngine(overrides = {}) {
+  return {
+    skywakeFly:
+      overrides.skywakeFly ??
+      (async (_ctx, { agent, ide, mode }) => ({
+        ok: true,
+        sent: mode === "wake",
+        flew: mode === "wake" || mode === "demo",
+        pointerFlown: mode === "wake" || mode === "demo",
+        way: "direct",
+        reason: null,
+        detail: `${mode} via pretend SkyWake for ${agent} in ${ide}`,
+        tier: "skywake",
+        system: "windows",
+        systemLabel: "Windows",
+        pc: "PC-TEST",
+        agent,
+        ide,
+        at: new Date().toISOString(),
+        ms: 5,
+      })),
+    skywakeStatus:
+      overrides.skywakeStatus ??
+      (async () => ({
+        version: "2.0",
+        system: "windows",
+        systemLabel: "Windows",
+        pc: "PC-TEST",
+        display: "windows",
+        ready: true,
+        ways: ["direct", "own", "front"],
+        missing: [],
+      })),
+    skywakeFlights: overrides.skywakeFlights ?? (() => ({ now: [], last: {} })),
+    stopFlight: overrides.stopFlight ?? (() => ({ stopped: 0 })),
+    REASONS: overrides.REASONS ?? DEFAULT_REASONS,
+    buildSafeWakeText: overrides.buildSafeWakeText ?? ((who, duty) => `[TheDelegator] ${who}: ${duty ?? "wake up"}`),
+  };
+}
+
+/** A child as spawnDetachedTurn expects it, without starting anything real. */
+function pretendChild() {
+  const child = new EventEmitter();
+  child.pid = 4242;
+  child.stderr = new EventEmitter();
+  child.kill = () => {};
+  queueMicrotask(() => child.emit("spawn"));
+  // Keep the event loop alive long enough for the 80ms "did it start" check.
+  setTimeout(() => child.emit("exit", 0, null), 150);
+  return child;
+}
 
 // ── answers ──────────────────────────────────────────────────────────────────
 
@@ -1195,370 +1264,447 @@ test("SL10-01: Win32 and Opensky Windows overlays share one original click-throu
   }
 });
 
-test("SL10-01: force SkyWake skips pure-code and wake returns and persists pointerFlown", async (t) => {
+test("SW20-04: SkyWake first; pure code only as the reserve; never a hidden copy while the window is open", async (t) => {
   const manifest = {
     ...structuredClone(TEAM),
     leadership: { lead: "linus", backup: "grace" },
     agents: {
       ...structuredClone(TEAM.agents),
       opencode: { role: "builder", branch: "feat/opencode", ide: "opencode", owns: ["oc/**"] },
+      workbuddy: { role: "builder", branch: "feat/workbuddy", ide: "workbuddy", owns: ["wb/**"] },
     },
   };
   const project = makeProject(t, { manifest });
   const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest };
-  const fakeRoot = join(project.root, ".sl10-fixtures");
-  const pureHome = join(fakeRoot, "pure-home");
-  mkdirSync(join(pureHome, ".opencode", "bin"), { recursive: true });
-  writeFileSync(join(pureHome, ".opencode", "bin", "opencode.exe"), "stub");
-  let pureSpawnCalled = false;
+
+  // A fake WorkBuddy install/session so the pure-code reserve can be observed without starting anything.
+  const fakeHome = join(project.root, ".sw20-home");
+  const slug = project.root.replace(/[\\/:]+/g, "-");
+  const wbFolder = join(fakeHome, ".workbuddy-ai", "projects", slug);
+  mkdirSync(wbFolder, { recursive: true });
+  writeFileSync(join(wbFolder, "sess.jsonl"), `${JSON.stringify({ cwd: project.root, sessionId: "wb_sess_20", timestamp: new Date().toISOString() })}\n`);
+  const binDir = join(fakeHome, "bin");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(binDir, process.platform === "win32" ? "codebuddy.exe" : "codebuddy"), "stub");
+  const spawned = [];
   const pureCodeOpts = {
-    home: pureHome,
-    env: { PATH: "", LOCALAPPDATA: join(fakeRoot, "no-local"), APPDATA: join(fakeRoot, "no-roam"), ProgramFiles: join(fakeRoot, "no-prog") },
-    spawnImpl: () => {
-      pureSpawnCalled = true;
-      throw new Error("pure-code must not run when SkyWake is forced");
+    home: fakeHome,
+    env: { PATH: binDir, PATHEXT: ".exe;.cmd", LOCALAPPDATA: join(fakeHome, "no-local"), APPDATA: join(fakeHome, "no-roam"), ProgramFiles: join(fakeHome, "no-prog") },
+    spawnImpl: (command, args) => {
+      spawned.push({ command, args });
+      return pretendChild();
     },
   };
 
-  // Force SkyWake on Win32 with Opensky absent -> direct Win32 SkyWake fallback, no pure-code attempt.
-  const forced = await wake(ctx, "opencode", {
-    tier: "skywake",
-    now: 1_800_200_000_000,
-    pureCodeOpts,
-    openskyOpts: {
-      platform: "win32",
-      opensky: { available: false, platform: "win32" },
-      probeRunner: async () => ({ ok: true, granted: ["ui_automation", "screen_capture"], missing: [] }),
-    },
-    skywakeOpts: {
-      platform: "win32",
-      runner: async ({ action }) => ({
-        ok: true,
-        found: true,
-        mode: action,
-        submitted: true,
-        pointerFlown: true,
-        processName: "OpenCode",
-        windowTitle: "OpenCode",
-        pid: 909,
-        detail: "Flew original pointer overlay and delivered wake line",
-      }),
+  // 1) SkyWake first for every IDE: success means pure code is never touched.
+  const calls = [];
+  const okEngine = pretendEngine({
+    skywakeFly: async (_c, { agent, ide, mode }) => {
+      calls.push({ agent, ide, mode });
+      return { ok: true, sent: mode === "wake", flew: true, pointerFlown: true, way: "front", detail: "Wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", agent, ide, at: new Date().toISOString(), ms: 12 };
     },
   });
-  assert.equal(pureSpawnCalled, false, "tier=skywake skips pure-code");
-  assert.equal(forced.tier, "skywake");
-  assert.equal(forced.state, "sent");
-  assert.equal(forced.pointerFlown, true);
-  const skyRecord = readWakeRecord(ctx, "opencode");
-  assert.equal(skyRecord.pointerFlown, true);
-  assert.equal(skyRecord.tier, "skywake");
+  const at = 1_900_000_000_000;
+  const sent = await wake(ctx, "workbuddy", { engine: okEngine, now: at, dutyKey: "start:W1", taskId: "W1", assignmentId: "asg-1", dutyText: "finish W1", pureCodeOpts });
+  assert.equal(sent.ok, true);
+  assert.equal(sent.state, "sent");
+  assert.equal(sent.tier, "skywake");
+  assert.equal(sent.way, "front");
+  assert.equal(sent.pointerFlown, true);
+  assert.deepEqual(calls[0], { agent: "workbuddy", ide: "workbuddy", mode: "wake" });
+  assert.equal(spawned.length, 0, "pure code is the reserve, not the first try");
+  let rec = readWakeRecord(ctx, "workbuddy");
+  assert.equal(rec.state, "sent");
+  assert.equal(rec.ide, "workbuddy");
+  assert.equal(rec.pc, "PC-TEST");
+  assert.equal(rec.system, "windows");
+  assert.equal(rec.way, "front");
+  assert.equal(rec.reason, null);
+  assert.equal(rec.tier, "skywake");
+  assert.equal(rec.nextTryAt, new Date(at + 60_000).toISOString());
 
-  // Opensky success on Windows also returns and persists pointerFlown.
-  const viaOpensky = await wake(ctx, "opencode", {
-    tier: "skywake",
-    now: 1_800_200_005_000,
-    pureCodeOpts,
-    openskyOpts: {
-      platform: "win32",
-      opensky: { available: true, platform: "win32" },
-      probeRunner: async () => ({ ok: true, granted: ["ui_automation", "screen_capture"], missing: [] }),
-      runner: async ({ action }) => ({
-        ok: true,
-        found: true,
-        mode: action,
-        submitted: true,
-        pointerFlown: true,
-        pid: 910,
-        windowId: "5551",
-        processName: "OpenCode",
-        windowTitle: "OpenCode",
-        detail: "Flew shared pointer overlay and delivered wake line",
-      }),
-    },
-    skywakeOpts: {
-      platform: "win32",
-      runner: async () => {
-        throw new Error("Win32 fallback must not run when Opensky succeeds");
-      },
-    },
+  // 2) Reasons that mean the window is open never start a hidden copy.
+  for (const reason of ["user_active", "draft_waiting", "busy", "changed", "no_way", "not_in_front", "no_chat_box", "not_sent", "asks", "denied", "forbidden", "stopped", "failed"]) {
+    const engine = pretendEngine({ skywakeFly: async () => ({ ok: false, sent: false, reason, detail: `pretend ${reason}`, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false }) });
+    const res = await wake(ctx, "workbuddy", { engine, now: at + 1, dutyKey: `d:${reason}`, taskId: "W1", pureCodeOpts });
+    assert.equal(res.ok, false);
+    assert.equal(spawned.length, 0, `${reason} must never start a hidden --resume copy`);
+    assert.equal(res.reason, reason);
+    assert.equal(res.state, DEFAULT_REASONS[reason].counts ? "failed" : "deferred");
+  }
+
+  // 3) window_closed -> the pure-code reserve is allowed (and really spawns its CLI).
+  const closed = await wake(ctx, "workbuddy", { engine: pretendEngine({ skywakeFly: async () => ({ ok: false, sent: false, reason: "window_closed", detail: "No such window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }) }), now: at + 10, dutyKey: "closed:1", taskId: "W1", pureCodeOpts });
+  assert.equal(closed.ok, true);
+  assert.equal(closed.state, "sent");
+  assert.equal(closed.tier, "pure-code");
+  assert.equal(spawned.length, 1, "a closed window may fall back to the pure-code reserve");
+
+  // 4) not_allowed with the window still open -> NO pure-code fallback.
+  let lookMode = "open";
+  const notAllowed = pretendEngine({
+    skywakeFly: async (_c, { mode }) =>
+      mode === "look"
+        ? lookMode === "open"
+          ? { ok: true, sent: false, flew: false, way: "direct", detail: "Window is open", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }
+          : { ok: false, sent: false, reason: "window_closed", detail: "No such window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }
+        : { ok: false, sent: false, reason: "not_allowed", detail: "The system won't allow it", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" },
   });
-  assert.equal(pureSpawnCalled, false, "forced SkyWake never falls back to pure-code");
-  assert.equal(viaOpensky.tier, "opensky");
-  assert.equal(viaOpensky.pointerFlown, true);
-  assert.equal(readWakeRecord(ctx, "opencode").pointerFlown, true);
-  assert.equal(readWakeRecord(ctx, "opencode").tier, "opensky");
+  const blocked = await wake(ctx, "workbuddy", { engine: notAllowed, now: at + 20, dutyKey: "na:open", taskId: "W1", pureCodeOpts });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.reason, "not_allowed");
+  assert.equal(spawned.length, 1, "not_allowed with an open window must not start a hidden copy");
+
+  // 5) not_allowed and the look proves the window is closed -> pure-code reserve allowed.
+  lookMode = "closed";
+  const allowed = await wake(ctx, "workbuddy", { engine: notAllowed, now: at + 30, dutyKey: "na:closed", taskId: "W1", pureCodeOpts });
+  assert.equal(allowed.ok, true);
+  assert.equal(allowed.tier, "pure-code");
+  assert.equal(spawned.length, 2);
+
+  // 6) pure-code mode: no SkyWake wake, and no CLI while the window is open.
+  setWakeMode({ ...ctx, agent: "workbuddy", mode: "pure-code" });
+  const pureLookOpen = pretendEngine({
+    skywakeFly: async (_c, { mode }) =>
+      mode === "look"
+        ? { ok: true, sent: false, flew: false, way: "direct", detail: "Window is open", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }
+        : { ok: false, sent: false, reason: "not_allowed", detail: "pure-code mode must not wake", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" },
+  });
+  const pureBlocked = await wake(ctx, "workbuddy", { engine: pureLookOpen, now: at + 40, dutyKey: "pc:open", taskId: "W1", pureCodeOpts });
+  assert.equal(pureBlocked.ok, false);
+  assert.equal(pureBlocked.reason, "not_allowed");
+  assert.match(pureBlocked.detail, /window is open|Code only/i);
+  assert.equal(spawned.length, 2, "Code only never starts a hidden copy while the window is open");
+
+  // 7) pure-code mode with a closed window does start the reserve.
+  const pureLookClosed = pretendEngine({
+    skywakeFly: async () => ({ ok: false, sent: false, reason: "window_closed", detail: "No such window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }),
+  });
+  const pureOk = await wake(ctx, "workbuddy", { engine: pureLookClosed, now: at + 50, dutyKey: "pc:closed", taskId: "W1", pureCodeOpts });
+  assert.equal(pureOk.ok, true);
+  assert.equal(pureOk.tier, "pure-code");
+  assert.equal(spawned.length, 3);
+
+  // 8) OpenCode's own local server may take the message directly, reaching the visible window.
+  noteWindow(ctx, { agent: "opencode", session: "ses_sw20", turn: "idle", serverUrl: "http://127.0.0.1:4096" });
+  const httpCalls = [];
+  let opencodeSpawn = 0;
+  const ocEngine = pretendEngine({ skywakeFly: async () => ({ ok: false, sent: false, reason: "user_active", detail: "You are using the window", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }) });
+  const ocPureOpts = {
+    home: join(project.root, ".no-home-oc"),
+    env: { PATH: "" },
+    fetchImpl: async (url, init) => (httpCalls.push({ url: String(url), body: JSON.parse(init.body) }), { ok: true, status: 204 }),
+    spawnImpl: () => {
+      opencodeSpawn++;
+      return pretendChild();
+    },
+  };
+  const ocRes = await wake(ctx, "opencode", { engine: ocEngine, now: at + 60, dutyKey: "oc:1", taskId: "O1", pureCodeOpts: ocPureOpts });
+  assert.equal(ocRes.ok, true, "OpenCode local server takes the message directly");
+  assert.equal(ocRes.tier, "pure-code");
+  assert.match(String(ocRes.way), /opencode-http/);
+  assert.equal(httpCalls.length, 1);
+  assert.equal(httpCalls[0].url, "http://127.0.0.1:4096/session/ses_sw20/prompt_async");
+  assert.equal(opencodeSpawn, 0, "the local server route never falls back to a hidden CLI process");
+
+  // 9) Codex keeps its own way: the engine is not used for it.
+  let engineTouched = false;
+  const codexManifest = { ...manifest, agents: { ...manifest.agents, codex: { role: "builder", branch: "feat/codex", ide: "codex", owns: ["cx/**"] } } };
+  grantConsent({ ...ctx, agent: "codex", connector: CODEX_CONNECTOR, threadId: "thread-codex" });
+  const fakeConnect = () => Object.assign(new EventEmitter(), { startTurn: async () => ({ turnId: "cx-1" }), close: async () => {} });
+  const codexRes = await wake({ ...ctx, manifest: codexManifest }, "codex", { engine: pretendEngine({ skywakeFly: async () => ((engineTouched = true), { ok: true }) }), connect: fakeConnect });
+  assert.deepEqual(codexRes, { agent: "codex", turnId: "cx-1" });
+  assert.equal(engineTouched, false, "Codex uses codex-app-server, not SkyWake");
 });
 
-test("Tier-3 SkyWake enforces consent, tries pure-code then drive, and defers when mouse moves", async (t) => {
+test("SW20-04: the lock holds only while one try runs and is always released; busy means try again soon", async (t) => {
   const manifest = {
     ...structuredClone(TEAM),
     leadership: { lead: "linus", backup: "grace" },
-    agents: {
-      ...structuredClone(TEAM.agents),
-      zcode: { role: "builder", branch: "feat/zcode", ide: "zcode", owns: ["zc/**"] },
-    },
+    agents: { ...structuredClone(TEAM.agents), opencode: { role: "builder", branch: "feat/opencode", ide: "opencode", owns: ["oc/**"] } },
   };
   const project = makeProject(t, { manifest });
   const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest };
-  const emptyPureOpts = {
-    home: join(project.root, ".no-home"),
-    env: {
-      PATH: "",
-      LOCALAPPDATA: join(project.root, ".no-app"),
-      APPDATA: join(project.root, ".no-roam"),
-      ProgramFiles: join(project.root, ".no-prog"),
-    },
-  };
-
-  // Secret scrubbing on wake text.
-  assert.doesNotMatch(buildSafeWakeText("zcode", "token sk-1234567890abcdefghijklmnop"), /sk-123456/);
-
-  // Default-on Auto-Wake: fresh IDE starts with skywake mode enabled; explicit "off" opt-out refuses live wake while dry-run stays read-only.
-  assert.equal(canWake(ctx, "zcode"), true);
-  assert.equal(readWakeMode(readConsent(ctx), "zcode"), "skywake");
-  setWakeMode({ ...ctx, agent: "zcode", mode: "off" });
-  assert.equal(canWake(ctx, "zcode"), false);
-  assert.equal(readWakeMode(readConsent(ctx), "zcode"), "off");
-  await assert.rejects(
-    wake(ctx, "zcode", { pureCodeOpts: emptyPureOpts }),
-    /haven't allowed/,
-  );
-  const dry = await wake(ctx, "zcode", {
-    dryRun: true,
-    pureCodeOpts: emptyPureOpts,
-    skywakeOpts: {
-      platform: "win32",
-      runner: async ({ action }) => ({ ok: true, found: true, mode: action, processName: "ZCode", windowTitle: "ZCode - demo", composerFound: true }),
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  let calls = 0;
+  const slow = pretendEngine({
+    skywakeFly: async (_c, { mode }) => {
+      if (mode !== "wake") return { ok: true, sent: false, flew: false, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" };
+      calls++;
+      await gate;
+      return { ok: true, sent: true, flew: true, pointerFlown: true, way: "direct", detail: "sent", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" };
     },
   });
-  assert.equal(dry.dryRun, true);
-  assert.equal(dry.recommendedTier, "skywake");
-
-  // With pure-code-only consent, missing CLI does NOT touch SkyWake windows.
-  setWakeMode({ ...ctx, agent: "zcode", mode: "pure-code" });
-  assert.equal(canWake(ctx, "zcode"), true);
-  assert.equal(readWakeMode(readConsent(ctx), "zcode"), "pure-code");
-  await assert.rejects(
-    wake(ctx, "zcode", { pureCodeOpts: emptyPureOpts }),
-    /Pure code \+ SkyWake/,
-  );
-
-  // With skywake consent, tries background UIA first, then mouse-guarded drive; defers cleanly if user moves mouse!
-  setWakeMode({ ...ctx, agent: "zcode", mode: "skywake" });
-  assert.equal(readWakeMode(readConsent(ctx), "zcode"), "skywake");
-  const actions = [];
-  const deferred = await wake(ctx, "zcode", {
-    pureCodeOpts: emptyPureOpts,
-    skywakeOpts: {
-      platform: "win32",
-      runner: async ({ action }) => {
-        actions.push(action);
-        return { ok: false, found: true, deferred: true, mode: "drive", reason: "user_mouse_active", detail: "Deferred while user mouse moved" };
-      },
-    },
-  });
-  assert.deepEqual(actions, ["drive"], "never pre-stages unsent background text before mouse-stillness and sameTarget pass");
-  assert.equal(deferred.state, "deferred");
-  assert.equal(deferred.reason, "user_mouse_active");
-
-  // When mouse is still and sameTarget succeeds, records honest "sent" state, then flips to "verified_awake" when presence advances.
-  const sent = await wake(ctx, "zcode", {
-    now: 1_800_000_000_000,
-    pureCodeOpts: emptyPureOpts,
-    skywakeOpts: {
-      platform: "win32",
-      runner: async ({ action }) =>
-        action === "background"
-          ? { ok: false, found: true, processName: "ZCode", reason: "no_background_value_pattern" }
-          : { ok: true, found: true, mode: "drive", processName: "ZCode", submitted: true, detail: "Delivered to ZCode window" },
-    },
-  });
-  assert.equal(sent.tier, "skywake");
-  assert.equal(sent.state, "sent");
-  assert.match(formatWakeSummary(readWakeRecord(ctx, "zcode")), /Sent via skywake/);
-
-  // Presence advances -> BUADive two-phase check marks verified_awake!
-  noteWindow(ctx, { agent: "zcode", session: "zc-live-1", turn: "working", now: 1_800_000_005_000 });
-  const verified = verifyPendingWakes(ctx, { now: 1_800_000_006_000 });
-  assert.equal(verified.length, 1);
-  assert.equal(readWakeRecord(ctx, "zcode").state, "verified_awake");
-  assert.match(formatWakeSummary(readWakeRecord(ctx, "zcode")), /Verified awake via skywake/);
-
-  // Security regression (VSC UP6-06 audit): a foreign process (e.g. chrome/notepad) whose window title mentions OpenCode/Cursor/ZCode is NEVER selected or driven!
-  const ocSpec = targetSpecFor("opencode", "opencode");
-  assert.equal(isAllowedIdeProcess("chrome", ocSpec), false);
-  assert.equal(isAllowedIdeProcess("notepad.exe", ocSpec), false);
-  assert.equal(isAllowedIdeProcess("OpenCode", ocSpec), true);
-  assert.equal(
-    selectAllowedWindow(
-      [
-        { pid: 10, processName: "chrome", windowTitle: "OpenCode — demo repository" },
-        { pid: 11, processName: "notepad", windowTitle: "Cursor - notes" },
-      ],
-      ocSpec,
-      "demo",
-    ),
-    null,
-    "title-only foreign process windows must be rejected",
-  );
-  const picked = selectAllowedWindow(
-    [
-      { pid: 10, processName: "chrome", windowTitle: "OpenCode — demo repository" },
-      { pid: 22, processName: "OpenCode", windowTitle: "OpenCode" },
-    ],
-    ocSpec,
-    "demo",
-  );
-  assert.equal(picked?.pid, 22, "selects only the allowlisted OpenCode process even when chrome has a higher title match");
-
-  const foreignAttempt = await wakeViaSkyWake({
-    agent: "zcode",
-    ide: "zcode",
-    mode: "drive",
-    platform: "win32",
-    runner: async ({ action }) => ({
-      ok: true,
-      found: true,
-      mode: action,
-      processName: "chrome",
-      windowTitle: "ZCode documentation - Google Chrome",
-      submitted: true,
-    }),
-  });
-  assert.equal(foreignAttempt.ok, false);
-  assert.equal(foreignAttempt.reason, "foreign_process_rejected");
+  const first = wake(ctx, "opencode", { engine: slow, now: 1_900_000_000_000 });
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  const second = await wake(ctx, "opencode", { engine: slow, now: 1_900_000_000_001 });
+  assert.equal(second.ok, false);
+  assert.equal(second.reason, "busy");
+  assert.equal(second.state, "deferred");
+  assert.equal(second.busy, true);
+  assert.equal(second.nextTryAt, new Date(1_900_000_000_001).toISOString(), "busy means try again at the next look");
+  assert.equal(calls, 1, "the second call did not start another try");
+  assert.equal(readWakeRecord(ctx, "opencode"), null, "busy writes no record while the first try is still running");
+  release();
+  const done = await first;
+  assert.equal(done.ok, true);
+  assert.equal(done.state, "sent");
+  // The lock is released as soon as the try ends, not after an hour.
+  const third = await wake(ctx, "opencode", { engine: pretendEngine(), now: 1_900_000_000_500 });
+  assert.equal(third.ok, true);
+  assert.equal(third.state, "sent");
+  // An engine busy reason is a deferral, not a failed try, and schedules the next look.
+  const busyEngine = pretendEngine({ skywakeFly: async () => ({ ok: false, sent: false, reason: "busy", detail: "Another IDE is flying", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" }) });
+  const busy = await wake(ctx, "opencode", { engine: busyEngine, now: 1_900_000_100_000, dutyKey: "busy:1", taskId: "T1" });
+  assert.equal(busy.ok, false);
+  assert.equal(busy.reason, "busy");
+  assert.equal(busy.state, "deferred");
+  assert.equal(busy.nextTryAt, new Date(1_900_000_100_000).toISOString());
+  const rec = readWakeRecord(ctx, "opencode");
+  assert.equal(rec.failedTries, 0, "busy does not count as a failed try");
 });
 
-test("Pulse Watchdog respects grace, cooldown, maxAttempts, and escalates unverified pure-code to skywake", async (t) => {
-  const p = team(t, {
-    agents: {
-      ada: { ide: "workbuddy" },
-    },
-  });
+test("SW20-04: tries follow 1, 2, 5, 10 then every 15 minutes; one warning after 3 failures; the schedule survives a restart", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
   noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
-  setWakeMode({ ...p.ctx, agent: "ada", mode: "skywake" });
-  assignTask({ ...p.ctx, manifest: loadTeam(p.ctx), sender: "linus", receiver: "ada", taskId: "W1", content: "Wake test task" });
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "Wake schedule task" });
+  const engine = pretendEngine({
+    skywakeFly: async () => ({ ok: false, sent: false, reason: "no_chat_box", detail: "Its chat box wasn't found", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false }),
+  });
+  const t0 = Date.now() + 60_000;
+  const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 15_000, engine });
 
-  const calls = [];
-  const fakeWake = async (wCtx, who, opts) => {
-    calls.push({ who, tier: opts.tier, dutyKey: opts.dutyKey });
-    const tierUsed = opts.tier === "skywake" ? "skywake" : "pure-code";
-    // Persist record just like wake() does so watchdog sees attempts & cooldown.
-    const { writeWakeRecord } = await import("../lib/wake.mjs");
-    const prev = readWakeRecord(wCtx, who);
-    const attempts = prev?.dutyKey === opts.dutyKey ? Number(prev.attempts ?? 0) + 1 : 1;
-    writeWakeRecord(wCtx, who, {
-      dutyKey: opts.dutyKey,
-      taskId: opts.taskId,
-      tier: tierUsed,
-      connector: tierUsed,
-      state: "sent",
-      sentAt: new Date(opts.now).toISOString(),
-      attempts,
-      baselinePresenceAt: p.look().presence("ada").at,
-    });
-    return { tier: tierUsed, state: "sent" };
-  };
-
-  // Within 15s grace window: does not spam an IDE that just received a message.
-  const tooSoon = await pulseIdleAgents({ ...p.now(), now: Date.now() + 2000, graceMs: 15_000, wakeImpl: fakeWake });
-  assert.equal(tooSoon.woken.length, 0);
-
-  // Past grace window: Attempt 1 uses pure-code ("auto").
-  p.clock.minutes(1);
-  const first = await pulseIdleAgents({ ...p.now(), now: Date.now(), graceMs: 15_000, cooldownMs: 60_000, maxAttempts: 2, wakeImpl: fakeWake });
+  const first = await run(t0);
   assert.equal(first.woken.length, 1);
-  assert.equal(calls[0].tier, "auto");
+  let rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "failed");
+  assert.equal(rec.reason, "no_chat_box");
+  assert.equal(rec.tries, 1);
+  assert.equal(rec.failedTries, 1);
+  assert.equal(rec.nextTryAt, new Date(t0 + WAKE_SCHEDULE_MS[0]).toISOString(), "first retry after 1 minute");
+  assert.equal(p.said("warning").length, 0, "one failure is not a warning yet");
 
-  // During 60s cooldown: skipped.
-  const cooling = await pulseIdleAgents({ ...p.now(), now: Date.now() + 10_000, graceMs: 15_000, cooldownMs: 60_000, maxAttempts: 2, wakeImpl: fakeWake });
-  assert.equal(cooling.woken.length, 0);
+  // Restart proof: a new call (only the files are shared) waits for nextTryAt.
+  const early = await run(t0 + 59_999);
+  assert.equal(early.woken.length, 0, "the nextTryAt in the wake record is respected across restart");
+  assert.equal(readWakeRecord(p.ctx, "ada").tries, 1);
 
-  // After cooldown with Ada still idle/unverified: Attempt 2 automatically escalates to "skywake"!
-  p.clock.minutes(2);
-  const second = await pulseIdleAgents({ ...p.now(), now: Date.now(), graceMs: 15_000, cooldownMs: 60_000, maxAttempts: 2, wakeImpl: fakeWake });
+  // Second try after 2 more minutes (1, 2, ...).
+  const second = await run(t0 + WAKE_SCHEDULE_MS[0]);
   assert.equal(second.woken.length, 1);
-  assert.equal(calls[1].tier, "skywake");
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.tries, 2);
+  assert.equal(rec.failedTries, 2);
+  assert.equal(rec.nextTryAt, new Date(t0 + 60_000 + WAKE_SCHEDULE_MS[1]).toISOString(), "second retry after 2 minutes");
 
-  // Attempt 3 blocked by maxAttempts = 2.
-  p.clock.minutes(2);
-  const capped = await pulseIdleAgents({ ...p.now(), now: Date.now(), graceMs: 15_000, cooldownMs: 60_000, maxAttempts: 2, wakeImpl: fakeWake });
-  assert.equal(capped.woken.length, 0);
+  // Third try after 5 more minutes: the third failed try writes ONE warning.
+  const thirdAt = t0 + 60_000 + WAKE_SCHEDULE_MS[1];
+  const third = await run(thirdAt);
+  assert.equal(third.woken.length, 1);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.tries, 3);
+  assert.equal(rec.failedTries, 3);
+  assert.equal(rec.nextTryAt, new Date(thirdAt + WAKE_SCHEDULE_MS[2]).toISOString(), "third retry after 5 minutes");
+  const warnings = p.said("warning");
+  assert.equal(warnings.length, 1, "one warning after 3 failed tries");
+  assert.match(warnings[0].content, /ada/i);
+  assert.match(warnings[0].content, /Its chat box wasn't found/);
+  assert.match(warnings[0].content, /Open its chat box/);
+  assert.equal(warnings[0].metadata.kind, "warning");
+
+  // Still open: tries continue after 5, 10 and then every 15 minutes; warning stays one.
+  const fourthAt = thirdAt + WAKE_SCHEDULE_MS[2];
+  assert.equal((await run(fourthAt - 1)).woken.length, 0);
+  assert.equal((await run(fourthAt)).woken.length, 1);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.tries, 4);
+  assert.equal(rec.nextTryAt, new Date(fourthAt + WAKE_SCHEDULE_MS[3]).toISOString(), "fourth retry after 10 minutes");
+  assert.equal(p.said("warning").length, 1, "no warning per try");
+  const fifthAt = fourthAt + WAKE_SCHEDULE_MS[3];
+  assert.equal((await run(fifthAt - 1)).woken.length, 0);
+  assert.equal((await run(fifthAt)).woken.length, 1);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.tries, 5);
+  assert.equal(rec.nextTryAt, new Date(fifthAt + WAKE_SCHEDULE_MS[4]).toISOString(), "fifth retry every 15 minutes");
+  assert.equal(p.said("warning").length, 1);
+  const sixthAt = fifthAt + WAKE_SCHEDULE_MS[4];
+  assert.equal((await run(sixthAt)).woken.length, 1);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.tries, 6);
+  assert.equal(rec.nextTryAt, new Date(sixthAt + WAKE_SCHEDULE_MS[4]).toISOString(), "and every 15 minutes while the task is open");
+  assert.equal(p.said("warning").length, 1, "still one warning for this task");
+  assert.equal(wakeRetryDelayMs(1), 60_000);
+  assert.equal(wakeRetryDelayMs(2), 120_000);
+  assert.equal(wakeRetryDelayMs(3), 300_000);
+  assert.equal(wakeRetryDelayMs(4), 600_000);
+  assert.equal(wakeRetryDelayMs(5), 900_000);
+  assert.equal(wakeRetryDelayMs(99), 900_000);
 });
 
-test("UP61-01: default-on Auto-Wake wakes stuck working IDEs silent past stuckWorkingMs and never falsely verifies stale working", async (t) => {
-  const p = team(t, {
-    agents: {
-      ada: { ide: "workbuddy" },
+test("SW20-04: non-counting reasons try at the next look; screen_locked retries after 5 minutes; off stays off", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "Non-counting reasons task" });
+  let result = { ok: false, sent: false, reason: "user_active", detail: "You are using that window", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" };
+  const engine = pretendEngine({ skywakeFly: async () => ({ ...result }) });
+  const t0 = Date.now() + 60_000;
+  const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 15_000, engine });
+
+  // user_active: not counted as a failure, tried again at the next look (nextTryAt = now).
+  await run(t0);
+  let rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "deferred");
+  assert.equal(rec.reason, "user_active");
+  assert.equal(rec.failedTries, 0);
+  assert.equal(rec.nextTryAt, new Date(t0).toISOString());
+  assert.equal((await run(t0 + 1)).woken.length, 1, "non-counting reason is tried again at the next look");
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.tries, 2);
+  assert.equal(rec.failedTries, 0);
+
+  // draft_waiting and busy likewise: deferred, next look, no failure count.
+  for (const [reason, state] of [["draft_waiting", "deferred"], ["busy", "deferred"]]) {
+    result = { ...result, reason };
+    await run(Date.now() + 120_000 + (reason === "busy" ? 1_000 : 0));
+    rec = readWakeRecord(p.ctx, "ada");
+    assert.equal(rec.reason, reason);
+    assert.equal(rec.state, state);
+    assert.equal(rec.failedTries, 0);
+    assert.equal(rec.nextTryAt, new Date(rec.sentAt).toISOString(), "next look for a non-counting reason");
+  }
+
+  // screen_locked: not a failed try, retried after 5 minutes.
+  result = { ...result, reason: "screen_locked", detail: "The screen is locked" };
+  const lockedAt = Date.now() + 200_000;
+  await run(lockedAt);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "deferred");
+  assert.equal(rec.reason, "screen_locked");
+  assert.equal(rec.failedTries, 0);
+  assert.equal(rec.nextTryAt, new Date(lockedAt + 5 * 60_000).toISOString());
+  assert.equal((await run(lockedAt + 5 * 60_000 - 1)).woken.length, 0, "locked screen waits five minutes");
+  assert.equal((await run(lockedAt + 5 * 60_000)).woken.length, 1);
+  assert.equal(p.said("warning").length, 0, "non-counting reasons never warn");
+
+  // Explicit Manual only: no automatic wake now matter what.
+  setWakeMode({ ...p.ctx, agent: "ada", mode: "off" });
+  result = { ...result, reason: "no_chat_box", detail: "Its chat box wasn't found" };
+  const offRun = await run(Date.now() + 10 * 60_000);
+  assert.equal(offRun.woken.length, 0, "off stays off for the Pulse Watchdog");
+  assert.equal(canWake(p.ctx, "ada"), false);
+  await assert.rejects(wake({ ...p.now() }, "ada", { engine }), /haven't allowed/);
+  assert.equal((await run(Date.now() + 20 * 60_000)).woken.length, 0);
+});
+
+test("SW20-04: awake only when the IDE saw, confirmed or answered that task; silent again for 10 minutes, wake it again", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "Awake honesty task" });
+  let sends = 0;
+  const engine = pretendEngine({
+    skywakeFly: async (_c, { mode }) => {
+      if (mode !== "wake") return { ok: true, sent: false, flew: false, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" };
+      sends++;
+      return { ok: true, sent: true, flew: true, pointerFlown: true, way: "direct", detail: "Wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" };
     },
   });
-  const baseNow = Date.now();
-  // Fresh project with NO consent.json: Auto-Wake defaults ON ("skywake").
-  assert.equal(readWakeMode(readConsent(p.ctx), "ada"), "skywake");
+  const t0 = Date.now() + 60_000;
+  const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 15_000, engine });
 
-  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "STUCK-1", content: "Finish wake recovery" });
-  noteWindow(p.ctx, { agent: "ada", session: "wb-stuck", turn: "working", now: baseNow });
+  const first = await run(t0);
+  assert.equal(first.woken.length, 1);
+  assert.equal(sends, 1);
+  let rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "sent");
+  assert.equal(rec.failedTries, 0);
+  const dutyKey = rec.dutyKey;
+  const assignmentId = rec.assignmentId;
+  assert.ok(dutyKey);
+  assert.ok(assignmentId);
 
-  const calls = [];
-  const fakeWake = async (wCtx, who, opts) => {
-    calls.push({ who, tier: opts.tier, taskId: opts.taskId, dutyText: opts.dutyText });
-    const { writeWakeRecord } = await import("../lib/wake.mjs");
-    writeWakeRecord(wCtx, who, {
-      dutyKey: opts.dutyKey,
-      taskId: opts.taskId,
-      tier: "skywake",
-      connector: "skywake",
-      state: "sent",
-      sentAt: new Date(opts.now).toISOString(),
-      attempts: 1,
-      baselinePresenceAt: new Date(baseNow).toISOString(),
-    });
-    return { tier: "skywake", state: "sent" };
-  };
-
-  // Actively working (only 60s silent < 3m stuckWorkingMs): left alone.
-  const activeRun = await pulseIdleAgents({
-    ...p.now(),
-    now: baseNow + 60_000,
-    stuckWorkingMs: 180_000,
-    wakeImpl: fakeWake,
-  });
-  assert.equal(activeRun.woken.length, 0, "genuinely active working IDE is not disturbed");
-
-  // Stuck in "working" with 4 minutes of complete silence (>= 3m stuckWorkingMs): woken automatically with owed task text!
-  const stuckNow = baseNow + 240_000;
-  const stuckRun = await pulseIdleAgents({
-    ...p.now(),
-    now: stuckNow,
-    stuckWorkingMs: 180_000,
-    wakeImpl: fakeWake,
-  });
-  assert.equal(stuckRun.woken.length, 1);
-  assert.equal(calls[0].who, "ada");
-  assert.equal(calls[0].taskId, "STUCK-1");
-  assert.match(calls[0].dutyText, /STUCK-1/);
-
-  // Stale pre-wake "working" at baseNow must NEVER falsely flip "sent" to "verified_awake".
-  const premature = verifyPendingWakes(p.ctx, { now: stuckNow + 10_000 });
-  assert.equal(premature.length, 0);
+  // A sign of life (presence advancing) is NOT proof that it saw that task.
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "working", now: t0 + 10_000 });
+  let verified = verifyPendingWakes(p.ctx, { now: t0 + 20_000 });
+  assert.equal(verified.length, 0, "a mere sign of life never verifies a wake");
   assert.equal(readWakeRecord(p.ctx, "ada").state, "sent");
 
-  // Once Ada actually posts fresh activity after sentAt, verifyPendingWakes marks verified_awake.
-  noteWindow(p.ctx, { agent: "ada", session: "wb-stuck", turn: "working", now: stuckNow + 20_000 });
-  const verified = verifyPendingWakes(p.ctx, { now: stuckNow + 25_000 });
+  // Seeing that duty after sentAt (seenAt for the dutyKey) does verify it.
+  markSeen(p.ctx, { agent: "ada", ids: [dutyKey], now: t0 + 25_000 });
+  verified = verifyPendingWakes(p.ctx, { now: t0 + 30_000 });
   assert.equal(verified.length, 1);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "verified_awake");
+  assert.equal(rec.verifiedAwakeAt, new Date(t0 + 30_000).toISOString());
+  assert.equal(rec.nextTryAt, new Date(t0 + 30_000 + SILENT_AFTER_AWAKE_MS).toISOString());
+
+  // Awake is not the end: task still open and the IDE silent again for 10 minutes -> wake again.
+  assert.equal((await run(t0 + 30_000 + SILENT_AFTER_AWAKE_MS - 1)).woken.length, 0, "not woken again before 10 minutes of silence");
+  assert.equal(sends, 1);
+  const again = await run(t0 + 30_000 + SILENT_AFTER_AWAKE_MS);
+  assert.equal(again.woken.length, 1, "woken again after 10 minutes of silence while the task is open");
+  assert.equal(sends, 2);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "sent");
+  assert.equal(rec.tries, 1, "a fresh try sequence starts after verified silence");
+  assert.equal(rec.failedTries, 0);
+
+  // A receipt for that assignment after sentAt also proves it woke.
+  const sentAt2 = Date.parse(rec.sentAt);
+  recordReceipt({
+    repoRoot: p.root,
+    storageDir: p.storageDir,
+    assignmentId,
+    kind: "received",
+    by: "ada",
+    source: "mcp",
+    at: sentAt2 + 1_000,
+  });
+  verified = verifyPendingWakes(p.ctx, { now: sentAt2 + 2_000 });
+  assert.equal(verified.length, 1, "a receipt for the task verifies the wake");
   assert.equal(readWakeRecord(p.ctx, "ada").state, "verified_awake");
 
-  // Explicit opt-out to Manual only ("off") suppresses Pulse Watchdog even when stuck.
-  setWakeMode({ ...p.ctx, agent: "ada", mode: "off" });
-  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "STUCK-2", content: "Second task" });
-  const optedOut = await pulseIdleAgents({
-    ...p.now(),
-    now: stuckNow + 600_000,
-    stuckWorkingMs: 180_000,
-    wakeImpl: fakeWake,
+  // An answer about the task after sentAt also proves it woke.
+  const thirdAt = sentAt2 + 2_000 + SILENT_AFTER_AWAKE_MS;
+  assert.equal((await run(thirdAt)).woken.length, 1);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "sent");
+  const sentAt3 = Date.parse(rec.sentAt);
+  p.bus().publish(
+    {
+      sender: "ada",
+      receiver: "linus",
+      type: "progress_report",
+      content: "W1: on it",
+      metadata: { taskId: "W1", assignmentId },
+      id: `msg_${sentAt3 + 5_000}_abcdef12`,
+      timestamp: new Date(sentAt3 + 5_000).toISOString(),
+    },
+  );
+  verified = verifyPendingWakes(p.ctx, { now: sentAt3 + 6_000 });
+  assert.equal(verified.length, 1, "an answer about the task verifies the wake");
+  assert.equal(readWakeRecord(p.ctx, "ada").state, "verified_awake");
+});
+
+test("SW20-04: an IDE with a running tool is given 15 minutes before the Pulse Watchdog calls it stuck", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+  const baseNow = Date.now();
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "TOOL-1", content: "Run a long test suite" });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-tool", turn: "working", doing: { text: "Running tests", at: new Date(baseNow).toISOString() }, now: baseNow });
+  const calls = [];
+  const engine = pretendEngine({
+    skywakeFly: async (_c, { mode }) => {
+      if (mode === "wake") calls.push(mode);
+      return { ok: true, sent: mode === "wake", flew: mode === "wake", pointerFlown: mode === "wake", way: "direct", detail: "wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST" };
+    },
   });
-  assert.equal(optedOut.woken.length, 0, "explicit Manual-only opt-out prevents automatic waking");
+  const run = (at) => pulseIdleAgents({ ...p.now(), now: at, stuckWorkingMs: 3 * 60_000, engine });
+
+  assert.equal((await run(baseNow + 5 * 60_000)).woken.length, 0, "a five minute test run is a running tool, not stuck");
+  assert.equal(calls.length, 0);
+  assert.equal((await run(baseNow + TOOL_RUNNING_STUCK_MS - 1)).woken.length, 0, "still protected just before 15 minutes");
+  assert.equal((await run(baseNow + TOOL_RUNNING_STUCK_MS)).woken.length, 1, "after 15 minutes a running tool no longer hides a stuck IDE");
+  assert.equal(calls.length, 1);
 });
 
 test("Multi-PC EngineEnvelope routes engine.wake over encrypted LAN device-transport and blocks unknown methods", async (t) => {
@@ -1606,7 +1752,7 @@ test("Multi-PC EngineEnvelope routes engine.wake over encrypted LAN device-trans
   });
 });
 
-test("SW10-01 & SW10-02: Opensky discovery, OS privilege probes, missing-privilege dry-run hold, and pure-code -> Opensky -> Win32 escalation", async (t) => {
+test("SW10-01: Opensky discovery and OS privilege probes (old connectors remain until they are removed)", async (t) => {
   const manifest = {
     ...structuredClone(TEAM),
     leadership: { lead: "linus", backup: "grace" },
@@ -1741,125 +1887,6 @@ test("SW10-01 & SW10-02: Opensky discovery, OS privilege probes, missing-privile
   });
   assert.equal(foreignOpensky.ok, false);
   assert.equal(foreignOpensky.reason, "foreign_process_rejected");
-
-  // 4. SW10-02 Escalation in wake(): pure-code -> Opensky -> Windows SkyWake fallback (and Mac/Linux opensky_required honesty).
-  const emptyPureOpts = {
-    home: join(fakeRoot, "isolated-home"),
-    env: {
-      PATH: "",
-      LOCALAPPDATA: join(fakeRoot, "isolated-local"),
-      APPDATA: join(fakeRoot, "isolated-roam"),
-      ProgramFiles: join(fakeRoot, "isolated-prog"),
-    },
-  };
-
-  // 4a. Opensky installed & privileged -> uses Opensky (does NOT fall back to Win32 SkyWake).
-  let win32FallbackCalled = false;
-  const viaOpensky = await wake(ctx, "opencode", {
-    platform: "darwin",
-    pureCodeOpts: emptyPureOpts,
-    openskyOpts: {
-      platform: "darwin",
-      opensky: macFound,
-      probeRunner: async () => ({ ok: true, granted: ["accessibility", "screen_recording"], missing: [] }),
-      runner: async ({ action }) => ({
-        ok: true,
-        found: true,
-        mode: action,
-        submitted: true,
-        pointerFlown: true,
-        pid: 515,
-        windowId: "4821",
-        processName: "OpenCode",
-        windowTitle: "OpenCode",
-        detail: "Flew Opensky pointer on macOS",
-      }),
-    },
-    skywakeOpts: {
-      runner: async () => {
-        win32FallbackCalled = true;
-        return { ok: true };
-      },
-    },
-  });
-  assert.equal(win32FallbackCalled, false);
-  assert.equal(viaOpensky.tier, "opensky");
-  assert.equal(viaOpensky.state, "sent");
-  assert.equal(lastWakeTierOf(readWakeRecord(ctx, "opencode")), "opensky");
-
-  // 4b. Opensky missing on macOS & Linux -> fails honestly with opensky_required (never pretends Win32 SkyWake works).
-  for (const unixPlatform of ["darwin", "linux"]) {
-    await assert.rejects(
-      wake(ctx, "opencode", {
-        platform: unixPlatform,
-        pureCodeOpts: emptyPureOpts,
-        openskyOpts: { platform: unixPlatform, opensky: { available: false, platform: unixPlatform } },
-      }),
-      /requires Opensky/,
-    );
-    assert.equal(readWakeRecord(ctx, "opencode").reason, "opensky_required");
-  }
-
-  // 4c. Opensky present on Linux GNOME Wayland with missing portal privilege -> wake stays dry-run and records lastWakeTier="dry-run".
-  const portalMissing = await wake(ctx, "opencode", {
-    platform: "linux",
-    pureCodeOpts: emptyPureOpts,
-    openskyOpts: {
-      platform: "linux",
-      opensky: linuxFound,
-      probeRunner: async () => ({
-        ok: false,
-        sessionType: "wayland-gnome",
-        granted: ["gnome_portal_screencast"],
-        missing: ["gnome_portal_remote_interaction"],
-        remediation: "Enable Allow Remote Interaction in GNOME Desktop Portal for Opensky.",
-      }),
-    },
-  });
-  assert.equal(portalMissing.tier, "dry-run");
-  assert.equal(portalMissing.dryRun, true);
-  assert.equal(portalMissing.reason, "missing_privilege");
-  assert.deepEqual(portalMissing.missingPrivileges, ["gnome_portal_remote_interaction"]);
-  assert.equal(lastWakeTierOf(readWakeRecord(ctx, "opencode")), "dry-run");
-
-  // 4d. Opensky missing on Windows -> falls back cleanly to built-in Win32 SkyWake!
-  const winFallback = await wake(ctx, "opencode", {
-    platform: "win32",
-    pureCodeOpts: emptyPureOpts,
-    openskyOpts: {
-      platform: "win32",
-      opensky: { available: false, platform: "win32" },
-      probeRunner: async () => ({ ok: true, granted: ["ui_automation", "screen_capture"], missing: [] }),
-    },
-    skywakeOpts: {
-      platform: "win32",
-      runner: async ({ action }) =>
-        action === "background"
-          ? { ok: false, found: true, processName: "OpenCode", reason: "no_background_value_pattern" }
-          : { ok: true, found: true, mode: "drive", submitted: true, processName: "OpenCode", windowTitle: "OpenCode", pid: 808 },
-    },
-  });
-  assert.equal(winFallback.tier, "skywake");
-  assert.equal(winFallback.state, "sent");
-  assert.equal(lastWakeTierOf(readWakeRecord(ctx, "opencode")), "skywake");
-
-  // 5. VSC UP61-01 security regression: Codex without an explicit skywake grant must NEVER bypass consent even when tier="skywake" or "opensky".
-  const codexManifest = {
-    ...manifest,
-    agents: {
-      ...manifest.agents,
-      codex: { role: "builder", branch: "feat/codex", ide: "codex", owns: ["cx/**"] },
-    },
-  };
-  const codexCtx = { ...ctx, manifest: codexManifest };
-  await assert.rejects(
-    wake(codexCtx, "codex", { tier: "skywake", pureCodeOpts: emptyPureOpts }),
-    /haven't allowed/,
-  );
-  await assert.rejects(
-    wake(codexCtx, "codex", { tier: "opensky", pureCodeOpts: emptyPureOpts }),
-    /haven't allowed/,
-  );
 
   // 6. VSC SW10-01 cross-platform audit regressions:
   // 6a. macOS privilege probe measures Opensky.app's CFBundleIdentifier (never osascript / Terminal / Cursor).

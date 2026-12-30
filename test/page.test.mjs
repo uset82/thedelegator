@@ -19,7 +19,7 @@ import { ANSWERS, openPermission, readPermission } from "../lib/permissions.mjs"
 import { writePlan } from "../lib/plans.mjs";
 import { recordProjectUsage } from "../lib/project-usage.mjs";
 import { changeTeam, proposeTeamChange } from "../lib/team.mjs";
-import { canWake, wake } from "../lib/wake.mjs";
+import { canWake, wake, writeWakeRecord } from "../lib/wake.mjs";
 import { TEAM, git, makeProject, startHub } from "./team-helpers.mjs";
 
 const UI = join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "ui");
@@ -495,15 +495,14 @@ test("accepting a proposed IDE member (VSC) and reading /api/chat automatically 
   assert.equal(vscode2.logo, "/logo/vscode2");
 });
 
-test("POST /api/team/wake-mode is owner-only and /api/chat/wake supports dry-run diagnostics", async (t) => {
-  const { you, get, hub } = await open(t, {
-    manifest: led({
-      agents: {
-        ...TEAM.agents,
-        opencode: { role: "builder", branch: "feat/opencode", ide: "opencode", label: "OpenCode", owns: ["oc/**"] },
-      },
-    }),
+test("SW20-04: POST /api/team/wake-mode, skywakeEngine + lastWake data, and /api/chat/wake dry-run", async (t) => {
+  const manifest = led({
+    agents: {
+      ...TEAM.agents,
+      opencode: { role: "builder", branch: "feat/opencode", ide: "opencode", label: "OpenCode", owns: ["oc/**"] },
+    },
   });
+  const { you, get, hub, project } = await open(t, { manifest });
 
   const refused = await hub.call("POST", "/api/team/wake-mode", { agent: "opencode", mode: "skywake" }, { as: "program" });
   assert.equal(refused.status, 403);
@@ -513,13 +512,55 @@ test("POST /api/team/wake-mode is owner-only and /api/chat/wake supports dry-run
   const initialOc = initialChat.team.members.find((m) => m.name === "opencode");
   assert.equal(initialOc.wake, true);
   assert.equal(initialOc.wakeMode, "skywake");
-  assert.ok(initialChat.team.skywakeEngine, "/api/chat exposes skywakeEngine cross-platform summary");
-  assert.equal(typeof initialChat.team.skywakeEngine.openskyInstalled, "boolean");
-  assert.ok(initialChat.team.skywakeEngine.privileges);
+  assert.equal(initialOc.lastWake, null, "no wake was recorded yet");
+  const engine = initialChat.team.skywakeEngine;
+  assert.equal(engine.version, "2.0", "/api/chat exposes the skywakeStatus() shape");
+  assert.equal(typeof engine.system, "string");
+  assert.equal(typeof engine.systemLabel, "string");
+  assert.equal(typeof engine.pc, "string");
+  assert.equal(typeof engine.display, "string");
+  assert.equal(typeof engine.ready, "boolean");
+  assert.ok(Array.isArray(engine.ways));
+  assert.ok(Array.isArray(engine.missing));
+  assert.equal(typeof engine.hubIsOld, "boolean", "hubIsOld is attached next to skywakeStatus()");
+  assert.equal(engine.hubIsOld, false, "this hub loaded the current lib code");
 
   const teamJson = (await get("/api/team")).json;
-  assert.ok(teamJson.skywakeEngine, "/api/team exposes live skywakeEngine status");
-  assert.equal(typeof teamJson.skywakeEngine.osLabel, "string");
+  assert.equal(teamJson.skywakeEngine.version, "2.0", "/api/team exposes the same skywakeEngine status");
+  assert.equal(typeof teamJson.skywakeEngine.hubIsOld, "boolean");
+
+  // A recorded wake shows on the member as the honest object from docs/skywake.md, not a sentence.
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const sentAt = new Date("2026-12-30T18:00:00.000Z").toISOString();
+  const nextTryAt = new Date("2026-12-30T18:01:00.000Z").toISOString();
+  writeWakeRecord(ctx, "opencode", {
+    state: "sent",
+    tier: "skywake",
+    connector: "skywake",
+    mode: "skywake",
+    ide: "opencode",
+    pc: "PC-PAGE",
+    system: "windows",
+    way: "front",
+    reason: null,
+    detail: "Wake line left the box",
+    sentAt,
+    verifiedAwakeAt: null,
+    pointerFlown: true,
+    nextTryAt,
+  });
+  const withWake = (await get("/api/chat")).json;
+  const ocWithWake = withWake.team.members.find((m) => m.name === "opencode");
+  assert.equal(ocWithWake.lastWake.state, "sent");
+  assert.equal(ocWithWake.lastWake.reason, null);
+  assert.equal(ocWithWake.lastWake.reasonSay, null);
+  assert.equal(ocWithWake.lastWake.way, "front");
+  assert.equal(ocWithWake.lastWake.pc, "PC-PAGE");
+  assert.equal(ocWithWake.lastWake.system, "windows");
+  assert.equal(ocWithWake.lastWake.pointerFlown, true);
+  assert.equal(ocWithWake.lastWake.at, sentAt);
+  assert.equal(ocWithWake.lastWake.nextTryAt, nextTryAt);
+  assert.equal(ocWithWake.lastWakeTier, "skywake");
 
   const setPure = await you("/api/team/wake-mode", { agent: "opencode", mode: "pure-code" });
   assert.equal(setPure.status, 200, setPure.text);
@@ -535,16 +576,18 @@ test("POST /api/team/wake-mode is owner-only and /api/chat/wake supports dry-run
   assert.equal(ocMember.wake, true);
   assert.equal(ocMember.wakeMode, "skywake");
 
+  // dryRun only looks: nothing is written and the recorded lastWake stays sent.
   const dryWake = await you("/api/chat/wake", { agent: "opencode", dryRun: true });
   assert.equal(dryWake.status, 200, dryWake.text);
   assert.equal(dryWake.json.dryRun, true);
   assert.equal(dryWake.json.agent, "opencode");
   assert.equal(dryWake.json.wakeMode, "skywake");
+  assert.equal(dryWake.json.state, "look");
+  assert.equal(dryWake.json.sent, false);
+  assert.equal((await get("/api/chat")).json.team.members.find((m) => m.name === "opencode").lastWake.state, "sent", "a look never changes the last wake");
 
   const setOff = await you("/api/team/wake-mode", { agent: "opencode", mode: "off" });
   assert.equal(setOff.status, 200);
   assert.equal(setOff.json.mode, "off");
   assert.equal(setOff.json.autoStart, false);
 });
-
-
