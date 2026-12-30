@@ -425,7 +425,7 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
     tier2Script: null,
     sessionStorePath: opencodePlugin,
     windowProcessNames: ["OpenCode.exe", "opencode-cli.exe", "opencode.exe"],
-    nimwingAvailable: true,
+    nimwingAvailable: true,
   });
   assert.deepEqual(targets.wb, {
     ide: "workbuddy",
@@ -436,7 +436,7 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
     tier2Script: null,
     sessionStorePath: wbStore,
     windowProcessNames: ["WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "workbuddy.exe", "codebuddy.exe"],
-    nimwingAvailable: true,
+    nimwingAvailable: true,
   });
   assert.deepEqual(targets.zc, {
     ide: "zcode",
@@ -447,7 +447,7 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
     tier2Script: zcodeScript,
     sessionStorePath: zcodeDb,
     windowProcessNames: ["ZCode.exe", "zcode.exe"],
-    nimwingAvailable: true,
+    nimwingAvailable: true,
   });
   assert.deepEqual(targets.cl, {
     ide: "claude_code",
@@ -458,7 +458,7 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
     tier2Script: null,
     sessionStorePath: claudeStore,
     windowProcessNames: ["claude.exe"],
-    nimwingAvailable: true,
+    nimwingAvailable: true,
   });
   assert.deepEqual(targets.cx, {
     ide: "codex",
@@ -469,7 +469,7 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
     tier2Script: codexScript,
     sessionStorePath: codexStore,
     windowProcessNames: ["codex.exe"],
-    nimwingAvailable: true,
+    nimwingAvailable: true,
   });
   assert.deepEqual(targets.wren, {
     ide: null,
@@ -480,7 +480,7 @@ test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and ses
     tier2Script: null,
     sessionStorePath: null,
     windowProcessNames: [],
-    nimwingAvailable: true,
+    nimwingAvailable: true,
   });
 
   // An empty fixture finds nothing, uses zcode config.json when the db is missing, and can find nimwing on PATH.
@@ -535,7 +535,7 @@ test("connections, diagnostics and renderTools report wake tiers per member", (t
     tier1: { available: true, kind: "plugin", path: plugin },
     tier2: { available: true, binary: opencodeBin, script: null },
     tier3: { available: true, skywake: true, nimwing: true },
-    skywake: SW_READY,
+    skywake: SW_READY,
     nimwingAvailable: true,
     sessionStorePath: plugin,
     windowProcessNames: ["OpenCode.exe", "opencode-cli.exe", "opencode.exe"],
@@ -545,7 +545,7 @@ test("connections, diagnostics and renderTools report wake tiers per member", (t
     tier1: { available: true, kind: "hook", path: hook },
     tier2: { available: true, binary: wbBin, script: null },
     tier3: { available: true, skywake: true, nimwing: true },
-    skywake: SW_READY,
+    skywake: SW_READY,
     nimwingAvailable: true,
     sessionStorePath: null,
     windowProcessNames: ["WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "workbuddy.exe", "codebuddy.exe"],
@@ -555,7 +555,7 @@ test("connections, diagnostics and renderTools report wake tiers per member", (t
     tier1: { available: false, kind: "hook", path: null },
     tier2: { available: true, binary: null, script: zcodeScript },
     tier3: { available: true, skywake: true, nimwing: true },
-    skywake: SW_READY,
+    skywake: SW_READY,
     nimwingAvailable: true,
     sessionStorePath: null,
     windowProcessNames: ["ZCode.exe", "zcode.exe"],
@@ -595,6 +595,24 @@ test("SW20-07: StepCode settings and programs across Windows, Mac and Linux; Ope
   const servers = serversOf("stepcode", { home, repoRoot: repo, env: {} }).servers;
   assert.equal(servers.get("rea").command, "node");
   assert.doesNotMatch(JSON.stringify(toml), /login/);
+});
+
+test("SW20-07: connections/renderTools without where.skywake leave the looking state by themselves", async (t) => {
+  const manifest = { agents: { op: { ide: "opencode", role: "builder", branch: "main", owns: [] } } };
+  const p = makeProject(t, { manifest });
+  const where = { home: join(p.root, ".home"), repoRoot: p.root, env: {}, platform: "win32" };
+  let caps = null;
+  const until = Date.now() + 5000;
+  while (Date.now() < until) {
+    caps = connections(manifest, where).op.wakeCapabilities;
+    if (caps.skywake?.missing?.[0]?.id !== "looking") break;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  assert.ok(caps?.skywake, "skywake status present");
+  assert.notEqual(caps.skywake.missing?.[0]?.id, "looking", "looking is never kept");
+  if (process.env.SKYWAKE_LIVE !== "1") assert.equal(caps.skywake.missing?.[0]?.id, "test", "test ground reason");
+  const text = renderTools({ manifest, rea: null, labels: null, where });
+  assert.match(text, /SkyWake: (ready|This is a test|SkyWake has no hands)/);
 });
 
 test("a short text keeps names whole and drops only markdown", () => {
