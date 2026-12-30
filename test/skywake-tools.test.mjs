@@ -4,7 +4,7 @@
  */
 
 import { strict as assert } from "node:assert";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { postMessage } from "../lib/chat.mjs";
@@ -46,10 +46,19 @@ describe("go, ask, never", { concurrency: true }, () => {
 
   test("everything else goes, also names that only sound risky", () => {
     each(["Save", "Save as", "Cancel", "Next", "Back", "Close tab", "Show more", "Reject all", "Deleted items", "Download", "OK", "Continue", "Guardar", "Speichern", "Enregistrer", "保存"], "go", (name) => clicked("button", name));
-    each(["How to delete a branch in git", "Trust Center", "Terms of use"], "go", (name) => clicked("link", name));
+    each(["How to delete a branch in git", "Trust Center", "Terms of use", "What happens when you send a message"], "go", (name) => clicked("link", name));
     each(["Delete", "Log out", "Click here to unsubscribe from all our mails"], "ask", (name) => clicked("link", name));
     assert.equal(clicked("button", ""), "ask", "a button without a name counts as risky");
     assert.equal(clicked("field", ""), "go", "putting the cursor into a field touches nothing");
+  });
+
+  test("a long name opens no door", () => {
+    each(["Delete all selected repositories permanently", "Yes, delete all of the selected files now", "✕ Remove this device from your account"], "ask", (name) => clicked("item", name));
+    each(["Send message to all team members", "Click here to send it to everybody", "Sign in to your account to continue"], "ask", (name) => clicked("link", name));
+    each(["Delete this repository and all of its issues, pull requests, comments, settings and everything else that is in it", "I have read everything above and now I want to delete it"], "ask", (name) => clicked("button", name));
+    each(["Allow access to your camera and microphone", "Yes, allow all cookies and go on to the page", "Continue and allow this app to read your files"], "never", (name) => clicked("button", name));
+    assert.equal(clicked("button", "Show the options that allow you to filter by date"), "ask", "the word stands somewhere in the middle");
+    each(["Allow access to your camera and microphone", "Approve the request of this application"], "ask", (name) => clicked("link", name));
   });
 
   test("nobody gives a permission but the user", () => {
@@ -91,6 +100,22 @@ describe("go, ask, never", { concurrency: true }, () => {
     assert.equal(typed(editor, "one\ntwo", {}, seen([editor, control("button", "Share")])), "go", "in an editor it is a new line");
   });
 
+  test("in a small window of its own Enter presses the main button, wherever the cursor is", () => {
+    const filter = control("field", "Filter items");
+    const reason = control("field", "Reason");
+    const page = control("document", "Shop");
+    const enter = (c, ...more) => typed(c, "x", { enter: true }, seen([c, ...more]));
+    assert.equal(enter(filter, control("button", "Allow")), "never");
+    assert.equal(typed(filter, "x\n", {}, seen([filter, control("button", "Allow")])), "never", "a line break is an Enter, too");
+    assert.equal(pressed("enter", seen([{ ...filter, focused: true }, control("button", "Allow")])), "never");
+    assert.equal(enter(filter, control("button", "Delete")), "ask");
+    assert.equal(enter(filter, control("button", "Close")), "go");
+    assert.equal(typed(filter, "x", {}, seen([filter, control("button", "Allow")])), "go", "without Enter nothing is pressed");
+    assert.equal(enter(reason, control("button", "Allow")), "never");
+    assert.equal(enter(filter, control("button", "Allow"), page), "go", "on a page Enter only searches");
+    assert.equal(enter(reason, control("button", "Allow all"), page), "ask", "on a page the user decides");
+  });
+
   test("keys go to what has the focus", () => {
     const focus = (role, name, more = []) => seen([control(role, name, { focused: true }), ...more]);
     assert.equal(pressed("enter", focus("button", "Delete")), "ask");
@@ -117,6 +142,31 @@ describe("go, ask, never", { concurrency: true }, () => {
     each(["C:\\Users\\me\\Downloads", "D:/Photos 2026"], "go", there);
     each(["cmd", "powershell -c dir", "C:\\Windows\\System32\\cmd.exe", "C:\\a.bat /x", "\\\\other-pc\\share", "https://example.com"], "never", there);
     assert.equal(go("cmd", "Search Downloads", explorer), "go", "that only looks for a file");
+  });
+
+  test("no address leads to TheDelegator's own page, in no spelling", () => {
+    const home = { port: 8123, names: new Set(["my-pc", "192.168.1.20"]) };
+    const spellings = ["http://127.0.0.1:4151/#team", "http://localhost:4141", "http://LOCALHOST.:4151/", "http://[::1]:4151/", "http://0.0.0.0:4151", "http://127.1:4151/", "http://2130706433:4151/", "http://0x7f.0.0.1:4160/", "http://team.localhost:4141/", "http://[::ffff:127.0.0.1]:4151/", "http://my-pc:4151", "http://192.168.1.20:4151/x?y#z", "http://127.0.0.1:8123/", "https://localhost:8123/"];
+    const elsewhere = ["http://127.0.0.1:8080/", "http://localhost:3000/", "http://localhost/", "https://example.com:4151/", "http://192.168.1.21:4151/", "https://example.com/?next=http://127.0.0.1:4151"];
+    const open = (target) => word(judgeOpen({ program: "msedge", target }, ".", home).verdict);
+    each(spellings, "never", open);
+    each(elsewhere, "go", open);
+
+    const bar = control("field", "Address and search bar");
+    const go = (text, more = {}, value = "") => word(judgeStep({ do: "type", text, enter: true, ...more }, { ...bar, value }, { ...seen([bar]), home }));
+    each([...spellings, "127.0.0.1:4151", "localhost:4151/#team", " localhost:8123", "my-pc:4151", "view-source:http://localhost:4151", "http:127.0.0.1:4151"], "never", go);
+    each([...elsewhere, "localhost:3000", "4151", "weather in Lisbon", "how to use port 4151"], "go", go);
+    assert.equal(go("51", {}, "127.0.0.1:41"), "never", "also in two halves");
+    assert.equal(go("51", { clear: true }, "127.0.0.1:41"), "go");
+    const enter = (value) => word(judgeStep({ do: "press", key: "enter" }, null, { ...seen([{ ...bar, value, focused: true }]), home }));
+    assert.deepEqual([enter("localhost:4151"), enter("localhost:3000")], ["never", "go"]);
+
+    assert.match(neverWindow({ program: "msedge", title: "127.0.0.1:4151 - Personal - Microsoft Edge" }), /own page/, "a page has no title yet while it loads");
+    assert.match(neverWindow({ program: "msedge", title: "my-pc:8123" }, [], home), /own page/);
+    assert.match(neverWindow({ program: "msedge", title: "Edge" }, [control("document", "localhost:4151/#team")]), /own page/);
+    assert.equal(neverWindow({ program: "msedge", title: "localhost:3000 - Edge" }, [], home), null);
+    assert.equal(clicked("link", "http://127.0.0.1:4151"), "never");
+    each(["chrome-extension://abc/popup.html", "extension://abc/popup.html"], "ask", go);
   });
 
   test("where commands are typed nobody goes", () => {
@@ -353,6 +403,23 @@ describe("working in a window", { concurrency: true }, () => {
     }
   });
 
+  test("where this project's own page is, the tools know by themselves", async () => {
+    const bar = control("field", "Address and search bar", { value: "example.com" });
+    const { world, ctx, first } = await flying([windowWith("msedge", "Example - Edge", [bar, control("document", "Example")])]);
+    mkdirSync(join(ctx.repoRoot, ".delegator"), { recursive: true });
+    writeFileSync(join(ctx.repoRoot, ".delegator", "hub.pid"), JSON.stringify({ pid: 1, port: 8123 }));
+    assert.equal((await act(ctx, [{ do: "open", program: "msedge", target: "http://127.0.0.1:8123/" }])).reason, "forbidden");
+    let r = await act(ctx, [{ do: "type", on: 1, text: "localhost:8123", clear: true, enter: true }], { look: first.look });
+    assert.equal(r.reason, "forbidden");
+    assert.deepEqual([r.look === first.look, r.controls.length], [false, 2], "it looked again, so the answer has the new numbers");
+    // Somebody wrote it there after the look: what stands in the field now decides.
+    bar.value = "localhost:8123";
+    r = await act(ctx, [{ do: "press", on: 1, key: "enter" }], { look: r.look });
+    assert.deepEqual([r.reason, world.steps().length, world.jobs.some((j) => j.mode === "open")], ["forbidden", 0, false]);
+    world.windows[0].title = "127.0.0.1:8123 - Edge";
+    assert.match((await look(ctx)).result.windows[0].never, /own page/);
+  });
+
   test("two IDEs share no window, and nobody is asked about one that is taken", async () => {
     const window = form();
     const { world, ctx } = await flying([window, form()]);
@@ -411,7 +478,7 @@ describe("the user's yes", { concurrency: true }, () => {
     const steps = [{ do: "type", on: NOTES, text: "old draft", clear: true }, { do: "click", on: DELETE }];
     let r = await act(ctx, steps);
     assert.deepEqual([r.ok, r.reason, world.steps().length], [false, "asks", 0]);
-    assert.match(r.detail, /exactly the same call again/);
+    assert.match(r.detail, /the same call again, with the numbers of your last look/);
     const [card] = cards(ctx);
     assert.deepEqual([card.sender, card.metadata.to, card.metadata.options], ["opencode", ["human"], ["Allow once", "Allow for an hour", "Deny"]]);
     assert.equal(card.content, "May I press “Delete” in Edge (window “Test form - Edge”)? I ask because it can't be taken back.\n\nIt is for: fill in the test form\n\nAll of it:\n1. write into “Notes”: “old draft”\n2. press “Delete”");

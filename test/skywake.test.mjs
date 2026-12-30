@@ -404,7 +404,7 @@ describe("waking an IDE", { concurrency: true }, () => {
         const [now] = skywakeFlights(ctx).now;
         assert.deepEqual([now.label, now.program, now.agent], ["Delegator → OpenCode", "OpenCode", "opencode"]);
         assert.deepEqual(stopFlight(ctx, { flight: now.flight }), { stopped: 1 });
-        world.windows[0].controls[0].value = LINE.slice(0, 30);
+        world.windows[0].controls[0].value = LINE.slice(0, 3);
         return { ok: false, reason: "stopped", detail: "in the middle" };
       },
     });
@@ -415,6 +415,52 @@ describe("waking an IDE", { concurrency: true }, () => {
     delete world.windows[0].ways;
     r = await wake(ctx, { text: "[TheDelegator] SW20-01 waits." });
     assert.deepEqual([r.ok, world.sent], [true, ["[TheDelegator] SW20-01 waits."]], "our own rest isn't a draft of the user");
+  });
+
+  test("a line that a covered window shows only later is still ours, and the user's words beside it are not", async () => {
+    // Measured on 30 December: the hands saw an empty box, and minutes later the line stood in it.
+    const world = desktop([chat({ ways: { direct: "no", own: "no", front: "no" } })]);
+    const ctx = team(world);
+    const [box] = world.windows[0].controls;
+    const first = "[TheDelegator] Wake up opencode: resume SW20-01. Call delegator_next with agent \"opencode\" and handle your next step.";
+    const second = "[TheDelegator] Wake up opencode: resume SW20-07. Call delegator_next with agent \"opencode\" and handle your next step.";
+    assert.equal((await wake(ctx, { text: first })).reason, "no_way");
+
+    for (const mine of [`${first} and the logo`, `please ${first}`, "[TheDelegator] is asleep", "[The", "[TODO] fix it"]) {
+      box.value = mine;
+      const r = await wake(ctx, { text: second });
+      assert.deepEqual([r.reason, box.value], ["draft_waiting", mine]);
+    }
+    delete world.windows[0].ways;
+    for (const late of [first, `${first}${first}`, `${first}\n${first.slice(0, 40)}`, first.slice(0, 9)]) {
+      world.windows[0].ways = { direct: "no", own: "no", front: "no" };
+      await wake(ctx, { text: first });
+      box.value = late;
+      delete world.windows[0].ways;
+      world.sent.length = 0;
+      const r = await wake(ctx, { text: second });
+      assert.deepEqual([r.ok, world.sent, box.value], [true, [second], ""], late);
+    }
+    // Once it is sent, nothing is left to be remembered.
+    box.value = first;
+    assert.equal((await wake(ctx, { text: second })).reason, "draft_waiting");
+  });
+
+  test("an older line of ours that shows up beside the new one is taken back with it", async () => {
+    const world = desktop([chat()], {
+      answer: (job) => {
+        if (job.do !== "type" || !job.text) return null;
+        world.windows[0].controls[0].value += job.text;
+        return { ok: false, reason: "no_way", detail: "not seen" };
+      },
+    });
+    const ctx = team(world);
+    world.helper.status = { ways: ["own"] };
+    const [box] = world.windows[0].controls;
+    await wake(ctx, { text: "[TheDelegator] SW20-01 waits." });
+    box.value = "[TheDelegator] SW20-01 waits.";
+    const r = await wake(ctx, { text: "[TheDelegator] SW20-07 waits." });
+    assert.deepEqual([r.reason, box.value, world.sent, world.steps("type").at(-1).text], ["no_way", "", [], ""]);
   });
 
   test("one wake for each IDE at a time, and one flight for each window", async () => {

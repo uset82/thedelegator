@@ -21,7 +21,7 @@ This page is the agreement between the parts. Every part is built against it, so
 | `lib/skywake/rules.mjs` | Claude Code | Go, ask, never |
 | `lib/skywake/LICENSES.txt` | Claude Code | Whose code was adapted |
 | `lib/skywake/windows/` | OpenCode | PowerShell and C# |
-| `lib/skywake/linux/` | ZCode | Python 3 |
+| `lib/skywake/linux/` | DeepSeek | Python 3 |
 | `lib/skywake/mac/` | StepCode | `osascript` (JavaScript for Automation) |
 | `lib/wake.mjs`, `lib/supervisor.mjs`, `lib/receipts.mjs`, `lib/consent.mjs`, `lib/page.mjs`, `lib/mcp-stdio.mjs`, `lib/supervision-tools.mjs`, `lib/supervision-cli.mjs`, `lib/team.mjs` | DeepSeek | When to wake, what is written down, the switch per IDE, the tools and the command inside the Delegator |
 | `lib/chat-view.mjs`, `templates/ui/chat*` | WorkBuddy | What the user sees |
@@ -154,6 +154,8 @@ export function helper({ env = process.env } = {}) {}
 - **Order of a step:** find the window, find the control and compare `id`, `role`, `name` and `place` (8 pixels are allowed), look whether the user is in this window, fly, act, check, answer.
 - `did` is true only when the result was seen: the text can be read back in the field, the check box changed, the press was taken by the accessibility service. Otherwise the next way is tried.
 - **Reading back takes up to 2.5 seconds**, and goes on as soon as the text is seen. A covered browser tells others late. Giving up early would write the same text twice.
+- **A covered web window on Windows tells only its last but one state** (measured in ZCode on 30 December): an empty box although the text is in it, a Stop button although the work is done. It stays like that until somebody asks for something. So ask the control to scroll into view before every reading, also before the first look at such a window. That is no key and no click, and about 0.3 seconds later the window tells the truth.
+- An empty field may hold a line break or signs without a width. Only white space counts as empty.
 - `value` is what stands in the field afterwards, never for a password field.
 - **Keys only go where the text belongs.** Before the first key the field itself must say that it has the focus, read again after the click. If it doesn't: no key at all, `did` is false. With `front`, look before every piece of text, before Enter and before taking something back whether that window is still in front. If it isn't: no key, `user_active`. Otherwise a line lands in the file that is open in an editor, or an Enter in the user's own window.
 - **Take back only our own letters**, and only when the field shows them. Never select everything to "clean up": in an editor that empties the user's file. What can't be taken back stays there, and `detail` says so.
@@ -233,7 +235,7 @@ export function helper({ env = process.env } = {}) {}
 
 1. Find the IDE's window by its program. None: `window_closed`.
 2. Look, and find the chat box with the words of `targets.mjs`. None: `no_chat_box`, and **nothing is typed**.
-3. A Stop button beside it: the IDE is working already. `busy`, and nothing is typed. After 15 minutes without a sign of life the caller says `evenBusy`, because a window can look busy when the turn has long ended. If it does work, the line waits in its queue. Text in the box that isn't its own hint: `draft_waiting`.
+3. A Stop button beside it: the IDE is working already. `busy`, and nothing is typed. After 15 minutes without a sign of life the caller says `evenBusy`, because a window can look busy when the turn has long ended. If it does work, the line waits in its queue. Text in the box that isn't its own hint: `draft_waiting`. Lines of our own don't count as that. The core remembers them before they are typed, because a covered window may show one only later. In doubt it is the user's text.
 4. `type` with `enter: true`, one way after the other. If the text stays: press its Send button. If it still stays: take our own text out again and try the next way.
 5. Reserve: `front`, only when the user pauses.
 
@@ -316,14 +318,16 @@ delegator skywake status
 - **Go:** everything that isn't in the next two lists.
 - **Ask:** delete, send, publish, buy, install, sign in, and every control without a name. Also "OK" in a window that is about one of these, fields for money or identity, the settings of the computer, files outside the project and files that run.
 - **Never:** the Delegator's own page, permission prompts and every "Allow" button, windows of IDEs (except waking), terminals and every other place where commands are typed, password managers, password fields, a text with a password or key in it.
-- **Enter** is judged by what it could press or send: it asks in a message field, and when the window shows a risky button. A line break in a text is an Enter, too. In a search or address field and in an editor it goes.
+- **The own page** is known by its title and by its address, in every spelling of this computer: `localhost`, `127.0.0.1`, `[::1]`, its name, its number in the network. That holds for opening a page, for an address field and for a link. The ports 4141 to 4160 are closed as a whole, because every project's hub takes the next free one.
+- **A long name is no way around it.** A button asks as soon as a risky word is in its name. A link or an item asks when its name is short or begins with that word, so a link to the article "How to delete a branch in git" goes.
+- **Enter** is judged by what it could press or send: it asks in a message field, and when the window shows a risky button. A line break in a text is an Enter, too. In a search or address field and in an editor it goes. In a small window of its own, such as a question, Enter presses the main button wherever the cursor is. There it asks beside a risky button, and beside an "Allow" it is never pressed.
 - In doubt it asks. The words are in `rules.mjs`, in 11 languages.
 
 **The question card** in the chat has Allow once, Allow for this task and Deny (`lib/permissions.mjs`). It shows the button, the window, the reason and the text that would be written, because the user has to know what is sent.
 
 - Nothing is done before the answer, not even the harmless steps of that call. Only one risky step fits into a call, so the user knows what the yes is for.
 - "Allow once" holds for the same steps with the same texts in a window with the same title. It is used up when the step was tried, not when somebody else was in that window.
-- The IDE goes on with something else, and makes the same call again after the yes.
+- The IDE goes on with something else, and makes the same call again after the yes, with the numbers of its last look. When the call looked again by itself, its answer has the new ones.
 - Is the IDE's SkyWake switched off on the Team page, the answer is `denied`.
 
 What an IDE sees through SkyWake goes to that IDE's AI provider. The Team page says so, and the user can switch it off for each IDE.
