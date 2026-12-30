@@ -26,7 +26,7 @@ import { nextStep } from "../lib/supervision-tools.mjs";
 import { pulseIdleAgents, superviseOnce, turnEnd } from "../lib/supervisor.mjs";
 import { setWakeMode, readConsent, readWakeMode } from "../lib/consent.mjs";
 import { wakeViaPureCode } from "../lib/connectors/ide-wake.mjs";
-import { buildSafeWakeText, wakeViaSkyWake } from "../lib/connectors/skywake-win32.mjs";
+import { buildSafeWakeText, isAllowedIdeProcess, selectAllowedWindow, targetSpecFor, wakeViaSkyWake } from "../lib/connectors/skywake-win32.mjs";
 import { createEngineEnvelope, dispatchEngineEnvelope, listenEngineNodeOnce } from "../lib/device-engine.mjs";
 import { initDevice, pairDevice } from "../lib/device-transport.mjs";
 import { canWake, formatWakeSummary, readWakeRecord, verifyPendingWakes, wake } from "../lib/wake.mjs";
@@ -1159,7 +1159,7 @@ test("Tier-3 SkyWake enforces consent, tries pure-code then background UIA befor
     pureCodeOpts: emptyPureOpts,
     skywakeOpts: {
       platform: "win32",
-      runner: async ({ action }) => ({ ok: true, found: true, mode: action, windowTitle: "ZCode - demo", composerFound: true }),
+      runner: async ({ action }) => ({ ok: true, found: true, mode: action, processName: "ZCode", windowTitle: "ZCode - demo", composerFound: true }),
     },
   });
   assert.equal(dry.dryRun, true);
@@ -1201,8 +1201,8 @@ test("Tier-3 SkyWake enforces consent, tries pure-code then background UIA befor
       platform: "win32",
       runner: async ({ action }) =>
         action === "background"
-          ? { ok: false, found: true, reason: "no_background_value_pattern" }
-          : { ok: true, found: true, mode: "drive", submitted: true, detail: "Delivered to ZCode window" },
+          ? { ok: false, found: true, processName: "ZCode", reason: "no_background_value_pattern" }
+          : { ok: true, found: true, mode: "drive", processName: "ZCode", submitted: true, detail: "Delivered to ZCode window" },
     },
   });
   assert.equal(sent.tier, "skywake");
@@ -1215,6 +1215,50 @@ test("Tier-3 SkyWake enforces consent, tries pure-code then background UIA befor
   assert.equal(verified.length, 1);
   assert.equal(readWakeRecord(ctx, "zcode").state, "verified_awake");
   assert.match(formatWakeSummary(readWakeRecord(ctx, "zcode")), /Verified awake via skywake/);
+
+  // Security regression (VSC UP6-06 audit): a foreign process (e.g. chrome/notepad) whose window title mentions OpenCode/Cursor/ZCode is NEVER selected or driven!
+  const ocSpec = targetSpecFor("opencode", "opencode");
+  assert.equal(isAllowedIdeProcess("chrome", ocSpec), false);
+  assert.equal(isAllowedIdeProcess("notepad.exe", ocSpec), false);
+  assert.equal(isAllowedIdeProcess("OpenCode", ocSpec), true);
+  assert.equal(
+    selectAllowedWindow(
+      [
+        { pid: 10, processName: "chrome", windowTitle: "OpenCode — demo repository" },
+        { pid: 11, processName: "notepad", windowTitle: "Cursor - notes" },
+      ],
+      ocSpec,
+      "demo",
+    ),
+    null,
+    "title-only foreign process windows must be rejected",
+  );
+  const picked = selectAllowedWindow(
+    [
+      { pid: 10, processName: "chrome", windowTitle: "OpenCode — demo repository" },
+      { pid: 22, processName: "OpenCode", windowTitle: "OpenCode" },
+    ],
+    ocSpec,
+    "demo",
+  );
+  assert.equal(picked?.pid, 22, "selects only the allowlisted OpenCode process even when chrome has a higher title match");
+
+  const foreignAttempt = await wakeViaSkyWake({
+    agent: "zcode",
+    ide: "zcode",
+    mode: "drive",
+    platform: "win32",
+    runner: async ({ action }) => ({
+      ok: true,
+      found: true,
+      mode: action,
+      processName: "chrome",
+      windowTitle: "ZCode documentation - Google Chrome",
+      submitted: true,
+    }),
+  });
+  assert.equal(foreignAttempt.ok, false);
+  assert.equal(foreignAttempt.reason, "foreign_process_rejected");
 });
 
 test("Pulse Watchdog respects grace, cooldown, maxAttempts, and escalates unverified pure-code to skywake", async (t) => {
