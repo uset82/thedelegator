@@ -74,7 +74,7 @@ export function helper({ env = process.env } = {}) {}
 ```
 
 - `display` is `windows`, `mac`, `x11`, `gnome`, `hyprland`, `wayland` or `none`. `none` means that there is no screen at all, for example over SSH, and `missing` then has the id `display`. The core believes it only with that id, because then waking by code is allowed.
-- **A helper that failed or was too slow** doesn't know whether there is a screen. It keeps the `display` of its system, with the id `helper_failed`. The core waits up to 25 seconds for this answer: on a full PC the helper needs that long to start.
+- **A helper that failed or was too slow** doesn't know whether there is a screen. Its answer has the id `helper_failed`, and the core doesn't believe a `none` beside it. The core waits up to 25 seconds for this answer: on a full PC the helper needs that long to start.
 - `ways` in the order from above.
 - `missing[].say` is one plain sentence for the user. `fix` is the command to run or the switch to turn on. When it isn't ready, there is always something in `missing`.
 - **A locked screen** keeps its `display`, and `missing` has the id `screen_locked`. `windows` still answers then: the IDE's window is there, so nobody starts a hidden copy of it.
@@ -233,7 +233,7 @@ export function helper({ env = process.env } = {}) {}
 - A field that a helper doesn't know or doesn't find never stops a step.
 - `from` in the job is where it was last. Null: it comes in from the nearest edge of the window.
 
-**It belongs to its window.** It is drawn just above the window it works in, not above everything. If the user's window covers that one, the pointer is covered too. Clicks pass through it, it never takes the focus, stays out of the task bar and can be seen in recordings. If the user has switched off animations in the system, it doesn't fly and `flew` is false. On Linux that is the switch of GNOME and the desktops that share it (`org.gnome.desktop.interface enable-animations`); a desktop without it gets the pointer.
+**It belongs to its window.** It is drawn just above the window it works in, not above everything. If the user's window covers that one, the pointer is covered too. Clicks pass through it, it never takes the focus, stays out of the task bar and can be seen in recordings. If the user has switched off animations in the system, it doesn't fly and `flew` is false. On Linux nobody asks for that switch yet, so the pointer always flies there.
 
 ## Waking with the same hands
 
