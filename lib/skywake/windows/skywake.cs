@@ -597,7 +597,8 @@ namespace SkyWake
       cr.Add(AutomationElement.IsEnabledProperty); cr.Add(AutomationElement.IsKeyboardFocusableProperty); cr.Add(AutomationElement.IsPasswordProperty);
       cr.Add(AutomationElement.HasKeyboardFocusProperty); cr.Add(AutomationElement.NativeWindowHandleProperty); cr.Add(AutomationElement.ProcessIdProperty);
       cr.Add(AutomationElement.ClassNameProperty); cr.Add(AutomationElement.FrameworkIdProperty);
-      cr.Add(ValuePattern.Pattern); cr.Add(InvokePattern.Pattern); cr.Add(TogglePattern.Pattern); cr.Add(SelectionItemPattern.Pattern);
+      cr.Add(ValuePattern.Pattern); cr.Add(InvokePattern.Pattern); cr.Add(TogglePattern.Pattern); cr.Add(TogglePattern.ToggleStateProperty);
+      cr.Add(SelectionItemPattern.Pattern); cr.Add(SelectionItemPattern.IsSelectedProperty);
       cr.Add(ExpandCollapsePattern.Pattern); cr.Add(ScrollPattern.Pattern); cr.Add(ScrollItemPattern.Pattern); cr.Add(RangeValuePattern.Pattern);
       return cr;
     }
@@ -829,7 +830,7 @@ namespace SkyWake
         List<object> can = new List<object>();
         bool press = r.role == "field" || r.role == "button" || r.role == "link" || r.role == "check" || r.role == "radio" || r.role == "combo" || r.role == "item" || r.role == "tab" || r.role == "menu";
         if (press) can.Add("press");
-        if (r.writable || r.role == "field") can.Add("fill");
+        if ((r.writable || r.role == "field") && r.role != "check" && r.role != "radio") can.Add("fill");
         if (r.role == "document" || r.role == "list" || r.role == "group" || r.role == "item") can.Add("scroll");
         c["can"] = can;
         ctrls.Add(c);
@@ -1065,6 +1066,52 @@ namespace SkyWake
       return r != null && r.focused;
     }
 
+    bool VerifySelected(IntPtr hwnd, string id, string oldVal, int seeMs)
+    {
+      if (IsEmptyText(oldVal)) return true;
+      DateTime until = DateTime.UtcNow.AddMilliseconds(seeMs);
+      while (true)
+      {
+        bool ok = Mta(delegate()
+        {
+          try
+          {
+            AutomationElement root = AutomationElement.FromHandle(hwnd);
+            CacheRequest cr = MakeCache();
+            using (cr.Activate())
+            {
+              AutomationElementCollection all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+              foreach (AutomationElement el in all)
+              {
+                try
+                {
+                  if (IdOf(el) != id) continue;
+                  object sp;
+                  if (el.TryGetCurrentPattern(ScrollItemPattern.Pattern, out sp)) ((ScrollItemPattern)sp).ScrollIntoView();
+                  object tpObj;
+                  if (!el.TryGetCurrentPattern(TextPattern.Pattern, out tpObj)) return false;
+                  TextPattern tp = (TextPattern)tpObj;
+                  tp.DocumentRange.Select();
+                  Thread.Sleep(200);
+                  TextPatternRange[] sel = tp.GetSelection();
+                  if (sel == null || sel.Length == 0) return false;
+                  string shown = sel[0].GetText(-1) ?? "";
+                  return SameText(shown, oldVal);
+                }
+                catch {}
+              }
+            }
+          }
+          catch {}
+          return false;
+        });
+        if (ok) return true;
+        if (DateTime.UtcNow >= until) return false;
+        KickControl(hwnd, id, 300);
+        Thread.Sleep(120);
+      }
+    }
+
     bool SelectAllUia(IntPtr hwnd, string id)
     {
       return Mta(delegate()
@@ -1192,12 +1239,8 @@ namespace SkyWake
             res.did = clear ? (text.Length == 0 ? IsEmptyText(after) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, cur));
             if (!res.did && clear && text.Length > 0 && after != null && NormText(after).EndsWith(NormText(text)))
             {
-              for (int k = 0; k < text.Length; k++)
-              {
-                Native.Send(hwnd, 0x0100, new IntPtr(0x08), new IntPtr(1), 300);
-                Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 300);
-              }
-              res.detail = "Text not replaced exactly; typed letters taken back";
+              try { vp.SetValue(cur); res.detail = "Text not replaced exactly; old text put back with ValuePattern"; }
+              catch { res.detail = "Text not replaced exactly; old text could not be put back"; }
               return 0;
             }
             if (!res.did) { res.detail = "Text not seen in field"; return 0; }
@@ -1455,7 +1498,19 @@ namespace SkyWake
                   return res;
                 }
               }
-              else { KickControl(hwnd, wanted, 200); Thread.Sleep(100); }
+              else
+              {
+                KickControl(hwnd, wanted, 200);
+                UiRow oldRow = FindFreshLoose(hwnd, wanted, row);
+                string oldVal = oldRow == null ? "" : (oldRow.value ?? "");
+                if (!VerifySelected(hwnd, wanted, oldVal, seeMs))
+                {
+                  res.did = false;
+                  res.detail = "clear: old text could not be selected; nothing typed";
+                  return res;
+                }
+                Thread.Sleep(100);
+              }
               if (text.Length == 0) Native.Send(hwnd, 0x0100, new IntPtr(0x08), new IntPtr(1), 400);
               if (text.Length == 0) Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 400);
             }
@@ -1792,7 +1847,18 @@ namespace SkyWake
               return res;
             }
           }
-          else { KickControl(hwnd, ctrlId, 200); Thread.Sleep(100); }
+          else
+          {
+            KickControl(hwnd, ctrlId, 200);
+            string oldVal = frontTemplate == null ? "" : (frontTemplate.value ?? "");
+            if (!VerifySelected(hwnd, ctrlId, oldVal, seeMs))
+            {
+              res.did = false;
+              res.detail = "clear: old text could not be selected; nothing typed";
+              return res;
+            }
+            Thread.Sleep(100);
+          }
         }
         if (Native.GetForegroundWindow() != target)
         {
