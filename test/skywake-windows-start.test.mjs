@@ -3,7 +3,7 @@
  * Runs on Windows only; each test uses an empty folder of its own and removes it.
  */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -174,4 +174,21 @@ test("SW20-16 windows start: a cache folder that cannot be written still answers
   assert.equal(result.answer?.id, 1);
   assert.equal(result.answer?.ok, true);
   assert.ok(Array.isArray(result.answer?.windows));
+});
+
+test("SW20-16 windows start: an existing cache folder without write permission still answers", { skip: SKIP }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sw20-start-ro-"));
+  const user = process.env.USERNAME || "";
+  try {
+    const denied = spawnSync("icacls", [dir, "/deny", `${user}:(OI)(CI)(W)`], { encoding: "utf8", timeout: 15000 });
+    assert.equal(denied.status, 0, `icacls deny failed: ${denied.stdout} ${denied.stderr}`);
+    const result = await runHelper(dir);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.answer?.id, 1);
+    assert.equal(result.answer?.ok, true);
+    assert.ok(Array.isArray(result.answer?.windows));
+  } finally {
+    try { spawnSync("icacls", [dir, "/remove:d", user], { encoding: "utf8", timeout: 15000 }); } catch {}
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
+  }
 });

@@ -22,67 +22,71 @@ try {
   } finally {
     $sha.Dispose()
   }
-  $dll = Join-Path $CacheDir ($hash + '.dll')
-  $dirOk = $false
   try {
-    [void][System.IO.Directory]::CreateDirectory($CacheDir)
-    $dirOk = [System.IO.Directory]::Exists($CacheDir)
-  } catch {
+    $dll = Join-Path $CacheDir ($hash + '.dll')
     $dirOk = $false
-  }
-  if ($dirOk) {
     try {
-      $cutoff = [DateTime]::UtcNow.AddDays(-14)
-      foreach ($f in [System.IO.Directory]::GetFiles($CacheDir)) {
-        try {
-          if ([System.IO.File]::GetLastWriteTimeUtc($f) -lt $cutoff) {
-            [System.IO.File]::Delete($f)
-          }
-        } catch {}
-      }
-    } catch {}
-    if ([System.IO.File]::Exists($dll)) {
-      try {
-        if ((New-Object System.IO.FileInfo($dll)).Length -gt 0) {
-          Add-Type -Path $dll -ErrorAction Stop
-          if ($null -ne ('SkyWake.Helper' -as [type])) { $loaded = $true }
-          else { throw 'SkyWake type missing' }
-        } else {
-          throw 'empty cache file'
-        }
-      } catch {
-        $loaded = $false
-        for ($i = 0; $i -lt 6; $i++) {
-          try { if ([System.IO.File]::Exists($dll)) { [System.IO.File]::Delete($dll) } } catch {}
-          if (-not [System.IO.File]::Exists($dll)) { break }
-          Start-Sleep -Milliseconds 50
-        }
-      }
+      [void][System.IO.Directory]::CreateDirectory($CacheDir)
+      $dirOk = [System.IO.Directory]::Exists($CacheDir)
+    } catch {
+      $dirOk = $false
     }
-    if (-not $loaded) {
-      $tmp = Join-Path $CacheDir ($hash + '.' + $PID + '.' + [Guid]::NewGuid().ToString('N') + '.dll')
+    if ($dirOk) {
       try {
-        Add-Type -TypeDefinition $source -ReferencedAssemblies $refs -OutputAssembly $tmp -OutputType Library -ErrorAction Stop
-      } catch {
-        try { if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) } } catch {}
-        throw
-      }
-      try {
-        if ([System.IO.File]::Exists($dll)) { throw 'exists' }
-        [System.IO.File]::Move($tmp, $dll)
-      } catch {
-        try { if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) } } catch {}
-      }
+        $cutoff = [DateTime]::UtcNow.AddDays(-14)
+        foreach ($f in [System.IO.Directory]::GetFiles($CacheDir)) {
+          try {
+            if ([System.IO.File]::GetLastWriteTimeUtc($f) -lt $cutoff) {
+              [System.IO.File]::Delete($f)
+            }
+          } catch {}
+        }
+      } catch {}
       if ([System.IO.File]::Exists($dll)) {
         try {
-          Add-Type -Path $dll -ErrorAction Stop
-          if ($null -ne ('SkyWake.Helper' -as [type])) { $loaded = $true }
+          if ((New-Object System.IO.FileInfo($dll)).Length -gt 0) {
+            Add-Type -Path $dll -ErrorAction Stop
+            if ($null -ne ('SkyWake.Helper' -as [type])) { $loaded = $true }
+            else { throw 'SkyWake type missing' }
+          } else {
+            throw 'empty cache file'
+          }
         } catch {
           $loaded = $false
-          try { [System.IO.File]::Delete($dll) } catch {}
+          for ($i = 0; $i -lt 6; $i++) {
+            try { if ([System.IO.File]::Exists($dll)) { [System.IO.File]::Delete($dll) } } catch {}
+            if (-not [System.IO.File]::Exists($dll)) { break }
+            Start-Sleep -Milliseconds 50
+          }
+        }
+      }
+      if (-not $loaded) {
+        $tmp = Join-Path $CacheDir ($hash + '.' + $PID + '.' + [Guid]::NewGuid().ToString('N') + '.dll')
+        try {
+          Add-Type -TypeDefinition $source -ReferencedAssemblies $refs -OutputAssembly $tmp -OutputType Library -ErrorAction Stop
+        } catch {
+          try { if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) } } catch {}
+          throw
+        }
+        try {
+          if ([System.IO.File]::Exists($dll)) { throw 'exists' }
+          [System.IO.File]::Move($tmp, $dll)
+        } catch {
+          try { if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) } } catch {}
+        }
+        if ([System.IO.File]::Exists($dll)) {
+          try {
+            Add-Type -Path $dll -ErrorAction Stop
+            if ($null -ne ('SkyWake.Helper' -as [type])) { $loaded = $true }
+          } catch {
+            $loaded = $false
+            try { [System.IO.File]::Delete($dll) } catch {}
+          }
         }
       }
     }
+  } catch {
+    $loaded = $false
   }
   if (-not $loaded) {
     Add-Type -TypeDefinition $source -ReferencedAssemblies $refs -ErrorAction Stop
