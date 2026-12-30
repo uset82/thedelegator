@@ -962,6 +962,25 @@ test("team view exposes SkyWake 1.0 status: Opensky, OS label, missing privilege
   const viaStatus = view({ status: { skywakeEngine: { openskyInstalled: true, platform: "linux", privileges: { ok: true, granted: [], missing: [] } } } }).team.skywakeEngine;
   assert.equal(viaStatus.osLabel, "Linux");
   assert.equal(viaStatus.openskyInstalled, true);
+
+  // SW10-02 hub shape: privilege ids from the OS probe are named in plain words, null remediation is fine,
+  // and the engine may arrive on wakeStatus._engine.
+  const hub = view({
+    wakeStatus: {
+      _engine: {
+        openskyInstalled: false,
+        platform: "darwin",
+        osLabel: "macOS",
+        sessionType: "aqua",
+        privileges: { ok: false, granted: [], missing: ["accessibility", "screen_recording"], remediation: null },
+      },
+    },
+  }).team.skywakeEngine;
+  assert.deepEqual(hub.privileges.missing, ["Accessibility", "Screen Recording"]);
+  assert.equal(hub.privileges.remediation, "");
+  assert.equal(hub.dryRun, true);
+  assert.match(hub.note, /Accessibility, Screen Recording/);
+  assert.equal(hub.openskySay, "Opensky not installed");
 });
 
 test("each member exposes lastWakeTier from attached status or the newest wake record", (t) => {
@@ -983,6 +1002,13 @@ test("each member exposes lastWakeTier from attached status or the newest wake r
   assert.equal(members.ada.lastWakeTier, "opensky");
   assert.equal(members.grace.lastWakeTier, "dry-run");
   assert.equal(members.linus.lastWakeTier, "skywake");
+
+  // Hub records that name the CLI/HTTP wake or a missing-privilege hold map to the page tiers too.
+  writeJson(join(wakes, "ada.json"), { state: "sent", tier: "opencode-http", at: "2026-01-01T00:05:00Z" });
+  writeJson(join(wakes, "grace.json"), { state: "deferred", tier: "opensky", reason: "missing_privilege", at: "2026-01-01T00:06:00Z" });
+  members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
+  assert.equal(members.ada.lastWakeTier, "pure-code");
+  assert.equal(members.grace.lastWakeTier, "dry-run");
 
   // Hub status wins over the file, and a dry-run test wake is named dry-run.
   members = Object.fromEntries(
