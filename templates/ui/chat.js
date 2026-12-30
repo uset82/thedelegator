@@ -10,7 +10,7 @@ import { askCard, chatList, chips, head, planTalk, settingsPage, sidePanel, stri
 import { homePage } from "./home.js";
 import { copy, hub, kept, listen, look, menu, toast } from "./common.js";
 import { YOU, mentionsIn, partName, whoGets } from "./mentions.mjs";
-import { read, shorten } from "./chat-text.js";
+import { read, shorten, wakeSaid } from "./chat-text.js";
 
 const ui = {
   section: "chats",
@@ -573,6 +573,11 @@ const ACTS = {
 
 const teamChange = (change) => act("/api/team", { change }, { at: "team", done: ({ changed }) => changed.join(" ") });
 
+/** How the hub shows a member's name, for the wake toasts. */
+function wakeShow(agent) {
+  return v?.team.members.find((m) => m.name === agent)?.show ?? v?.people?.[agent]?.show ?? agent;
+}
+
 /** Wake an IDE or show its pointer flying; the pressed button says Flying... until the hub answers. */
 async function flyWake(agent, body) {
   const which = body.demo ? "demo" : "wake";
@@ -583,44 +588,13 @@ async function flyWake(agent, body) {
       at: `member:${agent}`,
       done: (said) => {
         ui.flying = null;
-        return wakeSaid(agent, said, Boolean(body.dryRun), Boolean(body.demo));
+        return wakeSaid(wakeShow(agent), said, { dryRun: Boolean(body.dryRun), demo: Boolean(body.demo), helpFor: wakeHelp });
       },
     });
   } finally {
     if (ui.flying?.agent === agent) ui.flying = null;
     again();
   }
-}
-
-/** How the hub names the way a wake went, for the toast. Old receipts show as SkyWake. */
-function wakeVia(tier) {
-  const t = String(tier ?? "").trim().toLowerCase();
-  if (!t) return "";
-  if (t.includes("opensky") || ["skywake", "sky-wake", "skywake-win32", "tier-3", "tier3", "win32", "uia"].includes(t)) return " via SkyWake";
-  if (["pure-code", "purecode", "tier-2", "tier2", "ide-wake"].includes(t)) return " via code";
-  if (["codex-app-server", "codex"].includes(t)) return " via Codex app-server";
-  return ` via ${t}`;
-}
-
-/** What a wake or Show me answer honestly means: sent is not the same as awake, and a failure says what helps. */
-function wakeSaid(agent, said, dryRun = false, demo = false) {
-  const show = v?.team.members.find((m) => m.name === agent)?.show ?? v?.people?.[agent]?.show ?? agent;
-  const result = said?.result ?? said ?? {};
-  const state = String(result.state ?? result.status ?? "").toLowerCase();
-  const tier = result.tier ?? said?.tier;
-  const reasonSay = typeof result.reasonSay === "string" ? result.reasonSay : "";
-  const help = result.reason ? wakeHelp(result.reason) : "";
-  const why = reasonSay ? `: ${reasonSay[0].toLowerCase()}${reasonSay.slice(1)}` : "";
-  if (dryRun || said?.dryRun) return `Test only: ${show} would be woken${wakeVia(tier)}`;
-  if (demo || result.demo || state === "demo") {
-    if (result.ok === false || ["failed", "deferred"].includes(state)) return `Show me didn't finish for ${show}${why}${help ? `. ${help}` : ""}`;
-    return `${show} is flying its pointer`;
-  }
-  if (state === "verified_awake" || state === "verified") return `${show} is awake`;
-  if (state === "sent" || state === "sending") return `Wake sent to ${show}${wakeVia(tier)} (awaiting reply)`;
-  if (state === "failed") return `Couldn't wake ${show}${why}${help ? `. ${help}` : ""}`;
-  if (state === "deferred") return `Wake for ${show} is waiting${why}${help ? `. ${help}` : ""}`;
-  return `${show} is reading its messages`;
 }
 
 function setLook(which) {

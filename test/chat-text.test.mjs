@@ -5,9 +5,10 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mentionsIn, partName, whoGets } from "../lib/mentions.mjs";
-import { read, readLine, shorten } from "../templates/ui/chat-text.js";
-import { WAKE_HELP, WAKE_MARK_SRC, WAKE_TIER_SAY, lastFlightLine, lastWakeLine } from "../templates/ui/chat-screens.js";
+import { read, readLine, shorten, wakeSaid } from "../templates/ui/chat-text.js";
+import { WAKE_HELP, WAKE_MARK_SRC, WAKE_TIER_SAY, lastFlightLine, lastWakeLine, wakeHelp } from "../templates/ui/chat-screens.js";
 
 const kinds = (text) => read(text).map((b) => b.kind);
 
@@ -151,4 +152,85 @@ test("last-wake and last-flight labels stay plain text, without the word Opensky
 
 test("the SkyWake mark points at the bundled logo", () => {
   assert.equal(WAKE_MARK_SRC, "/ui/logos/skywake.svg");
+});
+
+// ── what the page says about a wake ──────────────────────────────────────────
+
+/** The toast text for one wake answer; `helpFor` is the page's reason help. */
+const wakeSaidTo = (answer, options = {}) => wakeSaid("Ada", answer, { helpFor: wakeHelp, ...options });
+
+test("Show me claims a flight only when the hub says the pointer flew", () => {
+  const demo = { ok: true, demo: true, state: "demo" };
+  assert.equal(wakeSaidTo({ ...demo, flew: true, pointerFlown: true }), "Ada is flying its pointer");
+  assert.equal(wakeSaidTo({ ...demo, flew: true }), "Ada is flying its pointer");
+  assert.equal(wakeSaidTo({ ...demo, pointerFlown: true }), "Ada is flying its pointer", "one true flag is enough");
+  assert.equal(wakeSaidTo({ ...demo, flew: false, pointerFlown: true }), "Ada is flying its pointer");
+  assert.equal(wakeSaid("Ada", { result: { ...demo, pointerFlown: true } }, { helpFor: wakeHelp }), "Ada is flying its pointer", "a nested result is read");
+  assert.equal(wakeSaidTo({ ...demo, flew: true, pointerFlown: true, detail: "It got there without a pointer." }), "Ada is flying its pointer", "a detail is not shown over a real flight");
+});
+
+test("Show me without a pointer shows the hub's detail, or says plainly that none was drawn", () => {
+  const demo = { ok: true, demo: true, state: "demo" };
+  const off = "It got there without a pointer, because animations are switched off on this PC: to its chat box. Nothing was touched.";
+  // VSC's case: the demo answer is ok, but the pointer did not fly.
+  assert.equal(wakeSaidTo({ ...demo, flew: false, pointerFlown: false, detail: off }), off);
+  assert.equal(wakeSaidTo({ ...demo, detail: off }), off, "neither flag, with a detail");
+  assert.equal(wakeSaidTo({ ...demo, flew: false, pointerFlown: false, detail: off }, { demo: true }), off);
+  assert.equal(wakeSaidTo({ ...demo, flew: false, pointerFlown: false, detail: `  ${off}  ` }), off, "the detail is trimmed");
+  const none = [
+    { ...demo, flew: false, pointerFlown: false },
+    { ...demo, flew: false },
+    { ...demo, pointerFlown: false },
+    { ...demo },
+    { ok: true, state: "demo", flew: false, pointerFlown: false },
+    { ...demo, flew: false, pointerFlown: false, detail: "" },
+    { ...demo, flew: false, pointerFlown: false, detail: "   " },
+    { ...demo, flew: false, pointerFlown: false, detail: 42 },
+  ];
+  for (const answer of none) {
+    assert.equal(wakeSaidTo(answer), "Ada got there, but no pointer was drawn", JSON.stringify(answer));
+    assert.doesNotMatch(wakeSaidTo(answer), /flying/i, JSON.stringify(answer));
+  }
+});
+
+test("Show me that did not finish says what went wrong and what helps", () => {
+  const failed = wakeSaidTo({ ok: false, demo: true, state: "failed", reason: "no_chat_box", reasonSay: "Its chat box wasn't found" });
+  assert.equal(failed, "Show me didn't finish for Ada: its chat box wasn't found. Open its chat box so SkyWake can find it.");
+  assert.doesNotMatch(failed, /flying/i);
+  const deferred = wakeSaidTo({ ok: false, demo: true, state: "deferred", reason: "user_active", reasonSay: "You are in that window" });
+  assert.equal(deferred, "Show me didn't finish for Ada: you are in that window. It will try again when you are not working in that window.");
+  assert.doesNotMatch(deferred, /flying/i);
+  assert.equal(wakeSaidTo({ ok: false, demo: true, state: "failed", reason: "no_chat_box" }), "Show me didn't finish for Ada. Open its chat box so SkyWake can find it.");
+  assert.equal(wakeSaidTo({ ok: false, demo: true, state: "failed" }), "Show me didn't finish for Ada");
+});
+
+test("Wake now keeps its words, and never claims a flight", () => {
+  // A real wake can move the pointer too; the toast still reports the wake, not a flight.
+  const sent = wakeSaidTo({ ok: true, state: "sent", tier: "skywake", flew: true, pointerFlown: true });
+  assert.equal(sent, "Wake sent to Ada via SkyWake (awaiting reply)");
+  assert.doesNotMatch(sent, /flying/i);
+  assert.equal(wakeSaidTo({ ok: true, state: "sending", tier: "pure-code" }), "Wake sent to Ada via code (awaiting reply)");
+  assert.equal(wakeSaidTo({ ok: true, state: "sent", tier: "codex-app-server" }), "Wake sent to Ada via Codex app-server (awaiting reply)");
+  assert.equal(wakeSaidTo({ ok: true, state: "sent", tier: "skywake-win32" }), "Wake sent to Ada via SkyWake (awaiting reply)");
+  assert.equal(wakeSaidTo({ ok: true, state: "verified_awake", pointerFlown: true }), "Ada is awake");
+  assert.equal(wakeSaidTo({ ok: true, state: "verified" }), "Ada is awake");
+  assert.equal(wakeSaidTo({ ok: true, state: "something-else" }), "Ada is reading its messages");
+  assert.equal(wakeSaidTo({}), "Ada is reading its messages");
+  assert.equal(wakeSaidTo({ ok: true, dryRun: true, state: "look", tier: "skywake" }), "Test only: Ada would be woken via SkyWake");
+  assert.equal(wakeSaidTo({ ok: true, state: "look", tier: "skywake" }, { dryRun: true }), "Test only: Ada would be woken via SkyWake");
+  assert.equal(
+    wakeSaidTo({ ok: false, state: "failed", reason: "no_chat_box", reasonSay: "Its chat box wasn't found", flew: false, pointerFlown: false }),
+    "Couldn't wake Ada: its chat box wasn't found. Open its chat box so SkyWake can find it.",
+  );
+  assert.equal(
+    wakeSaidTo({ ok: false, state: "deferred", reason: "user_active", reasonSay: "You are in that window" }),
+    "Wake for Ada is waiting: you are in that window. It will try again when you are not working in that window.",
+  );
+});
+
+test("the wake toast words live in chat-text.js, not in the page script", () => {
+  const chat = readFileSync(new URL("../templates/ui/chat.js", import.meta.url), "utf8");
+  assert.match(chat, /import \{[^}]*\bwakeSaid\b[^}]*\} from "\.\/chat-text\.js"/, "chat.js imports wakeSaid");
+  assert.match(chat, /wakeSaid\(wakeShow\(agent\), said, \{ dryRun: Boolean\(body\.dryRun\), demo: Boolean\(body\.demo\), helpFor: wakeHelp \}\)/, "Show me and Wake now both ask the pure function");
+  assert.doesNotMatch(chat, /function wakeSaid|function wakeVia|\bis flying its pointer\b|Show me didn't finish|got there, but no pointer was drawn/);
 });
