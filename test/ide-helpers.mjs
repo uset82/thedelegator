@@ -84,7 +84,7 @@ export const SPEAKS = {
     ...likeClaude,
     base: (root) => ({ ...likeClaude.base(root), generation_id: "g1" }),
     end: { stop_hook_active: false },
-    again: (j) => j?.continue === false && j.reason,
+    again: (j) => j?.decision === "block" && j.reason,
     refused: (j) => j?.continue === false && j.stopReason,
   },
   dsh: { ...likeClaude },
