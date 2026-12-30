@@ -146,6 +146,13 @@ describe("which IDE, which chat box", () => {
       const r = findChatBox([...others, box, ...(button ? [button] : [])], TARGETS[id].box);
       assert.deepEqual([r.box?.id, r.by, r.send?.id], [box.id, "words", button?.id], id);
     }
+    // While they work, their Send button is a Stop button, and two boxes are called something else.
+    for (const [id, name, stop] of [["zcode", "Keep typing to queue follow-up changes", "Stop"], ["stepcode", "Enter queues, Cmd/Ctrl+Enter sends now", "Stop"], ["dsh", "Message or run a task", "Stop generating"], ["opencode", "Ask anything...", "Stop"]]) {
+      const box = control("field", name);
+      const button = control("button", stop, { place: [745, 645, 30, 30] });
+      const r = findChatBox([...others, box, button], TARGETS[id].box);
+      assert.deepEqual([r.box?.id, r.send, r.stop?.id], [box.id, null, button.id], id);
+    }
     const combo = control("combo", "Message input", { can: ["fill"] });
     assert.equal(findChatBox([...others, combo], TARGETS.antigravity.box).box.id, combo.id);
   });
@@ -290,6 +297,18 @@ describe("waking an IDE", { concurrency: true }, () => {
     r = await wake(team(draft));
     assert.deepEqual([r.reason, draft.windows[0].controls[0].value], ["draft_waiting", "please fix the log"]);
     for (const world of [closed, settings, draft]) assert.equal(world.steps().length, 0);
+  });
+
+  test("an IDE that is working already is left in peace", async () => {
+    const world = desktop([chat()]);
+    const button = world.windows[0].controls[1];
+    button.name = "Stop";
+    let r = await wake(team(world));
+    assert.deepEqual([r.ok, r.reason, r.windowOpen, world.steps().length], [false, "busy", true, 0]);
+    assert.match(r.detail, /in the middle of its work: its button says “Stop”/);
+    button.place = [900, 10, 30, 30];
+    r = await wake(team(world));
+    assert.equal(r.ok, true, "a Stop button somewhere else means something else");
   });
 
   test("an IDE that shows its controls only at the second look is woken too", async () => {

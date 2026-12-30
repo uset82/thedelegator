@@ -191,7 +191,7 @@ export function helper({ env = process.env } = {}) {}
 | `no_chat_box` | The chat box wasn't found (from the core) | yes |
 | `draft_waiting` | The user has half-written text in the chat box (from the core) | no |
 | `not_sent` | The text stayed in the box (from the core) | yes |
-| `busy` | Another IDE is flying in that window (from the core) | no |
+| `busy` | Another IDE is flying in that window, or the IDE that should wake up is working already (from the core) | no |
 | `asks` | A risky step waits for the user's click (from the core) | no |
 | `denied` | The user said no (from the core) | no |
 | `forbidden` | SkyWake never goes there (from the core) | no |
@@ -229,7 +229,7 @@ export function helper({ env = process.env } = {}) {}
 
 1. Find the IDE's window by its program. None: `window_closed`.
 2. Look, and find the chat box with the words of `targets.mjs`. None: `no_chat_box`, and **nothing is typed**.
-3. Text in it that isn't its own hint: `draft_waiting`.
+3. A Stop button beside it: the IDE is working already. `busy`, and nothing is typed. Text in the box that isn't its own hint: `draft_waiting`.
 4. `type` with `enter: true`, one way after the other. If the text stays: press its Send button. If it still stays: take our own text out again and try the next way.
 5. Reserve: `front`, only when the user pauses.
 
