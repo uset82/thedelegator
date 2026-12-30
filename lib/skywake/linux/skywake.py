@@ -1020,11 +1020,29 @@ def step_direct(job, win, old, obj):
     if do == "press":
         return _answer(job, {"ok": False, "reason": "no_way", "detail": "Direct key presses aren't available; the next way can try."}, base)
     if do == "scroll":
+        amount = int(job.get("amount") or 0)
+        if not amount:
+            return _answer(job, {"ok": False, "reason": "no_way", "detail": "Nothing to scroll."}, base)
+        target = obj if obj is not None else _window_node(win)[0]
+        if target is None:
+            return _answer(job, {"ok": False, "reason": "no_way", "detail": "Nothing to scroll with the accessibility service."}, base)
+        before = _control_signature(win)
         try:
-            Atspi.Component.scroll_to(obj, Atspi.ScrollType.ANYWHERE) if hasattr(Atspi, "ScrollType") else None
-        except Exception:
-            pass
-        return _answer(job, {"ok": False, "reason": "no_way", "detail": "Direct scrolling isn't available; the next way can try."}, base)
+            kind = Atspi.ScrollType.BOTTOM_EDGE if amount > 0 else Atspi.ScrollType.TOP_EDGE
+            took = Atspi.Component.scroll_to(target, kind)
+        except Exception as e:
+            return _answer(job, {"ok": False, "reason": "no_way", "detail": "The accessibility service can't scroll: %s" % str(e)[:80]}, base)
+        if took is False:
+            return _answer(job, {"ok": True, "did": False, "detail": "This control can't be scrolled with the accessibility service."}, base)
+        # Read it back: only a change that is there afterwards counts.
+        end = time.monotonic() + _see_ms(job) / 1000.0
+        changed = False
+        while True:
+            time.sleep(0.12)
+            changed = _control_signature(win) != before
+            if changed or time.monotonic() >= end:
+                break
+        return _answer(job, {"ok": True, "did": changed, "detail": "scrolled by the accessibility service" if changed else "The accessibility service didn't move anything."}, base)
     return _answer(job, {"ok": False, "reason": "failed", "detail": "Unknown step."}, base)
 
 
@@ -1457,6 +1475,18 @@ def _tree_signature(win, seconds=1.2):
     return out
 
 
+def _control_signature(win, seconds=1.5):
+    """The visible controls and where they stand: what a scroll must change."""
+    try:
+        wnode, pid, frame = _window_node(win)
+        if wnode is None:
+            return []
+        controls, _ = _walk_controls(wnode, pid, frame, 400, time.monotonic() + seconds, False)
+        return [(c["role"], c["name"], c.get("value"), tuple(c["place"])) for c in controls]
+    except Exception:
+        return []
+
+
 def step_own(job, win, old, obj):
     """One step by the second XInput2 master pair. See the file's top comment."""
     base = {"way": "own", "flew": False, "at": None, "ms": 0}
@@ -1676,10 +1706,18 @@ def step_own(job, win, old, obj):
             return _own_finish(job, win, pre, state, o)
         if do == "scroll":
             amount = int(job.get("amount") or 0)
+            before_sig = _control_signature(win)
             o.begin()
             sent = o.scroll(sx, sy, amount)
-            time.sleep(0.2)
-            state["result"] = {"ok": bool(sent), "did": bool(sent), "detail": "scrolled with the second pointer" if sent else "Nothing to scroll."}
+            changed = False
+            if sent:
+                end = time.monotonic() + _see_ms(job) / 1000.0
+                while True:
+                    time.sleep(0.12)
+                    changed = _control_signature(win) != before_sig
+                    if changed or time.monotonic() >= end:
+                        break
+            state["result"] = {"ok": bool(sent), "did": bool(sent and changed), "detail": ("scrolled with the second pointer" if changed else "The wheel went in; nothing moved.") if sent else "Nothing to scroll."}
             return _own_finish(job, win, pre, state, o)
         state["result"] = {"ok": False, "reason": "no_way", "detail": "This step needs the front way on Linux."}
         return _own_finish(job, win, pre, state, o)
@@ -2075,6 +2113,31 @@ def step_front(job, win, old, obj):
                     did = bool(accepted)
                     detail = "sent, not seen"
                 ans = {"ok": bool(accepted), "did": did, "value": after_val, "detail": detail if accepted else "The key wasn't sent."}
+        elif do == "scroll":
+            # The front is already ours; scroll with the second pointer's wheel
+            # (never the user's mouse) and read back what moved.
+            amount = int(job.get("amount") or 0)
+            if old is not None and old.get("place"):
+                sx, sy = _centre(win, old)
+            else:
+                wp = win.get("place") or [0, 0, 0, 0]
+                sx, sy = int(wp[0] + wp[2] / 2), int(wp[1] + wp[3] / 2)
+            before_sig = _control_signature(win)
+            o = own()
+            o.begin()
+            try:
+                sent = o.scroll(sx, sy, amount)
+                changed = False
+                if sent:
+                    end = time.monotonic() + see / 1000.0
+                    while True:
+                        time.sleep(0.12)
+                        changed = _control_signature(win) != before_sig
+                        if changed or time.monotonic() >= end:
+                            break
+            finally:
+                o.end()
+            ans = {"ok": bool(sent), "did": bool(sent and changed), "detail": ("scrolled with the second pointer" if changed else "The wheel went in; nothing moved.") if sent else "Nothing to scroll."}
         else:
             ans = {"ok": False, "reason": "no_way", "did": False, "detail": "This step isn't available with the front way."}
     except Exception as e:
