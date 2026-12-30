@@ -155,6 +155,10 @@ export function helper({ env = process.env } = {}) {}
 - `did` is true only when the result was seen: the text can be read back in the field, the check box changed, the press was taken by the accessibility service. Otherwise the next way is tried.
 - **Reading back takes up to 2.5 seconds**, and goes on as soon as the text is seen. A covered browser tells others late. Giving up early would write the same text twice.
 - `value` is what stands in the field afterwards, never for a password field.
+- **Keys only go where the text belongs.** Before the first key the field itself must say that it has the focus, read again after the click. If it doesn't: no key at all, `did` is false. With `front`, look before every piece of text, before Enter and before taking something back whether that window is still in front. If it isn't: no key, `user_active`. Otherwise a line lands in the file that is open in an editor, or an Enter in the user's own window.
+- **Take back only our own letters**, and only when the field shows them. Never select everything to "clean up": in an editor that empties the user's file. What can't be taken back stays there, and `detail` says so.
+- `clear: true` replaces what is in the field. With `text: ""` it empties it, and empty afterwards is `did: true`. A field that isn't empty and can't be selected gets nothing written, and `did` is false: two texts in a row are worse than none.
+- `press`: a key that changes text did something when the field's text changed. For any other key it is enough that the program took it, and `detail` says "sent, not seen".
 - **With `enter: true` the text is read back first.** Not seen: take out what was typed, no Enter, `did` is false. Seen: `did` is true, then Enter. Otherwise the next way would send the same line twice.
 - `left`: only with `enter: true`. True when that same field was read again within 1.5 seconds and the text isn't in it, else false. A field that can't be found any more is no proof.
 - `frontStayed`: was the user's front window the same before and after? Some programs jump to the front by themselves when they are touched. Then put the user's window back at once and say false.
