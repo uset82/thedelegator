@@ -285,7 +285,7 @@ One IDE per window and one flight per IDE, also between the hub, the tools and t
 { "agent": "opencode", "window": "w:132456:4412", "picture": false }
 ```
 
-**`delegator_skywake_look`** without `window` lists the open windows. With `window` it numbers the controls of that one and gives the look a short name. Each control is one line, and says when it waits for the user or is never touched. A box without a name isn't listed:
+**`delegator_skywake_look`** without `window` lists the open windows. With `window` it numbers the controls of that one and gives the look a short name. Each control is one line, and says when it waits for the user or is never touched. A box without a name isn't listed. In a browser `controls` is the page, and `browser` holds what belongs to the browser itself: its address field, its tabs, its buttons. The numbers go through both:
 
 ```json
 { "ok": true, "look": "4f2a", "window": "w:132456:4412", "program": "msedge", "title": "Test form - Edge",
@@ -303,7 +303,7 @@ One IDE per window and one flight per IDE, also between the hub, the tools and t
 
 - All steps are judged before the first one is done. Before each further step the window is looked at again and judged again.
 - `open` is a call of its own: what comes up has to be looked at first. A browser opens a page in a window of its own, and the answer comes when the page is there, a few seconds later at most.
-- The answer has `ok`, `reason`, `detail`, the result of each step in `steps`, a fresh look, and `newWindows` when something new came up. "Done" means that the press arrived. What it led to stands in the fresh look.
+- The answer has `ok`, `reason`, `detail`, the result of each step in `steps`, then in `news` what wasn't in the window at the last look, a fresh look at all of it, and `newWindows` when something new came up. "Done" means that the press arrived. What it led to stands in `news` and in the fresh look. An empty `news` doesn't prove that nothing happened: a page can need a moment.
 - Only the fields of a step go on to the helper, whatever else a call brings along.
 
 The same as a command, for an IDE without tools:
@@ -312,7 +312,7 @@ The same as a command, for an IDE without tools:
 delegator skywake look [window]
 delegator skywake act click 3 --why="save the form"
 delegator skywake act type 1 "a@example.com" --why="..." [--clear] [--enter]
-delegator skywake act press tab --why="..."      act scroll 5 --why="..."
+delegator skywake act press tab --why="..."      act scroll down --why="..."      act scroll up 20 --why="..."
 delegator skywake act open msedge https://example.com/form --why="..."
 delegator skywake act --steps='[{"do":"click","on":3}]' --why="..."      or --steps=@file.json
 delegator skywake stop
