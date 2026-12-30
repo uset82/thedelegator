@@ -371,6 +371,19 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.deepEqual([r.ok, world.steps("type").length, world.sent.length], [true, 2, 1]);
   });
 
+  test("the hands don't see it go out, but it stands in the chat: never the same line twice", async () => {
+    // Measured on 30 December: OpenCode got its first line twice this way.
+    const world = desktop([chat({ ways: { direct: "blind", own: "blind", front: "blind" } })]);
+    for (const times of [1, 2]) {
+      const r = await wake(team(world));
+      assert.deepEqual([r.ok, r.sent, r.way, world.sent.length, world.steps("type").length], [true, true, "direct", times, times]);
+    }
+    // An older one in the chat proves nothing about this one.
+    world.windows[0].ways = { direct: "no", own: "no", front: "no" };
+    const r = await wake(team(world));
+    assert.deepEqual([r.ok, r.sent, r.reason, world.sent.length], [false, false, "no_way", 2]);
+  });
+
   test("a yes without a measured result is no yes, and the line never goes out twice", async () => {
     const world = desktop([chat()], { answer: (job) => (job.mode === "step" ? { ok: true, way: "direct", flew: true } : null) });
     const r = await wake(team(world));

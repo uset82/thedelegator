@@ -19,7 +19,8 @@ export const control = (role, name, more = {}) => ({ n: ++field, id: `c${field}`
 /**
  * A pretend desktop. `ways` of a window says what its program does with each way:
  * "sends" (Enter sends it), "stays" (only the Send button does), "deaf" (nothing
- * sends it) or "no" (it takes nothing).
+ * sends it), "blind" (Enter sends it, but the hands don't see that) or "no" (it
+ * takes nothing).
  */
 export function desktop(windows, { answer = () => null } = {}) {
   const jobs = [];
@@ -35,6 +36,12 @@ export function desktop(windows, { answer = () => null } = {}) {
     const did = { ok: true, did: true, flew: true, way, at, frontStayed: way !== "front", value: null, left: null };
     if (job.do === "type") {
       c.value = (job.clear ? "" : c.value) + job.text;
+      if (job.enter && win.ways?.[way] === "blind") {
+        win.controls.push(control("text", c.value));
+        sent.push(c.value);
+        c.value = "";
+        return bad("no_way");
+      }
       if (job.enter && (win.ways?.[way] ?? "sends") === "sends") (sent.push(c.value), (c.value = ""), (did.left = true));
       else if (job.enter) did.left = false;
       did.value = c.value;

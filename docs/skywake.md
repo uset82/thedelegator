@@ -233,7 +233,7 @@ export function helper({ env = process.env } = {}) {}
 4. `type` with `enter: true`, one way after the other. If the text stays: press its Send button. If it still stays: take our own text out again and try the next way.
 5. Reserve: `front`, only when the user pauses.
 
-A wake counts as sent only when the text has left the box.
+A wake counts as sent only when the text has left the box. Before the next way is tried, the core looks into the chat itself: if the line stands there now, it went out, whatever the helper says. So it is never written twice.
 
 ## What the core offers to the others
 
