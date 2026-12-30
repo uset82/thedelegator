@@ -1066,52 +1066,6 @@ namespace SkyWake
       return r != null && r.focused;
     }
 
-    bool VerifySelected(IntPtr hwnd, string id, string oldVal, int seeMs)
-    {
-      if (IsEmptyText(oldVal)) return true;
-      DateTime until = DateTime.UtcNow.AddMilliseconds(seeMs);
-      while (true)
-      {
-        bool ok = Mta(delegate()
-        {
-          try
-          {
-            AutomationElement root = AutomationElement.FromHandle(hwnd);
-            CacheRequest cr = MakeCache();
-            using (cr.Activate())
-            {
-              AutomationElementCollection all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
-              foreach (AutomationElement el in all)
-              {
-                try
-                {
-                  if (IdOf(el) != id) continue;
-                  object sp;
-                  if (el.TryGetCurrentPattern(ScrollItemPattern.Pattern, out sp)) ((ScrollItemPattern)sp).ScrollIntoView();
-                  object tpObj;
-                  if (!el.TryGetCurrentPattern(TextPattern.Pattern, out tpObj)) return false;
-                  TextPattern tp = (TextPattern)tpObj;
-                  tp.DocumentRange.Select();
-                  Thread.Sleep(200);
-                  TextPatternRange[] sel = tp.GetSelection();
-                  if (sel == null || sel.Length == 0) return false;
-                  string shown = sel[0].GetText(-1) ?? "";
-                  return SameText(shown, oldVal);
-                }
-                catch {}
-              }
-            }
-          }
-          catch {}
-          return false;
-        });
-        if (ok) return true;
-        if (DateTime.UtcNow >= until) return false;
-        KickControl(hwnd, id, 300);
-        Thread.Sleep(120);
-      }
-    }
-
     bool SelectAllUia(IntPtr hwnd, string id)
     {
       return Mta(delegate()
@@ -1485,34 +1439,33 @@ namespace SkyWake
             }
             if (clear)
             {
-              bool selected = SelectAllUia(hwnd, wanted);
-              if (!selected)
+              KickControl(hwnd, wanted, 300);
+              UiRow curRow = FindFreshLoose(hwnd, wanted, row);
+              string existing = curRow == null ? "" : (curRow.value ?? "");
+              if (!IsEmptyText(existing))
               {
-                KickControl(hwnd, wanted, 300);
-                UiRow cur = FindFreshLoose(hwnd, wanted, row);
-                string existing = cur == null ? "" : (cur.value ?? "");
-                if (!IsEmptyText(existing))
+                DateTime clearUntil = DateTime.UtcNow.AddMilliseconds(seeMs);
+                bool emptied = false;
+                while (true)
+                {
+                  SelectAllUia(hwnd, wanted);
+                  KickControl(hwnd, wanted, 200);
+                  Thread.Sleep(100);
+                  Native.Send(hwnd, 0x0100, new IntPtr(0x08), new IntPtr(1), 400);
+                  Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 400);
+                  KickControl(hwnd, wanted, 300);
+                  UiRow afterClear = FindFreshLoose(hwnd, wanted, row);
+                  string av = afterClear == null ? "" : (afterClear.value ?? "");
+                  if (IsEmptyText(av)) { emptied = true; break; }
+                  if (DateTime.UtcNow >= clearUntil) break;
+                }
+                if (!emptied)
                 {
                   res.did = false;
-                  res.detail = "clear: could not select the existing text; nothing typed";
+                  res.detail = "clear: the old text could not be removed; nothing typed";
                   return res;
                 }
               }
-              else
-              {
-                KickControl(hwnd, wanted, 200);
-                UiRow oldRow = FindFreshLoose(hwnd, wanted, row);
-                string oldVal = oldRow == null ? "" : (oldRow.value ?? "");
-                if (!VerifySelected(hwnd, wanted, oldVal, seeMs))
-                {
-                  res.did = false;
-                  res.detail = "clear: old text could not be selected; nothing typed";
-                  return res;
-                }
-                Thread.Sleep(100);
-              }
-              if (text.Length == 0) Native.Send(hwnd, 0x0100, new IntPtr(0x08), new IntPtr(1), 400);
-              if (text.Length == 0) Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 400);
             }
             OwnType(hwnd, text, stopPath);
             DateTime until = DateTime.UtcNow.AddMilliseconds(seeMs);
@@ -1834,30 +1787,32 @@ namespace SkyWake
         }
         if (clear)
         {
-          bool selected = ctrlId.Length > 0 && SelectAllUia(hwnd, ctrlId);
-          if (!selected)
+          KickControl(hwnd, ctrlId, 300);
+          UiRow curRow = ctrlId.Length > 0 ? FindFreshLoose(hwnd, ctrlId, frontTemplate) : null;
+          string existing = curRow == null ? "" : (curRow.value ?? "");
+          if (!IsEmptyText(existing) && ctrlId.Length > 0)
           {
-            KickControl(hwnd, ctrlId, 300);
-            UiRow cur = ctrlId.Length > 0 ? FindFreshLoose(hwnd, ctrlId, frontTemplate) : null;
-            string existing = cur == null ? "" : (cur.value ?? "");
-            if (!IsEmptyText(existing))
+            DateTime clearUntil = DateTime.UtcNow.AddMilliseconds(seeMs);
+            bool emptied = false;
+            while (true)
+            {
+              if (Native.GetForegroundWindow() != target) { res.reason = "user_active"; res.detail = "The front window changed before taking back."; res.hardStop = true; return res; }
+              SelectAllUia(hwnd, ctrlId);
+              KickControl(hwnd, ctrlId, 200);
+              Thread.Sleep(100);
+              SendBackspace();
+              KickControl(hwnd, ctrlId, 300);
+              UiRow afterClear = FindFreshLoose(hwnd, ctrlId, frontTemplate);
+              string av = afterClear == null ? "" : (afterClear.value ?? "");
+              if (IsEmptyText(av)) { emptied = true; break; }
+              if (DateTime.UtcNow >= clearUntil) break;
+            }
+            if (!emptied)
             {
               res.did = false;
-              res.detail = "clear: could not select the existing text; nothing typed";
+              res.detail = "clear: the old text could not be removed; nothing typed";
               return res;
             }
-          }
-          else
-          {
-            KickControl(hwnd, ctrlId, 200);
-            string oldVal = frontTemplate == null ? "" : (frontTemplate.value ?? "");
-            if (!VerifySelected(hwnd, ctrlId, oldVal, seeMs))
-            {
-              res.did = false;
-              res.detail = "clear: old text could not be selected; nothing typed";
-              return res;
-            }
-            Thread.Sleep(100);
           }
         }
         if (Native.GetForegroundWindow() != target)
