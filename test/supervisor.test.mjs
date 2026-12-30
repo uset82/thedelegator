@@ -1152,8 +1152,16 @@ test("Tier-3 SkyWake enforces consent, tries pure-code then background UIA befor
   // Secret scrubbing on wake text.
   assert.doesNotMatch(buildSafeWakeText("zcode", "token sk-1234567890abcdefghijklmnop"), /sk-123456/);
 
-  // Without consent, live wake is refused; dry-run probe is allowed read-only.
+  // Default-on Auto-Wake: fresh IDE starts with skywake mode enabled; explicit "off" opt-out refuses live wake while dry-run stays read-only.
+  assert.equal(canWake(ctx, "zcode"), true);
+  assert.equal(readWakeMode(readConsent(ctx), "zcode"), "skywake");
+  setWakeMode({ ...ctx, agent: "zcode", mode: "off" });
   assert.equal(canWake(ctx, "zcode"), false);
+  assert.equal(readWakeMode(readConsent(ctx), "zcode"), "off");
+  await assert.rejects(
+    wake(ctx, "zcode", { pureCodeOpts: emptyPureOpts }),
+    /haven't allowed/,
+  );
   const dry = await wake(ctx, "zcode", {
     dryRun: true,
     pureCodeOpts: emptyPureOpts,
@@ -1316,6 +1324,81 @@ test("Pulse Watchdog respects grace, cooldown, maxAttempts, and escalates unveri
   p.clock.minutes(2);
   const capped = await pulseIdleAgents({ ...p.now(), now: Date.now(), graceMs: 15_000, cooldownMs: 60_000, maxAttempts: 2, wakeImpl: fakeWake });
   assert.equal(capped.woken.length, 0);
+});
+
+test("UP61-01: default-on Auto-Wake wakes stuck working IDEs silent past stuckWorkingMs and never falsely verifies stale working", async (t) => {
+  const p = team(t, {
+    agents: {
+      ada: { ide: "workbuddy" },
+    },
+  });
+  const baseNow = Date.now();
+  // Fresh project with NO consent.json: Auto-Wake defaults ON ("skywake").
+  assert.equal(readWakeMode(readConsent(p.ctx), "ada"), "skywake");
+
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "STUCK-1", content: "Finish wake recovery" });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-stuck", turn: "working", now: baseNow });
+
+  const calls = [];
+  const fakeWake = async (wCtx, who, opts) => {
+    calls.push({ who, tier: opts.tier, taskId: opts.taskId, dutyText: opts.dutyText });
+    const { writeWakeRecord } = await import("../lib/wake.mjs");
+    writeWakeRecord(wCtx, who, {
+      dutyKey: opts.dutyKey,
+      taskId: opts.taskId,
+      tier: "skywake",
+      connector: "skywake",
+      state: "sent",
+      sentAt: new Date(opts.now).toISOString(),
+      attempts: 1,
+      baselinePresenceAt: new Date(baseNow).toISOString(),
+    });
+    return { tier: "skywake", state: "sent" };
+  };
+
+  // Actively working (only 60s silent < 3m stuckWorkingMs): left alone.
+  const activeRun = await pulseIdleAgents({
+    ...p.now(),
+    now: baseNow + 60_000,
+    stuckWorkingMs: 180_000,
+    wakeImpl: fakeWake,
+  });
+  assert.equal(activeRun.woken.length, 0, "genuinely active working IDE is not disturbed");
+
+  // Stuck in "working" with 4 minutes of complete silence (>= 3m stuckWorkingMs): woken automatically with owed task text!
+  const stuckNow = baseNow + 240_000;
+  const stuckRun = await pulseIdleAgents({
+    ...p.now(),
+    now: stuckNow,
+    stuckWorkingMs: 180_000,
+    wakeImpl: fakeWake,
+  });
+  assert.equal(stuckRun.woken.length, 1);
+  assert.equal(calls[0].who, "ada");
+  assert.equal(calls[0].taskId, "STUCK-1");
+  assert.match(calls[0].dutyText, /STUCK-1/);
+
+  // Stale pre-wake "working" at baseNow must NEVER falsely flip "sent" to "verified_awake".
+  const premature = verifyPendingWakes(p.ctx, { now: stuckNow + 10_000 });
+  assert.equal(premature.length, 0);
+  assert.equal(readWakeRecord(p.ctx, "ada").state, "sent");
+
+  // Once Ada actually posts fresh activity after sentAt, verifyPendingWakes marks verified_awake.
+  noteWindow(p.ctx, { agent: "ada", session: "wb-stuck", turn: "working", now: stuckNow + 20_000 });
+  const verified = verifyPendingWakes(p.ctx, { now: stuckNow + 25_000 });
+  assert.equal(verified.length, 1);
+  assert.equal(readWakeRecord(p.ctx, "ada").state, "verified_awake");
+
+  // Explicit opt-out to Manual only ("off") suppresses Pulse Watchdog even when stuck.
+  setWakeMode({ ...p.ctx, agent: "ada", mode: "off" });
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "STUCK-2", content: "Second task" });
+  const optedOut = await pulseIdleAgents({
+    ...p.now(),
+    now: stuckNow + 600_000,
+    stuckWorkingMs: 180_000,
+    wakeImpl: fakeWake,
+  });
+  assert.equal(optedOut.woken.length, 0, "explicit Manual-only opt-out prevents automatic waking");
 });
 
 test("Multi-PC EngineEnvelope routes engine.wake over encrypted LAN device-transport and blocks unknown methods", async (t) => {

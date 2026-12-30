@@ -222,7 +222,7 @@ export class Window {
 
 /** `delegator chat` as you start it, and your page in a browser. */
 export async function realHub(t, root) {
-  const child = spawn(process.execPath, [CLI, "chat", "--port=0", "--no-telemetry-logs"], { cwd: root, env: cleanEnv(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  const child = spawn(process.execPath, [CLI, "chat", "--port=0", "--no-telemetry-logs"], { cwd: root, env: { ...cleanEnv(), DELEGATOR_DISABLE_PULSE: "1" }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   atEnd(t, () => stop(child));
   let out = "";
   const url = await new Promise((done, fail) => {

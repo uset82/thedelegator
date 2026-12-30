@@ -508,6 +508,12 @@ test("POST /api/team/wake-mode is owner-only and /api/chat/wake supports dry-run
   const refused = await hub.call("POST", "/api/team/wake-mode", { agent: "opencode", mode: "skywake" }, { as: "program" });
   assert.equal(refused.status, 403);
 
+  // Default-on Auto-Wake: opencode starts with wake: true and wakeMode: "skywake" before any manual toggle.
+  const initialChat = (await get("/api/chat")).json;
+  const initialOc = initialChat.team.members.find((m) => m.name === "opencode");
+  assert.equal(initialOc.wake, true);
+  assert.equal(initialOc.wakeMode, "skywake");
+
   const setPure = await you("/api/team/wake-mode", { agent: "opencode", mode: "pure-code" });
   assert.equal(setPure.status, 200, setPure.text);
   assert.equal(setPure.json.mode, "pure-code");
