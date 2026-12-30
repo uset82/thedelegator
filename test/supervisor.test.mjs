@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1134,7 +1134,24 @@ test("Tier-2 pure-code wake discovers OpenCode HTTP, WorkBuddy JSONL session, an
   }
 });
 
-test("Tier-3 SkyWake enforces consent, tries pure-code then background UIA before drive, and defers when mouse moves", async (t) => {
+test("SkyWake drive submits with Enter and never stages unsent background text", () => {
+  const win32 = readFileSync(new URL("../lib/connectors/skywake-win32.mjs", import.meta.url), "utf8");
+  const opensky = readFileSync(new URL("../lib/connectors/skywake-opensky.mjs", import.meta.url), "utf8");
+  assert.match(win32, /background_cannot_submit_enter/);
+  assert.doesNotMatch(win32, /\.SetValue\(/);
+  assert.match(win32, /KEYEVENTF_SCANCODE/);
+  assert.match(win32, /PressEnter\(\)/);
+  assert.match(win32, /enter_not_accepted/);
+  assert.match(win32, /enter_failed/);
+  assert.match(win32, /GetAsyncKeyState/);
+  assert.match(win32, /user_input_active/);
+  assert.match(opensky, /KEYEVENTF_SCANCODE/);
+  assert.match(opensky, /PressEnter\(\)/);
+  assert.match(opensky, /enter_not_accepted/);
+  assert.match(opensky, /xdotool Return failed/);
+});
+
+test("Tier-3 SkyWake enforces consent, tries pure-code then drive, and defers when mouse moves", async (t) => {
   const manifest = {
     ...structuredClone(TEAM),
     leadership: { lead: "linus", backup: "grace" },
@@ -1198,12 +1215,11 @@ test("Tier-3 SkyWake enforces consent, tries pure-code then background UIA befor
       platform: "win32",
       runner: async ({ action }) => {
         actions.push(action);
-        if (action === "background") return { ok: false, found: true, reason: "no_background_value_pattern" };
         return { ok: false, found: true, deferred: true, mode: "drive", reason: "user_mouse_active", detail: "Deferred while user mouse moved" };
       },
     },
   });
-  assert.deepEqual(actions, ["background", "drive"], "always tries background UIA before foreground drive");
+  assert.deepEqual(actions, ["drive"], "never pre-stages unsent background text before mouse-stillness and sameTarget pass");
   assert.equal(deferred.state, "deferred");
   assert.equal(deferred.reason, "user_mouse_active");
 
