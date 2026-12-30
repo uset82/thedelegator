@@ -24,6 +24,7 @@ import { requestStates, situation, stepText, stepsFor, taskState } from "../lib/
 import { markSeen, noteTouched, noteWindow } from "../lib/presence.mjs";
 import { contentKey } from "../lib/store.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
+import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { pulseIdleAgents, superviseOnce, turnEnd } from "../lib/supervisor.mjs";
 import { grantConsent, setWakeMode, readConsent, readWakeMode } from "../lib/consent.mjs";
 import { CODEX_CONNECTOR } from "../lib/connectors/codex-app-server.mjs";
@@ -1680,6 +1681,118 @@ test("SW20-04: awake only when the IDE saw, confirmed or answered that task; sil
   verified = verifyPendingWakes(p.ctx, { now: sentAt3 + 6_000 });
   assert.equal(verified.length, 1, "an answer about the task verifies the wake");
   assert.equal(readWakeRecord(p.ctx, "ada").state, "verified_awake");
+});
+
+test("SW20-04: a page-style wake without dutyKey is tied to the work it woke for and becomes verified_awake when the IDE sees it", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "Page wake task" });
+  const ctx = { ...p.now() };
+  const engine = pretendEngine({
+    skywakeFly: async () => ({ ok: true, sent: true, flew: true, pointerFlown: true, way: "direct", detail: "Wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true }),
+  });
+  const t0 = Date.now() + 60_000;
+  // Exactly what POST /api/chat/wake and `delegator wake ada` pass: no duty, no ids.
+  const sent = await wake(ctx, "ada", { engine, now: t0 });
+  assert.equal(sent.ok, true);
+  assert.equal(sent.state, "sent");
+  let rec = readWakeRecord(ctx, "ada");
+  assert.ok(rec.dutyKey, "the wake is tied to the duty the IDE owes now");
+  const top = stepsFor(p.look(), "ada")[0];
+  assert.equal(rec.dutyKey, top.id);
+  assert.equal(rec.shownId, top.shownId, "and to what delegator_next shows it");
+  assert.equal(rec.taskId, "W1");
+
+  // A sign of life still doesn't verify it; seeing that work with delegator_next does.
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "working", now: t0 + 5_000 });
+  assert.equal(verifyPendingWakes(ctx, { now: t0 + 10_000 }).length, 0, "a mere sign of life never verifies a page wake");
+  markSeen(ctx, { agent: "ada", ids: [rec.shownId], now: t0 + 15_000 });
+  const verified = verifyPendingWakes(ctx, { now: t0 + 20_000 });
+  assert.equal(verified.length, 1);
+  rec = readWakeRecord(ctx, "ada");
+  assert.equal(rec.state, "verified_awake");
+  assert.equal(rec.verifiedAwakeAt, new Date(t0 + 20_000).toISOString());
+});
+
+test("SW20-04: a wake counts as sent only when the core says sent: true, and a demo may be ok with flew: false", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+  const ctx = { ...p.now() };
+  const t0 = Date.now() + 60_000;
+  const base = { way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
+
+  // ok: true without a sent field is not a wake.
+  const missing = await wake(ctx, "ada", {
+    engine: pretendEngine({ skywakeFly: async () => ({ ok: true, flew: true, detail: "It got there without a line", ...base }) }),
+    now: t0,
+    dutyKey: "d:missing",
+    taskId: "W1",
+  });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.sent, false);
+  assert.notEqual(missing.state, "sent");
+  assert.notEqual(readWakeRecord(ctx, "ada").state, "sent");
+
+  // sent: true with ok: false is not a wake either.
+  const refused = await wake(ctx, "ada", {
+    engine: pretendEngine({ skywakeFly: async () => ({ ok: false, sent: true, reason: "not_sent", detail: "The line stayed in its chat box", ...base }) }),
+    now: t0 + 1,
+    dutyKey: "d:refused",
+    taskId: "W1",
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.sent, false);
+  assert.notEqual(refused.state, "sent");
+
+  // Only ok: true and sent: true is a wake.
+  const real = await wake(ctx, "ada", {
+    engine: pretendEngine({ skywakeFly: async () => ({ ok: true, sent: true, flew: true, pointerFlown: true, detail: "Wake line left the box", ...base }) }),
+    now: t0 + 2,
+    dutyKey: "d:real",
+    taskId: "W1",
+  });
+  assert.equal(real.ok, true);
+  assert.equal(real.sent, true);
+  assert.equal(real.state, "sent");
+  assert.equal(readWakeRecord(ctx, "ada").state, "sent");
+
+  // A demo can be ok with flew false (animations off): it stays a demo, with no wake record change.
+  const demo = await wake(ctx, "ada", {
+    engine: pretendEngine({ skywakeFly: async () => ({ ok: true, sent: false, flew: false, detail: "It got there without a pointer, because animations are switched off on this PC: to its chat box. Nothing was touched.", ...base }) }),
+    now: t0 + 3,
+    demo: true,
+  });
+  assert.equal(demo.ok, true);
+  assert.equal(demo.demo, true);
+  assert.equal(demo.flew, false);
+  assert.equal(demo.pointerFlown, false);
+  assert.equal(readWakeRecord(ctx, "ada").dutyKey, "d:real", "a demo writes no wake record");
+});
+
+test("SW20-04: delegator wake --demo follows flew in its words", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+  let result = null;
+  const commands = createSupervisionCommands({
+    loadManifest: () => ({ manifest: loadTeam(p.ctx), root: p.root }),
+    yours: () => true,
+    wakeImpl: async () => result,
+  });
+  const said = [];
+  const realLog = console.log;
+  console.log = (...parts) => said.push(parts.join(" "));
+  try {
+    // Animations off: the core says ok: true, flew: false. The CLI must not claim a flight.
+    result = { ok: true, state: "demo", sent: false, flew: false, pointerFlown: false, reason: null, reasonSay: null, detail: "It got there without a pointer, because animations are switched off on this PC: to its chat box. Nothing was touched." };
+    await commands.wake(["ada", "--demo"]);
+    assert.match(said.at(-1), /pointer didn't fly \(animations are off\)/);
+    assert.doesNotMatch(said.at(-1), /pointer flew/);
+
+    // A real flight: flew true.
+    result = { ok: true, state: "demo", sent: false, flew: true, pointerFlown: true, reason: null, reasonSay: null, detail: "The pointer flew to its chat box. Nothing was touched." };
+    await commands.wake(["ada", "--demo"]);
+    assert.match(said.at(-1), /pointer flew and is back/);
+  } finally {
+    console.log = realLog;
+  }
 });
 
 test("SW20-04: an IDE with a running tool is given 15 minutes before the Pulse Watchdog calls it stuck", async (t) => {
