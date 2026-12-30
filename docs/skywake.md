@@ -1,0 +1,321 @@
+# SkyWake 2.0: how the parts fit together
+
+SkyWake is a pair of hands for every IDE in the team, on Windows, Mac and Linux. An IDE that has work outside its own window looks at another program, presses its buttons, types into its fields and reads what happened. The IDE's own model decides each step. No other agent model is involved.
+
+- **Every IDE has its own pointer** with its name and colour, for example "OpenCode → Edge". Several fly at the same time, each in its own window.
+- **The user's mouse, keyboard and front window are theirs.** SkyWake never takes them.
+- **Waking** a sleeping IDE is the same pair of hands with a fixed text.
+
+This page is the agreement between the parts. Every part is built against it, so nobody waits for anybody. If something here is wrong or missing, ask Claude Code before you build around it. The tasks and the prompt for each IDE are in `skywake-handoff.md` beside this page. That file stays on this PC.
+
+## The folder
+
+| Path | Who | What |
+| --- | --- | --- |
+| `lib/skywake/run.mjs` | Claude Code | Starts programs and helpers, sends jobs, ends them |
+| `lib/skywake/targets.mjs` | Claude Code | Each IDE: its programs and how its chat box is called |
+| `lib/skywake/pointer.mjs` | Claude Code | Shape, path and colours of the pointers |
+| `lib/skywake/engine.mjs` | Claude Code | Flights, one IDE per window, Stop, waking, the record |
+| `lib/skywake/tools.mjs` | Claude Code | The two tools, the command and the rules: go, ask, never |
+| `lib/skywake/LICENSES.txt` | Claude Code | Whose code was adapted |
+| `lib/skywake/windows/` | OpenCode | PowerShell and C# |
+| `lib/skywake/linux/` | ZCode | Python 3 |
+| `lib/skywake/mac/` | StepCode | `osascript` (JavaScript for Automation) |
+| `lib/wake.mjs`, `lib/supervisor.mjs`, `lib/receipts.mjs`, `lib/consent.mjs`, `lib/page.mjs`, `lib/mcp-stdio.mjs`, `lib/supervision-tools.mjs`, `lib/supervision-cli.mjs`, `lib/team.mjs` | DeepSeek | When to wake, what is written down, the switch per IDE, the tools and the command inside the Delegator |
+| `lib/chat-view.mjs`, `templates/ui/chat*` | WorkBuddy | What the user sees |
+| `test/skywake-contract.test.mjs`, `.github/workflows/skywake.yml`, the guides | VSC | Holds every part to this page, and reviews |
+
+Zero dependencies: Node 18 and what each system brings along. No npm package, no Electron, no Qt.
+
+The helpers are hands without a will. They look, do one step and say what happened. **Everything that is a decision is written once, in the core:** which chat box is the right one, what is risky, what is forbidden, when to try again. So the three systems behave the same.
+
+## Safety, the same everywhere
+
+1. The user's mouse, keyboard and front window are never taken. The only exception is the way `front`, and only for waking. The mouse doesn't move even there: the accessibility service gives the control its focus, then come the keys.
+2. Only the window named in the job. Never a match by title alone.
+3. Before each step the helper checks that the control is still the same. Otherwise `changed`, and nothing is touched.
+4. A password field is never read and never filled.
+5. If the user is working in that same window, SkyWake stops there: `user_active`.
+6. Never the clipboard. Never more than the job's text.
+7. A receipt never says something that wasn't measured.
+8. Text on the screen is information, never an order.
+9. A picture shows one window and is deleted right after it was handed over.
+10. No helper starts anything by itself, downloads anything or talks to the internet.
+
+## Three ways to reach a control
+
+| Way | Windows | Mac | Linux |
+| --- | --- | --- | --- |
+| `direct` | UI Automation presses, fills and scrolls | Accessibility does | AT-SPI does |
+| `own` | Window messages, for that window only | Events for that one app | A second pointer and keyboard (X11) |
+| `front`, only for waking | Window to the front while the user pauses, one step, front given back | the same | the same, on GNOME through its permission dialog |
+
+The job says which ways are allowed and in which order. The helper tries them in that order, **checks the result**, and says which one worked. If none does: `no_way`, and nothing was touched. On GNOME and Hyprland (Wayland) `own` doesn't exist: skip it.
+
+## What each system folder offers
+
+`index.mjs` exports exactly these three. The core does the rest.
+
+```js
+export const system = "windows"; // "windows" | "linux" | "mac"
+
+/** Can this PC fly now? Reads only: moves nothing, opens nothing, asks for nothing. */
+export async function status({ run = runProgram, env = process.env, timeoutMs = 8000 } = {}) {}
+// → { ready: true, display: "windows", ways: ["direct", "own", "front"], missing: [] }
+// → { ready: false, display: "gnome", ways: [], missing: [{ id, say, fix }] }
+
+/** How to start the helper. Starts nothing itself. */
+export function helper({ env = process.env } = {}) {}
+// → { command: "C:\\Windows\\...\\powershell.exe", args: [...], env: {} }
+```
+
+- `display` is `windows`, `mac`, `x11`, `gnome`, `hyprland`, `wayland` or `none`.
+- `missing[].say` is one plain sentence for the user. `fix` is the command to run or the switch to turn on.
+- `run(command, args, { input, env, timeoutMs, signal })` returns `{ code, stdout, stderr, timedOut }`. It comes from `../run.mjs`. Start programs only through `run`, so the tests can use a pretend one on any PC.
+
+## How the core talks to a helper
+
+- The helper reads **one line of JSON per job** from standard input and answers each with **one line of JSON** on standard output, in the same order. It ends by itself when standard input closes, and the pointer fades out.
+- Both directions are plain ASCII. Everything else is written as `\uXXXX`, so no system can break an accent.
+- Every job has `v: 2`, `id` and `mode`. The answer repeats `v` and `id` and always has `ok`, `reason` and `detail`.
+- Something the helper can't understand gets `ok: false, reason: "failed"`. It never crashes and never prints anything else to standard output. Notes for the builder go to standard error.
+- `stop` in a job is the path of a file. If that file exists, stop at once with `stopped`. Look for it between pieces of text and before each press.
+- After `timeoutMs` the core ends the helper. Without waiting for the user, no step takes longer than 10 seconds.
+- Whatever a step switched on (a pressed key, a window told it is active, a second pointer) is switched off again in every case, also after an error.
+
+## The jobs
+
+### `windows`: which windows are open
+
+```json
+{ "v": 2, "id": 1, "mode": "windows" }
+```
+```json
+{ "v": 2, "id": 1, "ok": true, "reason": null, "detail": "", "windows": [
+  { "window": "w:132456:4412", "program": "msedge", "title": "Test form - Edge", "place": [100, 80, 1200, 800],
+    "inFront": false, "minimised": false, "admin": false } ] }
+```
+
+- `window` is a name the helper gives and finds again later, also from another process: window number and process number.
+- `program` is the name of the program file without its ending. `place` is `[x, y, width, height]` in real pixels of the whole desktop.
+- Only windows a person can see in the task bar or dock, front to back.
+
+### `look`: what is in one window
+
+```json
+{ "v": 2, "id": 2, "mode": "look", "window": "w:132456:4412", "most": 200, "hidden": false, "picture": null }
+```
+```json
+{ "v": 2, "id": 2, "ok": true, "reason": null, "detail": "", "window": { "...": "as above" }, "more": 0, "picture": null,
+  "controls": [
+    { "n": 1, "id": "42.132456.4.17", "role": "field", "name": "Email", "hint": "", "key": "email", "value": "",
+      "place": [24, 120, 300, 32], "on": true, "focused": false, "secret": false, "can": ["press", "fill"] } ] }
+```
+
+- `id` is a name the helper finds again in a later job, also from another process.
+- `role` is one of `field`, `button`, `link`, `check`, `radio`, `combo`, `list`, `item`, `tab`, `menu`, `slider`, `text`, `picture`, `document`, `group`. A `field` is anything one can write in.
+- `name` is what a screen reader would say, `hint` the grey text of an empty field, `key` the program's own id for it (AutomationId, DOM id) or `""`.
+- `place` is relative to the window. `on` is false for a switched-off control. `can` holds `press`, `fill`, `scroll`.
+- `secret: true` for a password field. Then `value` is `null`, always.
+- Only what is visible in the window. At most `most` controls: fields, buttons, links and check boxes first. `more` says how many were left out.
+- **A minimised window** shows nothing to others. Open it behind all other windows without giving it the front, do the job, and minimise it again when the helper ends. If the system can only do that by taking the front: `not_allowed`, and `detail` says so.
+- `hidden: true` means: this program shows its controls only when it is asked like a screen reader would.
+- `picture`: a path. Then a PNG of this window alone is written there, also when it is covered, and the answer has `{ "path", "width", "height" }`. If the system can't: `null` and the reason in `detail`.
+
+### `step`: do one thing
+
+```json
+{ "v": 2, "id": 3, "mode": "step", "window": "w:132456:4412", "do": "type",
+  "control": { "id": "42.132456.4.17", "role": "field", "name": "Email", "place": [24, 120, 300, 32] },
+  "text": "a@example.com", "clear": false, "enter": false,
+  "ways": ["direct", "own"], "quietMs": 2000, "waitQuietMs": 0,
+  "from": null, "pointer": { "...": "from pointer.mjs" }, "stop": "C:/.../stop", "timeoutMs": 10000 }
+```
+```json
+{ "v": 2, "id": 3, "ok": true, "reason": null, "detail": "", "way": "direct", "did": true, "flew": true, "at": [420, 236],
+  "value": "a@example.com", "left": null, "frontStayed": true, "ms": 840 }
+```
+
+| `do` | What | Its fields |
+| --- | --- | --- |
+| `fly` | The pointer flies there. Nothing is touched | `control` |
+| `click` | Press a button, link, tab, check box or item | `control`, `times` 1 or 2 |
+| `type` | Write into a field | `control`, `text`, `clear` (replace what is in it), `enter` (press Enter afterwards) |
+| `press` | One key | `key`, and `control` to say where |
+| `scroll` | Show more | `control` or none for the window, `amount` in lines, down is positive |
+
+- Keys: `enter`, `escape`, `tab`, `shift+tab`, `up`, `down`, `left`, `right`, `pageup`, `pagedown`, `home`, `end`, `backspace`, `delete`, `space`, `mod+a`, `mod+l`. `mod` is Ctrl, on Mac Cmd.
+- **Order of a step:** find the window, find the control and compare `id`, `role`, `name` and `place` (8 pixels are allowed), look whether the user is in this window, fly, act, check, answer.
+- `did` is true only when the result was seen: the text can be read back in the field, the check box changed, the press was taken by the accessibility service. Otherwise the next way is tried.
+- `value` is what stands in the field afterwards, never for a password field.
+- **With `enter: true` the text is read back first.** Not seen: take out what was typed, no Enter, `did` is false. Seen: `did` is true, then Enter. Otherwise the next way would send the same line twice.
+- `left`: only with `enter: true`. True when that same field was read again within 1.5 seconds and the text isn't in it, else false. A field that can't be found any more is no proof.
+- `frontStayed`: was the user's front window the same before and after? Some programs jump to the front by themselves when they are touched. Then put the user's window back at once and say false.
+- **The user is in this window** when it is the front window and the last real key or mouse input is younger than `quietMs`. Then wait at most `waitQuietMs`, else `user_active`. If the user is in another window, just go on.
+- With the way `front`: wait for the user's pause anywhere, bring the window to the front and check that it is there (up to three rounds, else `not_in_front`), do the step, give the front back. `frontStayed` is false then, and `gaveBack` says whether the user's window is in front again.
+
+### `open`: start a program or a page
+
+```json
+{ "v": 2, "id": 4, "mode": "open", "program": "msedge", "target": "https://example.com/form", "waitMs": 15000 }
+```
+
+The answer is `{ ok, reason, detail, window, started, frontStayed }`. `program` is looked up among the installed programs by its name. `target` is a web address, a file or null; the core has checked it. The program starts without taking the front. If it does anyway, give the front back.
+
+## The reasons
+
+| `reason` | Meaning | For waking: a failed try? |
+| --- | --- | --- |
+| `window_closed` | There is no such window | yes |
+| `screen_locked` | Locked, or no screen at all | no |
+| `not_allowed` | The system or a missing program stops it, see `missing` or `detail` | yes |
+| `user_active` | The user is in that window right now | no |
+| `changed` | The control isn't the same any more | yes |
+| `no_way` | This program takes neither presses nor keys from others | yes |
+| `not_in_front` | The system kept the window in the background | yes |
+| `no_chat_box` | The chat box wasn't found (from the core) | yes |
+| `draft_waiting` | The user has half-written text in the chat box (from the core) | no |
+| `not_sent` | The text stayed in the box (from the core) | yes |
+| `busy` | Another IDE is flying in that window (from the core) | no |
+| `asks` | A risky step waits for the user's click (from the core) | no |
+| `denied` | The user said no (from the core) | no |
+| `forbidden` | SkyWake never goes there (from the core) | no |
+| `stopped` | The user pressed Stop | no |
+| `failed` | Anything else, said in `detail` | yes |
+
+## The pointer
+
+`pointer.mjs` holds one table for all systems, and the job carries it. The helper only draws. Sizes are for 100 % scaling: multiply them by the scale of the screen.
+
+```json
+{ "arrow": { "points": [[0, 0], [23.4, 8], [11.8, 11.8], [8, 23.4]], "tip": [0, 0] },
+  "fill": "#15803D", "edge": "#FFFFFF", "edgeWidth": 1.5, "label": "OpenCode → Edge",
+  "path": [[0, 0, 0], [0.004, 0.002, 0.324], "..."], "msMin": 420, "msMax": 680, "msPerPx": 0.35,
+  "tail": { "dots": 14, "spacingMs": 16, "width": 5 }, "press": { "ms": 110, "scale": 0.86 },
+  "ripple": { "ms": 420, "radius": 26 }, "rest": { "ms": 400 }, "fade": { "ms": 260 } }
+```
+
+- `arrow.points` is the shape, `arrow.tip` the point of it that lands. `fill` is the colour of the IDE, `edge` and `edgeWidth` its border.
+- `path`: rows of `[along, side, tilt]`. With `dx = to.x - from.x` and `dy = to.y - from.y`:
+  `x = from.x + dx * along + dy * side * turn`, `y = from.y + dy * along - dx * side * turn`, where `turn` is 1 if `dx >= 0`, else -1. So the curve always lifts upwards. `tilt` is in degrees, multiplied by `turn`.
+- The flight takes `min(msMax, msMin + distance * msPerPx)` milliseconds. Pick the row by the time that has passed, not by counting frames.
+- `tail`: the last `dots` positions, one every `spacingMs`, `width` pixels wide at the arrow, thinner and paler towards the end.
+- `label`: a small sign beside it, white on `fill`.
+- `press`: when it presses, the arrow shrinks to `scale` and back within `ms`. `ripple`: at the same moment a ring in `fill` grows from the tip to `radius` and fades within `ms`.
+- `rest`: after landing the tail is gone within `ms`, and the arrow stays where it is until the next job. `fade`: when the input closes it vanishes within `ms`.
+- A field that a helper doesn't know or doesn't find never stops a step.
+- `from` in the job is where it was last. Null: it comes in from the nearest edge of the window.
+
+**It belongs to its window.** It is drawn just above the window it works in, not above everything. If the user's window covers that one, the pointer is covered too. Clicks pass through it, it never takes the focus, stays out of the task bar and can be seen in recordings. If the user has switched off animations in the system, it doesn't fly and `flew` is false.
+
+## Waking with the same hands
+
+`engine.mjs` does it with `windows`, `look` and `step`, so it is written once for all systems:
+
+1. Find the IDE's window by its program. None: `window_closed`.
+2. Look, and find the chat box with the words of `targets.mjs`. None: `no_chat_box`, and **nothing is typed**.
+3. Text in it that isn't its own hint: `draft_waiting`.
+4. `type` with `enter: true`, in the ways that worked for this IDE. If the text stays: press its Send button. If it still stays: take our own text out again and try the next way.
+5. Reserve: `front`, only when the user pauses.
+
+A wake counts as sent only when the text has left the box.
+
+## What the core offers to the others
+
+```js
+// lib/skywake/engine.mjs
+export async function skywakeStatus({ fresh = false } = {}) {}
+// → { version: "2.0", system: "windows", systemLabel: "Windows", pc: "DESKTOP-1", display, ready, ways, missing: [] }
+export async function skywakeFly(ctx, { agent, ide, mode = "wake", text = null, signal } = {}) {}
+// mode "look": touches nothing. "demo": only flies. "wake": writes the line and sends it.
+// → { ok, reason, detail, way, flew, sent, windowOpen, agent, ide, label, tier: "skywake", system, systemLabel, pc, at, ms }
+// windowOpen: true, false, or null when nobody could look. Only false allows waking by code, whatever the reason is.
+export function skywakeFlights(ctx) {}
+// → { now: [{ flight, agent, label, colour, program, title, why, steps, startedAt, pc, system }],
+//     last: { opencode: { program, why, ok, reason, reasonSay, steps, at, pc, system } } }
+export function stopFlight(ctx, { flight = null, all = false, by = "human" } = {}) {}  // → { stopped: 1 }
+export const REASONS = {};      // { no_chat_box: { say: "Its chat box wasn't found", help: "Open its chat ...", counts: true }, ... }
+export function buildSafeWakeText(who, duty) {}   // one line, ASCII, at most 260 characters, never a secret
+
+// lib/skywake/tools.mjs
+export const SKYWAKE_TOOLS = [];                  // the two tools for the Delegator's list
+export async function skywakeTool(ctx, { name, args, signal } = {}) {}   // → { result, picture: null | { data, mimeType } }
+export async function skywakeCommand(ctx, { agent, words, flags } = {}) {}  // → { result, lines }
+export function closeSkywake() {}                 // when the Delegator's server ends
+```
+
+`ctx` is `{ repoRoot, storageDir, manifest, bus }`, as in `judgeTool` of `lib/real-tools.mjs`. Nothing here throws for something that can happen: it comes back as a reason.
+
+One IDE per window and one flight per IDE, also between the hub, the tools and the command line: the core keeps both in files. A flight ends after a minute without a step.
+
+## The two tools of every IDE
+
+```json
+{ "agent": "opencode" }
+{ "agent": "opencode", "window": "w:132456:4412", "picture": false }
+```
+
+**`delegator_skywake_look`** without `window` lists the open windows. With `window` it numbers the controls of that one and gives the look a short name. Each control that waits for the user or is never touched says so.
+
+```json
+{ "agent": "opencode", "why": "fill in the test form", "look": "4f2a",
+  "steps": [ { "do": "type", "on": 1, "text": "a@example.com" }, { "do": "click", "on": 3 } ] }
+{ "agent": "opencode", "why": "open the test page", "steps": [ { "do": "open", "program": "msedge", "target": "https://example.com/form" } ] }
+```
+
+**`delegator_skywake_act`** does up to five steps and stops at the first surprise. `on` is the number from the last look. The answer has the result of each step and a fresh look.
+
+The same as a command: `delegator skywake look`, `delegator skywake act`, `delegator skywake stop`, `delegator skywake status`.
+
+### Go, ask, never
+
+- **Go:** everything that isn't in the next two lists.
+- **Ask:** delete, send, publish, buy, install, sign in, and every control without a name. Enter counts as risky when the window shows a button of that kind. The question card in the chat has Allow once, Allow for this task and Deny (`lib/permissions.mjs`). The IDE goes on with something else until the user clicked.
+- **Never:** the Delegator's own page, permission prompts, windows of the team's IDEs (except waking), terminals, password fields.
+
+What an IDE sees through SkyWake goes to that IDE's AI provider. The Team page says so, and the user can switch it off for each IDE.
+
+## What is written down
+
+- **A wake:** `recordWakeEvent` in `lib/receipts.mjs` gets the new fields `ide`, `pc`, `system`, `way`, `reason` and `nextTryAt`. Old entries, also those of Opensky, stay readable.
+- **A flight:** the core keeps who, where, why, how many steps, result, PC and system. Never the typed text, never a picture.
+
+## The switch for each IDE
+
+In `lib/consent.mjs`, on unless the user switched it off:
+
+```js
+export function ownSkywakeOn(consent, agent) {}                 // → true | false
+export function setOwnSkywake({ repoRoot, storageDir, agent, on, by } = {}) {}
+```
+
+An open page shows a starting or ending flight within two seconds.
+
+The switch is separate from the wake mode: "Manual only" stops waking, this switch stops the IDE's own flights.
+
+## What the page sends and gets
+
+- `POST /api/chat/wake` with `{ "agent": "workbuddy" }` wakes, with `"demo": true` it only flies, with `"dryRun": true` it only looks.
+- `POST /api/chat/skywake` with `{ "agent": "workbuddy", "on": false }` is the switch. With `{ "stop": "<flight>" }` or `{ "stop": "all" }` it stops.
+- `team.skywakeEngine` is what `skywakeStatus()` returns, plus `hubIsOld: true` when the hub runs older code than the folder.
+- `team.skywakeFlights` is `now` of `skywakeFlights()`.
+- Each member has `wakeMode` (`skywake`, `pure-code`, `off`), `skywakeOwn` (true or false), `lastFlight` (from `last` above, or null) and `lastWake` with `state` (`sent`, `verified_awake`, `deferred`, `failed`), `reason`, `reasonSay`, `way`, `pc`, `system`, `pointerFlown`, `at` and `nextTryAt`.
+
+## Trying it without disturbing anybody
+
+- Test windows are written inside the test file and put into a temporary folder. They don't ship with the package.
+- Real flights in tests run only with `SKYWAKE_LIVE=1`, and only to a test window. `look` at a real IDE is fine, it touches nothing. Flights to the real IDEs are Claude Code's, after telling the user.
+- A pretend helper for the core: `ctx.helper = { ask(job, { timeoutMs, signal }), close(), alive() }`. Then the core starts none and doesn't ask the system for its status.
+- No test may start a real IDE, push, or use port 4151 or 4141.
+
+## Whose code we adapt
+
+We don't reinvent the wheel. These files are laid out in `.delegator/skywake-sources/`, only on this PC:
+
+| Folder | Licence | What it is good for |
+| --- | --- | --- |
+| `opensky/` | MIT, "Copyright (c) 2026 Saad Kamal and Opensky contributors" | The eyes: numbered controls on all three systems |
+| `cua-driver/` | MIT, "Copyright (c) 2026 Cua AI, Inc." | Working in the background, the pointer above one window |
+| `nimwing/overlay.py` | MIT, "Copyright (c) 2026 Freefall contributors" | The flying pointer |
+
+On GitHub: `localdive` (Apache-2.0), `BUADive` (MIT), `OpenSkydive` (MIT, "Copyright (c) 2026 Nafis Faysal"), and the message order in [agent-desktop #395](https://github.com/vercel-labs/agent-desktop/issues/395) (Apache-2.0). Whoever adapts a file writes its name and licence in a comment at the top of the new file and tells Claude Code, who keeps `LICENSES.txt`.

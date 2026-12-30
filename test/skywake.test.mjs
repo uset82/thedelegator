@@ -1,0 +1,515 @@
+/**
+ * The core of SkyWake 2.0: lib/skywake/*.mjs (docs/skywake.md).
+ *
+ * No test here moves a real window. Helpers are either a small Node program
+ * that speaks the same lines of JSON, or a pretend system in memory.
+ */
+
+import { strict as assert } from "node:assert";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { REASONS, buildSafeWakeText, skywakeFlights, skywakeFly, skywakeStatus, stopFlight } from "../lib/skywake/engine.mjs";
+import { COLOURS, colourOf, flightMs, pointAt, pointerFor } from "../lib/skywake/pointer.mjs";
+import { asciiJson, openHelper, runProgram } from "../lib/skywake/run.mjs";
+import { TARGETS, draftIn, findChatBox, isIde, programIs, targetFor, windowOf } from "../lib/skywake/targets.mjs";
+import { fileKey } from "../lib/store.mjs";
+import { IDES } from "../lib/team.mjs";
+
+const folder = mkdtempSync(join(tmpdir(), "skywake-core-"));
+after(() => rmSync(folder, { recursive: true, force: true }));
+const node = process.execPath;
+
+let field = 0;
+const control = (role, name, more = {}) => ({ n: ++field, id: `c${field}`, role, name, hint: "", key: "", value: "", place: [40, 600, 700, 40], on: true, focused: false, secret: false, can: role === "field" ? ["press", "fill"] : ["press"], ...more });
+
+/**
+ * A pretend desktop. `ways` of a window says what its program does with each way:
+ * "sends" (Enter sends it), "stays" (only the Send button does), "deaf" (nothing
+ * sends it) or "no" (it takes nothing).
+ */
+function desktop(windows, { answer = () => null } = {}) {
+  const jobs = [];
+  const sent = [];
+  const bad = (reason, detail = reason) => ({ ok: false, reason, detail });
+  function step(job, win) {
+    const c = job.control && win.controls.find((x) => x.id === job.control.id && x.name === job.control.name);
+    if (job.control && !c) return bad("changed");
+    const at = [win.place[0] + 9, win.place[1] + 9];
+    if (job.do === "fly") return { ok: true, flew: true, at };
+    const way = job.ways.find((w) => (win.ways?.[w] ?? "sends") !== "no");
+    if (!way) return bad("no_way");
+    const did = { ok: true, did: true, flew: true, way, at, frontStayed: way !== "front", value: null, left: null };
+    if (job.do === "type") {
+      c.value = (job.clear ? "" : c.value) + job.text;
+      if (job.enter && (win.ways?.[way] ?? "sends") === "sends") (sent.push(c.value), (c.value = ""), (did.left = true));
+      else if (job.enter) did.left = false;
+      did.value = c.value;
+    }
+    if (job.do === "click" && c.name === "Send" && !Object.values(win.ways ?? {}).includes("deaf")) {
+      const box = win.controls.find((x) => x.role === "field" && x.value);
+      if (box) (sent.push(box.value), (box.value = ""));
+    }
+    if (job.do === "click" && c.clicked) c.clicked();
+    return did;
+  }
+  const helper = {
+    closed: 0,
+    alive: () => true,
+    close: async () => void helper.closed++,
+    async ask(job) {
+      jobs.push(job);
+      const own = await answer(job, jobs);
+      if (own) return own;
+      const win = windows.find((w) => w.window === job.window);
+      if (job.mode === "windows") return { ok: true, windows: windows.map(({ controls, ways, ...w }) => w) };
+      if (job.mode === "open") return { ok: true, window: windows.at(-1).window, started: true, frontStayed: true };
+      if (!win) return bad("window_closed");
+      if (job.mode === "look") return { ok: true, window: win, more: 0, picture: null, controls: win.controls.map((c, i) => ({ ...c, n: i + 1, value: c.secret ? null : c.value })) };
+      return step(job, win);
+    },
+  };
+  return { helper, jobs, sent, windows, steps: (kind) => jobs.filter((j) => j.mode === "step" && (!kind || j.do === kind)) };
+}
+let project = 0;
+/** A project folder of its own for each test. */
+function team(world) {
+  const root = join(folder, `project-${++project}`);
+  mkdirSync(root, { recursive: true });
+  const agents = Object.fromEntries(["opencode", "zcode", "vsc", "grok", "claude"].map((name) => [name, { role: "builder", branch: "main", owns: [] }]));
+  return { repoRoot: root, storageDir: join(root, ".delegator", "messages"), manifest: { version: 1, project: "x", agents }, bus: { messages: [] }, helper: world?.helper };
+}
+let handle = 100;
+const windowWith = (program, title, controls, more = {}) => ({ window: `w:${++handle}:1`, program, title, place: [100, 80, 1200, 800], inFront: false, minimised: false, admin: false, controls, ...more });
+const chat = (more = {}, value = "") => windowWith("OpenCode", "OpenCode", [control("field", "Ask anything...", { value }), control("button", "Send", { place: [745, 605, 30, 30] })], more);
+const LINE = buildSafeWakeText("opencode");
+
+describe("programs and helpers", () => {
+  test("a program gets its input, and gives code, output and errors back", async () => {
+    const r = await runProgram(node, ["-e", "process.stdin.on('data', (d) => { console.log('got ' + d); console.error('note'); process.exitCode = 3; })"], { input: "ñandú" });
+    assert.deepEqual([r.code, r.stdout.trim(), r.stderr.trim(), r.timedOut], [3, "got ñandú", "note", false]);
+  });
+
+  test("a missing program and one that hangs are answers, not errors", async () => {
+    const missing = await runProgram(join(folder, "no-such-program"));
+    assert.equal(missing.code, null);
+    assert.notEqual(missing.stderr, "");
+    const slow = await runProgram(node, ["-e", "setInterval(() => {}, 1000)"], { timeoutMs: 300 });
+    assert.deepEqual([slow.code, slow.timedOut], [null, true]);
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 100);
+    const stopped = await runProgram(node, ["-e", "setInterval(() => {}, 1000)"], { signal: stop.signal });
+    assert.deepEqual([stopped.code, stopped.timedOut], [null, false]);
+  });
+
+  test("the lines are plain ASCII, whatever is in them", () => {
+    const text = asciiJson({ text: "¿Qué tal? 日本 🪽" });
+    assert.match(text, /^[\x20-\x7e]+$/);
+    assert.deepEqual(JSON.parse(text), { text: "¿Qué tal? 日本 🪽" });
+  });
+
+  const speaker = join(folder, "speaker.mjs");
+  writeFileSync(
+    speaker,
+    `import { createInterface } from "node:readline";
+const say = (x) => process.stdout.write(JSON.stringify(x) + "\\n");
+say({ hello: "I am noise" });
+process.stdout.write("not even JSON\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const job = JSON.parse(line);
+  if (job.mode === "die") process.exit(1);
+  if (job.mode === "hang") return;
+  if (job.mode === "half") { const t = JSON.stringify({ v: 2, id: job.id, ok: true, detail: "in two pieces" }) + "\\n"; process.stdout.write(t.slice(0, 9)); return setTimeout(() => process.stdout.write(t.slice(9)), 60); }
+  if (job.mode === "bad") return say({ v: 2, id: job.id, ok: "yes" });
+  setTimeout(() => say({ v: 2, id: job.id, ok: true, reason: null, detail: "", echo: job.text, plain: !/[^\\x20-\\x7e]/.test(line), wing: process.env.WING }), job.wait ?? 0);
+}).on("close", () => process.exit(0));
+`,
+  );
+  const open = (opts) => openHelper({ command: node, args: [speaker], env: { WING: "left" } }, opts);
+
+  test("jobs are answered one after the other, and noise is no answer", async () => {
+    const h = open();
+    const [a, b, c] = await Promise.all([h.ask({ mode: "x", text: "uno ñ", wait: 80 }), h.ask({ mode: "x", text: "dos" }), h.ask({ mode: "half" })]);
+    assert.deepEqual([a.echo, a.plain, a.wing, a.id, b.echo, b.id, c.detail], ["uno ñ", true, "left", 1, "dos", 2, "in two pieces"]);
+    assert.match(h.said(), /not even JSON/);
+    assert.equal(h.alive(), true);
+    await h.close();
+    assert.equal(h.alive(), false);
+    assert.equal((await h.ask({ mode: "x" })).reason, "failed");
+  });
+
+  test("only a clear yes is a yes", async () => {
+    const h = open();
+    const r = await h.ask({ mode: "bad" });
+    assert.deepEqual([r.ok, r.reason], [false, "failed"]);
+    await h.close();
+  });
+
+  test("a helper that dies, hangs, is stopped or doesn't exist comes back as a reason", async () => {
+    const dies = open();
+    assert.equal((await dies.ask({ mode: "die" })).reason, "failed");
+    assert.equal(dies.alive(), false);
+
+    const hangs = open({ startMs: 200 });
+    const late = await hangs.ask({ mode: "hang" }, { timeoutMs: 200 });
+    assert.deepEqual([late.ok, late.reason], [false, "failed"]);
+    assert.match(late.detail, /in time/);
+    assert.equal(hangs.alive(), false, "nobody knows what it is doing, so it is ended");
+
+    const stopped = open();
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 150);
+    assert.equal((await stopped.ask({ mode: "hang" }, { signal: stop.signal })).reason, "stopped");
+    assert.equal(stopped.alive(), false);
+
+    const none = openHelper({ command: join(folder, "nothing-here") });
+    const r = await none.ask({ mode: "x" });
+    assert.deepEqual([r.ok, r.reason], [false, "failed"]);
+    await none.close();
+  });
+});
+
+describe("which IDE, which chat box", () => {
+  test("every IDE of the team has its programs, by its id and by its name", () => {
+    for (const [id, { names }] of Object.entries(IDES)) {
+      assert.equal(targetFor({ ide: id })?.id, id);
+      for (const name of names) assert.equal(targetFor({ agent: name })?.id, id, name);
+    }
+    assert.equal(targetFor({ agent: "vsc" }).id, "vscode");
+    assert.equal(targetFor({ agent: "grok" }).id, "cursor");
+    assert.equal(targetFor({ agent: "claude-code-fast" }).id, "claude_code");
+    assert.equal(targetFor({ ide: "vscode", agent: "claude" }).id, "vscode", "the IDE counts more than the name");
+    assert.equal(targetFor({ agent: "constructor" }), null);
+    assert.equal(targetFor({}), null);
+  });
+
+  test("a program is known by its whole name", () => {
+    const seen = ["Antigravity IDE", "claude", "Code", "Cursor", "DeepSeek Harness", "OpenCode", "StepCode", "WorkBuddyAI-app", "ZCode"];
+    assert.deepEqual(seen.map((p) => Object.keys(TARGETS).filter((id) => programIs(p, TARGETS[id].programs))), [["antigravity"], ["claude_code"], ["vscode"], ["cursor"], ["dsh"], ["opencode"], ["stepcode"], ["workbuddy"], ["zcode"]]);
+    assert.ok(programIs("opencode-bin", ["OpenCode"]));
+    assert.ok(programIs("Visual Studio Code.app", TARGETS.vscode.programs));
+    for (const other of ["codec", "msedge", "chrome", "notepad", "", "cursorfx"]) assert.equal(isIde(other), false, other);
+  });
+
+  test("the chat boxes measured on this PC on 30 December are found by their words", () => {
+    const seen = {
+      opencode: ["Ask anything...", "", "Send"],
+      zcode: ["Ask for follow-up changes", "", "Send"],
+      stepcode: ["Type a message.", "prompt", "Send"],
+      vscode: ["Ask Grok.", "input", "Send"],
+      cursor: ["Prompt", "", null],
+      dsh: ["Message or run a task, / commands, @ files or sessions", "", "Send message"],
+    };
+    const others = [control("field", "Terminal input", { place: [40, 700, 700, 40] }), control("field", "index.html, Editor Group 1", { place: [40, 710, 700, 40] }), control("field", "Search sessions", { place: [0, 20, 200, 30] })];
+    for (const [id, [name, key, send]] of Object.entries(seen)) {
+      const box = control("field", name, { key });
+      const button = send && control("button", send, { place: [745, 605, 30, 30] });
+      const r = findChatBox([...others, box, ...(button ? [button] : [])], TARGETS[id].box);
+      assert.deepEqual([r.box?.id, r.by, r.send?.id], [box.id, "words", button?.id], id);
+    }
+    const combo = control("combo", "Message input", { can: ["fill"] });
+    assert.equal(findChatBox([...others, combo], TARGETS.antigravity.box).box.id, combo.id);
+  });
+
+  test("never a password, a switched-off field, a search or a terminal", () => {
+    const { box } = TARGETS.stepcode;
+    const send = control("button", "Send", { place: [745, 605, 30, 30] });
+    assert.equal(findChatBox([control("field", "Type a message.", { secret: true })], box).box, null);
+    assert.equal(findChatBox([control("field", "Type a message.", { on: false })], box).box, null);
+    assert.equal(findChatBox([control("button", "Type a message.")], box).box, null);
+    for (const name of ["Terminal input", "Search files", "a.js, Editor Group 1"]) assert.equal(findChatBox([control("field", name), send], box).box, null, name);
+    assert.equal(findChatBox([], box).box, null);
+    assert.equal(findChatBox([control("field", "Notes")], box).box, null, "no words, no id, no Send button: nothing is typed");
+  });
+
+  test("a box with a new name is found by its id or beside its Send button", () => {
+    const { box } = TARGETS.stepcode;
+    const renamed = control("field", "Schreib etwas", { key: "prompt" });
+    assert.equal(findChatBox([renamed], box).by, "keys");
+    const send = control("button", "Send", { place: [745, 605, 30, 30] });
+    const beside = control("field", "", { place: [40, 600, 700, 40] });
+    const far = control("field", "", { place: [40, 100, 700, 40] });
+    const r = findChatBox([far, beside, send], box);
+    assert.deepEqual([r.box.id, r.by, r.send.id], [beside.id, "send", send.id]);
+    assert.equal(findChatBox([far, send], box).box, null);
+    assert.equal(findChatBox([{ ...beside, place: [700, 600, 40, 40] }, send], box).box, null, "too small for a chat box");
+  });
+
+  test("an editor's window counts only with this project's folder in its title", () => {
+    const code = (title, more) => windowWith("Code", title, [], more);
+    const here = code("thedelegator - Visual Studio Code");
+    const other = code("shop - Visual Studio Code");
+    assert.equal(windowOf([other, here], TARGETS.vscode, "thedelegator"), here);
+    assert.equal(windowOf([other], TARGETS.vscode, "thedelegator"), null, "never a word to another project's IDE");
+    const small = code("a.js - thedelegator - Visual Studio Code", { minimised: true });
+    assert.equal(windowOf([small, here], TARGETS.vscode, "TheDelegator"), here);
+    assert.equal(windowOf([small], TARGETS.vscode, "thedelegator"), small);
+    const plain = windowWith("StepCode", "Step Code", []);
+    assert.equal(windowOf([here, plain], TARGETS.stepcode, "thedelegator"), plain, "this one never names its folder");
+    assert.equal(windowOf(undefined, TARGETS.stepcode, "x"), null);
+  });
+
+  test("of two boxes the lower one counts", () => {
+    const upper = control("field", "Ask anything...", { place: [40, 100, 700, 40] });
+    const lower = control("field", "Ask anything...", { place: [40, 640, 700, 40] });
+    assert.equal(findChatBox([lower, upper], TARGETS.opencode.box).box.id, lower.id);
+  });
+
+  test("the user's half-written text is a draft, the grey hint isn't", () => {
+    const words = TARGETS.opencode.box.words;
+    const box = (value, more) => control("field", "Ask anything...", { value, ...more });
+    for (const empty of ["", null, "  \n", "\u200b\ufeff", "Ask anything...", 'Ask anything… "Fix a TODO in the codebase"']) assert.equal(draftIn(box(empty), words), "", JSON.stringify(empty));
+    assert.equal(draftIn(box("Type here", { hint: "Type here" }), words), "");
+    for (const mine of ["fix the login", "Ask anything about the login", "x"]) assert.equal(draftIn(box(mine), words), mine);
+    assert.equal(draftIn(control("field", "Prompt", { value: "Prompt engineering is" }), ["Prompt"]), "Prompt engineering is");
+    assert.equal(draftIn(control("field", "Reply", { value: "Reply to him tomorrow" }), ["Reply"]), "Reply to him tomorrow");
+    assert.equal(draftIn(control("field", "my text", { value: "my text" }), ["Reply"]), "my text", "in doubt it is the user's");
+  });
+});
+
+describe("the pointer", () => {
+  const from = [100, 500];
+
+  test("it leaves from where it was, lifts, and lands exactly on the target without a tilt", () => {
+    const p = pointerFor({ ide: "opencode", label: "OpenCode → Edge" });
+    for (const to of [[900, 300], [20, 900], [100, 100], [100, 500]]) {
+      assert.deepEqual(pointAt(p, from, to, 0), { x: from[0], y: from[1], tilt: 0 });
+      const end = pointAt(p, from, to, 1);
+      assert.deepEqual([end.x, end.y, Math.round(end.tilt * 100) + 0], [...to, 0]);
+    }
+    for (const to of [[900, 500], [-700, 500]]) assert.ok(pointAt(p, from, to, 0.5).y < 500, "the curve always lifts upwards");
+  });
+
+  test("it never jumps and never turns back", () => {
+    const { path } = pointerFor({ label: "x" });
+    for (let i = 1; i < path.length; i++) {
+      assert.ok(path[i][0] >= path[i - 1][0], `row ${i}`);
+      assert.ok(path[i][0] - path[i - 1][0] < 0.1, `row ${i}`);
+      assert.ok(Math.abs(path[i][2] - path[i - 1][2]) < 5, `row ${i}`);
+    }
+  });
+
+  test("a long way takes longer, but never long", () => {
+    const p = pointerFor({ label: "x" });
+    assert.ok(flightMs(p, [0, 0], [100, 0]) < flightMs(p, [0, 0], [500, 0]));
+    assert.equal(flightMs(p, [0, 0], [9000, 0]), p.msMax);
+    assert.ok(p.msMax <= 900);
+  });
+
+  test("every IDE has a colour of its own, and a waking pointer has the Delegator's", () => {
+    assert.deepEqual(Object.keys(COLOURS).sort(), Object.keys(TARGETS).sort());
+    const all = Object.values(COLOURS);
+    assert.equal(new Set(all).size, all.length);
+    for (const c of all) assert.match(c, /^#[0-9A-F]{6}$/);
+    const waking = pointerFor({ ide: "opencode", label: "Delegator → OpenCode", waking: true });
+    assert.equal(all.includes(waking.fill), false);
+    assert.equal(waking.label, "Delegator → OpenCode");
+    assert.equal(colourOf(null, "ada"), colourOf(null, "ada"));
+    assert.match(colourOf(null, "ada"), /^#[0-9A-F]{6}$/);
+  });
+
+  test("the table survives the way to the helper, and nobody can change the original", () => {
+    const p = pointerFor({ ide: "zcode", label: "ZCode → Edge" });
+    assert.deepEqual(JSON.parse(asciiJson(p)), p);
+    p.path[0][0] = 9;
+    p.arrow.points[0][0] = 9;
+    const again = pointerFor({ ide: "zcode", label: "ZCode → Edge" });
+    assert.deepEqual([again.path[0][0], again.arrow.points[0][0]], [0, 0]);
+  });
+});
+
+describe("waking an IDE", { concurrency: true }, () => {
+  const wake = (ctx, more = {}) => skywakeFly(ctx, { agent: "opencode", ide: "opencode", ...more });
+
+  test("the line goes into its chat box and out again, and only then it is sent", async () => {
+    const world = desktop([windowWith("msedge", "Mail", [control("field", "To")]), chat()]);
+    const ctx = team(world);
+    const r = await wake(ctx);
+    assert.deepEqual([r.ok, r.reason, r.sent, r.way, r.flew, r.windowOpen], [true, null, true, "direct", true, true]);
+    assert.deepEqual([r.agent, r.ide, r.label, r.tier, r.pc], ["opencode", "opencode", "Delegator → OpenCode", "skywake", hostname()]);
+    assert.ok(r.system && r.systemLabel && r.at && r.ms >= 0);
+    assert.deepEqual(world.sent, [LINE]);
+    const [job] = world.steps("type");
+    assert.equal(job.window, world.windows[1].window, "only the IDE's own window");
+    assert.deepEqual(Object.keys(job.control).sort(), ["id", "name", "place", "role"]);
+    assert.equal(job.pointer.label, "Delegator → OpenCode");
+    assert.equal(job.pointer.fill, "#F7B844");
+    assert.ok(job.stop && job.timeoutMs >= 10_000);
+    assert.deepEqual([skywakeFlights(ctx).now, world.helper.closed], [[], 1], "nothing stays in the air");
+  });
+
+  test("no window, no chat box or half-written text: nothing is typed, and it says which", async () => {
+    const closed = desktop([windowWith("msedge", "OpenCode docs", [])]);
+    let r = await wake(team(closed));
+    assert.deepEqual([r.ok, r.reason, r.windowOpen, closed.jobs.length], [false, "window_closed", false, 1]);
+
+    const settings = desktop([windowWith("OpenCode", "OpenCode", [control("field", "Search settings"), control("button", "Save")])]);
+    r = await wake(team(settings));
+    assert.deepEqual([r.reason, r.windowOpen, r.sent], ["no_chat_box", true, false]);
+
+    const draft = desktop([chat({}, "please fix the log")]);
+    r = await wake(team(draft));
+    assert.deepEqual([r.reason, draft.windows[0].controls[0].value], ["draft_waiting", "please fix the log"]);
+    for (const world of [closed, settings, draft]) assert.equal(world.steps().length, 0);
+  });
+
+  test("an IDE that shows its controls only at the second look is woken too", async () => {
+    let looks = 0;
+    const world = desktop([chat()], { answer: (job) => (job.mode === "look" && looks++ === 0 ? { ok: true, controls: [], more: 0 } : null) });
+    const r = await wake(team(world));
+    assert.equal(r.ok, true);
+    assert.deepEqual(world.jobs.filter((j) => j.mode === "look").map((j) => j.hidden), [false, true]);
+  });
+
+  test("a line that stays in the box is sent with its Send button", async () => {
+    const world = desktop([chat({ ways: { direct: "stays" } })]);
+    const r = await wake(team(world));
+    assert.deepEqual([r.ok, r.sent, r.way, world.sent, world.steps("click").length], [true, true, "direct", [LINE], 1]);
+  });
+
+  test("when a program keeps the line, it is taken back before the next way, and it was never sent", async () => {
+    const world = desktop([chat({ ways: { direct: "deaf", own: "deaf", front: "deaf" } })]);
+    const r = await wake(team(world));
+    assert.deepEqual([r.ok, r.sent, r.reason], [false, false, "not_sent"]);
+    assert.deepEqual(world.steps("type").map((j) => [j.ways[0], j.text === "" ? "back" : "line"]), [["direct", "line"], ["direct", "back"], ["own", "line"], ["direct", "back"], ["front", "line"], ["direct", "back"]]);
+    assert.equal(world.windows[0].controls[0].value, "", "nothing of ours is left behind");
+  });
+
+  test("the front is the last way, and only that one waits long for the user's pause", async () => {
+    const world = desktop([chat({ ways: { direct: "no", own: "no" } })]);
+    const r = await wake(team(world));
+    assert.deepEqual([r.ok, r.way, world.sent.length], [true, "front", 1]);
+    assert.deepEqual(world.steps("type").map((j) => [j.ways[0], j.waitQuietMs]), [["direct", 8000], ["own", 8000], ["front", 20_000]]);
+  });
+
+  test("the user in that window, a locked screen or a closed window end it at once", async () => {
+    for (const reason of ["user_active", "screen_locked", "window_closed"]) {
+      const world = desktop([chat()], { answer: (job) => (job.mode === "step" ? { ok: false, reason, detail: reason } : null) });
+      const r = await wake(team(world));
+      assert.deepEqual([r.reason, r.windowOpen, world.steps().length], [reason, true, 1], reason);
+    }
+  });
+
+  test("a control that changed is looked for again, once", async () => {
+    let steps = 0;
+    const world = desktop([chat()], { answer: (job) => (job.mode === "step" && steps++ === 0 ? { ok: false, reason: "changed", detail: "moved" } : null) });
+    const r = await wake(team(world));
+    assert.deepEqual([r.ok, world.steps("type").length, world.sent.length], [true, 2, 1]);
+  });
+
+  test("a yes without a measured result is no yes, and the line never goes out twice", async () => {
+    const world = desktop([chat()], { answer: (job) => (job.mode === "step" ? { ok: true, way: "direct", flew: true } : null) });
+    const r = await wake(team(world));
+    assert.deepEqual([r.ok, r.sent, r.reason, world.steps().length], [false, false, "failed", 1]);
+  });
+
+  test("a reason that isn't in the agreement becomes failed", async () => {
+    const world = desktop([chat()], { answer: (job) => (job.mode === "windows" ? { ok: false, reason: "toString", detail: "?" } : null) });
+    const r = await wake(team(world));
+    assert.deepEqual([r.reason, r.windowOpen], ["failed", null], "nobody could look, so nobody knows");
+  });
+
+  test("Stop ends it, and the next wake knows the line that was left", async () => {
+    const world = desktop([chat({ ways: { direct: "deaf" } })], {
+      answer: (job) => {
+        if (job.mode !== "step" || job.do !== "type" || world.stopped) return null;
+        world.stopped = true;
+        const [now] = skywakeFlights(ctx).now;
+        assert.deepEqual([now.label, now.program, now.agent], ["Delegator → OpenCode", "OpenCode", "opencode"]);
+        assert.deepEqual(stopFlight(ctx, { flight: now.flight }), { stopped: 1 });
+        world.windows[0].controls[0].value = LINE.slice(0, 30);
+        return { ok: false, reason: "stopped", detail: "in the middle" };
+      },
+    });
+    const ctx = team(world);
+    let r = await wake(ctx);
+    assert.deepEqual([r.reason, world.steps().length], ["stopped", 1], "after Stop nothing is touched any more");
+    assert.deepEqual(stopFlight(ctx, { all: true }), { stopped: 0 });
+    delete world.windows[0].ways;
+    r = await wake(ctx, { text: "[TheDelegator] SW20-01 waits." });
+    assert.deepEqual([r.ok, world.sent], [true, ["[TheDelegator] SW20-01 waits."]], "our own rest isn't a draft of the user");
+  });
+
+  test("one wake for each IDE at a time, and one flight for each window", async () => {
+    let go;
+    const held = new Promise((r) => (go = r));
+    const world = desktop([chat()], { answer: async (job) => (job.mode === "step" ? void (await held) : null) });
+    const ctx = team(world);
+    const first = wake(ctx);
+    while (!skywakeFlights(ctx).now.length) await new Promise((r) => setTimeout(r, 5));
+    const second = await wake(ctx);
+    assert.deepEqual([second.reason, second.windowOpen, REASONS.busy.counts], ["busy", true, false]);
+    go();
+    assert.equal((await first).ok, true);
+    assert.deepEqual(world.sent, [LINE]);
+  });
+
+  test("look touches nothing, demo only flies", async () => {
+    const world = desktop([chat()]);
+    let r = await wake(team(world), { mode: "look" });
+    assert.deepEqual([r.ok, r.sent, r.flew, r.windowOpen, world.steps().length], [true, false, false, true, 0]);
+    r = await wake(team(world), { mode: "demo" });
+    assert.deepEqual([r.ok, r.sent, r.flew, world.steps().map((j) => j.do), world.sent], [true, false, true, ["fly"], []]);
+    assert.match(r.detail, /flew to its chat box/);
+    r = await wake(team(desktop([windowWith("OpenCode", "OpenCode", [])])), { mode: "demo" });
+    assert.match(r.detail, /chat box wasn't found/, "it says only what it saw");
+
+    const small = desktop([chat({ minimised: true })]);
+    r = await wake(team(small), { mode: "look" });
+    assert.deepEqual([r.ok, r.windowOpen, small.jobs.map((j) => j.mode)], [true, true, ["windows"]], "a look would open it");
+  });
+
+  test("another project's editor is never written to", async () => {
+    const world = desktop([windowWith("Code", "shop - Visual Studio Code", [control("field", "Ask Grok.")])]);
+    const r = await skywakeFly(team(world), { agent: "vsc", ide: "vscode" });
+    assert.deepEqual([r.reason, r.windowOpen, world.jobs.length], ["window_closed", false, 1]);
+  });
+
+  test("an IDE nobody knows is an answer, not an error", async () => {
+    const world = desktop([chat()]);
+    const r = await skywakeFly(team(world), { agent: "ada" });
+    assert.deepEqual([r.ok, r.reason, r.windowOpen, world.jobs.length], [false, "failed", null, 0]);
+  });
+
+  test("the flight of a program that is gone holds nobody up", async () => {
+    const world = desktop([chat()]);
+    const ctx = team(world);
+    const dir = join(ctx.repoRoot, ".delegator", "supervision", "skywake");
+    mkdirSync(join(dir, "flights"), { recursive: true });
+    mkdirSync(join(dir, "windows"), { recursive: true });
+    const old = { flight: "dead", key: "wake-opencode", agent: "opencode", window: world.windows[0].window, pid: 2 ** 22 - 3, pc: hostname(), seenAt: new Date().toISOString() };
+    writeFileSync(join(dir, "flights", "wake-opencode.json"), JSON.stringify(old));
+    writeFileSync(join(dir, "windows", `${fileKey(world.windows[0].window)}.json`), JSON.stringify({ flight: "dead" }));
+    assert.deepEqual(skywakeFlights(ctx).now, []);
+    assert.equal((await wake(ctx)).ok, true);
+    for (const sub of ["flights", "windows"]) assert.deepEqual(readdirSync(join(dir, sub)), [], sub);
+    assert.equal(existsSync(join(dir, "record")), false, "a wake has its own receipt");
+  });
+});
+
+describe("the wake line and the status", () => {
+  test("one safe line, never a secret", () => {
+    assert.match(LINE, /^\[TheDelegator\] .*"opencode"/);
+    assert.equal(buildSafeWakeText("opencode", "Look at\n\tSW20-01 — now\u0007"), "Look at SW20-01 now");
+    assert.equal(buildSafeWakeText("opencode", "x".repeat(900)).length, 260);
+    for (const none of [null, "", "  \n ", "日本", "key sk-abcdefghijklmnopqrstuvwx", `${"y".repeat(250)} sk-abcdefghijklmnopqrstuvwx`]) assert.equal(buildSafeWakeText("opencode", none), LINE);
+    assert.equal(buildSafeWakeText('open"code; rm'), buildSafeWakeText("opencoderm"));
+    assert.throws(() => buildSafeWakeText(" !! "));
+  });
+
+  test("every reason says what happened and what helps", () => {
+    const page = ["window_closed", "screen_locked", "not_allowed", "user_active", "changed", "no_way", "not_in_front", "no_chat_box", "draft_waiting", "not_sent", "busy", "asks", "denied", "forbidden", "stopped", "failed"];
+    assert.deepEqual(Object.keys(REASONS).sort(), [...page].sort());
+    for (const [id, r] of Object.entries(REASONS)) assert.ok(r.say && r.help && typeof r.counts === "boolean", id);
+    assert.deepEqual(page.filter((id) => !REASONS[id].counts), ["screen_locked", "user_active", "draft_waiting", "busy", "asks", "denied", "forbidden", "stopped"]);
+  });
+
+  test("the status always has the same shape, on every system", async () => {
+    const s = await skywakeStatus();
+    assert.deepEqual(Object.keys(s).sort(), ["display", "missing", "pc", "ready", "system", "systemLabel", "version", "ways"]);
+    assert.deepEqual([s.version, s.pc, typeof s.ready], ["2.0", hostname(), "boolean"]);
+    if (!s.ready) assert.ok(s.missing.length > 0, "it says what is missing");
+    assert.equal(await skywakeStatus(), s, "asked again right away, it doesn't start a program again");
+  });
+});
