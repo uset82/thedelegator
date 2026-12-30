@@ -1,0 +1,1864 @@
+#!/usr/bin/env python3
+"""SkyWake 2.0 Linux hands: one JSON line in, one JSON line out.
+
+Adapted from:
+  - opensky/controls/linux.js (MIT, Copyright (c) 2026 Saad Kamal and Opensky contributors)
+  - cua-driver/linux/* (MIT, Copyright (c) 2026 Cua AI, Inc.)
+Own work: the helper loop, the XInput2 master + XTEST `own` way, and the status job.
+
+The pointer overlay is not drawn yet; `flew` is false and step answers carry
+`flew: false`. GNOME/Hyprland paths that need tools not installed here answer
+with reasons instead of guessing.
+
+The X11 `own` way, as measured on Xvfb + openbox (30 December):
+  - A second XInput2 master pair is made for ONE step with XIAddMaster, named
+    "skywake-<helper pid>". XISetClientPointer and XISetFocus give it its own
+    focus; keys leave through its own XTEST keyboard. The user's core keyboard
+    focus and the real pointer do not move. The master is removed again with
+    XIRemoveMaster when the step ends.
+  - openbox keeps the core focus in the user's window the whole time, but its
+    _NET_ACTIVE_WINDOW names the window the master focused. After the master is
+    removed the core focus is the user's again by itself; the title-bar marker
+    stays on the other window. That marker is reported in `detail`; frontStayed
+    follows the core focus and the stacking order, as agreed.
+  - The user's letters land in their window before, during and after the step
+    (measured with xdotool typing into the front window while the master typed
+    into the one behind). "user_active" reads the core focus from a normal
+    connection, never the title-bar marker.
+  - The new master has its own XKB key map: XChangeKeyboardMapping on the core
+    protocol does not reach it. So ASCII signs come from the layout's key map
+    (first four columns, with Shift and AltGr) and anything else uses the
+    Unicode input of the toolkit (Ctrl+Shift+U, hex, Space). Both are read back
+    from the field; what doesn't arrive is `did: false`.
+  - Not tested here: GNOME on X11 (Mutter) and KDE, and apps that don't offer
+    the field through AT-SPI. A master pair made and removed for every step may
+    disturb Qt 6.5+ clients (cua-driver notes QTBUG-146876 for master removal);
+    that was not tried here. uinput was not used at all (it needs root).
+"""
+
+import ctypes
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from ctypes import POINTER, Structure, byref, c_char_p, c_int, c_uint, c_ulong, c_void_p
+
+VERSION = "2.0"
+MODS = {"ctrl": "Control_L", "shift": "Shift_L", "alt": "Alt_L"}
+PRIVATE = re.compile(r"@|://|www\.|(?:\d[ -]?){6}|[\w+=/-]{24}|\b(?:sk-|gh[pousr]_|xox[baprs]-)|\b(?:bearer|otp|password|passcode|secret|token|api[ _-]?key|verification code)\b", re.I)
+ROLES = {
+    "push button": "button", "link": "link", "check box": "check", "radio button": "radio",
+    "combo box": "combo", "list item": "item", "page tab": "tab", "menu item": "menu",
+    "slider": "slider", "password text": "field", "entry": "field", "text": "field",
+    "document web": "document", "document frame": "document", "document": "document",
+    "icon": "picture", "image": "picture",
+}
+SKIP_ROLES = {"frame", "window", "dialog", "filler", "panel", "grouping", "label", "separator", "scroll pane", "viewport", "list", "menu", "menu bar", "tool bar", "page tab list", "table", "tree table", "tree", "redundant object", "root pane", "layered pane"}
+
+
+def clean(v):
+    return str(v or "").strip().lower()
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+# ── environment and status ───────────────────────────────────────────────────
+
+def pkg_command(packages):
+    names = packages.get("apt", [])
+    if shutil.which("apt-get") or shutil.which("apt"):
+        return "sudo apt install " + " ".join(names)
+    if shutil.which("dnf"):
+        return "sudo dnf install " + " ".join(packages.get("dnf", names))
+    if shutil.which("pacman"):
+        return "sudo pacman -S " + " ".join(packages.get("pacman", names))
+    return "Install: " + " ".join(names)
+
+
+def imported(name):
+    try:
+        __import__(name)
+        return True
+    except Exception:
+        return False
+
+
+def atspi_available():
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def x11_connect():
+    try:
+        from Xlib import display
+        return display.Display()
+    except Exception:
+        return None
+
+
+def _locked():
+    if not shutil.which("loginctl"):
+        return False
+    sid = os.environ.get("XDG_SESSION_ID") or "self"
+    try:
+        out = subprocess.run(["loginctl", "show-session", sid, "-p", "LockedHint", "--value"], capture_output=True, text=True, timeout=2)
+        return out.stdout.strip().lower() == "yes"
+    except Exception:
+        return False
+
+
+def status():
+    env = os.environ
+    display_name = "none"
+    wm = (env.get("XDG_CURRENT_DESKTOP") or "").upper()
+    if env.get("HYPRLAND_INSTANCE_SIGNATURE") and shutil.which("hyprctl"):
+        display_name = "hyprland"
+    elif (env.get("XDG_SESSION_TYPE") or "").lower() == "wayland":
+        display_name = "gnome" if "GNOME" in wm else "wayland"
+    elif env.get("DISPLAY"):
+        d = x11_connect()
+        display_name = "x11" if d else "none"
+        try:
+            d and d.close()
+        except Exception:
+            pass
+    if (env.get("XDG_SESSION_TYPE") or "").lower() == "wayland" and "GNOME" in wm:
+        display_name = "gnome"
+    missing = []
+    ways = []
+    has_atspi = atspi_available()
+    has_xlib = imported("Xlib")
+    has_xdo = shutil.which("xdotool") is not None
+    if display_name not in ("none", "x11", "gnome", "hyprland", "wayland"):
+        display_name = "none"
+    if display_name == "none":
+        missing.append({"id": "display", "say": "SkyWake needs a screen to work on.", "fix": "Run TheDelegator in a desktop session with a screen (DISPLAY or a Wayland session)."})
+        return {"ready": False, "display": "none", "ways": [], "missing": missing}
+    if display_name == "x11":
+        if not has_atspi:
+            missing.append({"id": "atspi", "say": "SkyWake needs the accessibility service to see buttons.", "fix": pkg_command({"apt": ["gir1.2-atspi-2.0"], "dnf": ["at-spi2-core"], "pacman": ["atspi"]})})
+        if not has_xlib:
+            missing.append({"id": "xlib", "say": "SkyWake needs python3-xlib to list and look at X11 windows.", "fix": pkg_command({"apt": ["python3-xlib"], "dnf": ["python3-xlib"], "pacman": ["python-xlib"]})})
+        if not has_xdo:
+            missing.append({"id": "xdotool", "say": "SkyWake needs xdotool to type into a window brought to the front.", "fix": pkg_command({"apt": ["xdotool"], "dnf": ["xdotool"], "pacman": ["xdotool"]})})
+        if has_atspi:
+            ways.append("direct")
+        if has_xlib:
+            ways.append("own")
+        if has_xdo:
+            ways.append("front")
+    elif display_name == "hyprland":
+        if not has_atspi:
+            missing.append({"id": "atspi", "say": "SkyWake needs the accessibility service to see buttons.", "fix": pkg_command({"apt": ["gir1.2-atspi-2.0"], "dnf": ["at-spi2-core"], "pacman": ["atspi"]})})
+        if not shutil.which("wtype"):
+            missing.append({"id": "wtype", "say": "SkyWake needs wtype to type in a Hyprland window.", "fix": pkg_command({"apt": ["wtype"], "dnf": ["wtype"], "pacman": ["wtype"]})})
+        if has_atspi:
+            ways.append("direct")
+        if shutil.which("hyprctl") and shutil.which("wtype"):
+            ways.append("front")
+    elif display_name == "gnome":
+        if not has_atspi:
+            missing.append({"id": "atspi", "say": "SkyWake needs the accessibility service to see buttons.", "fix": pkg_command({"apt": ["gir1.2-atspi-2.0"], "dnf": ["at-spi2-core"], "pacman": ["atspi"]})})
+        if has_atspi and imported("dbus"):
+            ways.append("direct")
+            if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "portal.py")):
+                ways.append("front")
+    else:  # other Wayland
+        if not has_atspi:
+            missing.append({"id": "atspi", "say": "SkyWake needs the accessibility service to see buttons.", "fix": pkg_command({"apt": ["gir1.2-atspi-2.0"], "dnf": ["at-spi2-core"], "pacman": ["atspi"]})})
+        if has_atspi:
+            ways.append("direct")
+    if _locked():
+        missing.append({"id": "screen_locked", "say": "The screen is locked", "fix": "Unlock the screen. It goes on by itself then."})
+    ready = len(missing) == 0
+    return {"ready": ready, "display": display_name, "ways": ways if ready else [w for w in ways if (w == "direct" and has_atspi) or (w == "own" and display_name == "x11" and has_xlib) or (w == "front" and (has_xdo or display_name in ("hyprland", "gnome")))], "missing": missing}
+
+
+# ── X11 window listing ───────────────────────────────────────────────────────
+
+_DPY = None
+
+
+def dpy():
+    global _DPY
+    if _DPY is None:
+        _DPY = x11_connect()
+        if _DPY is None:
+            raise RuntimeError("The X screen can't be reached.")
+    return _DPY
+
+
+def xatoms():
+    d = dpy()
+    return {n: d.intern_atom(n) for n in [
+        "_NET_CLIENT_LIST_STACKING", "_NET_WM_PID", "_NET_WM_NAME", "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN",
+        "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER", "_GTK_FRAME_EXTENTS", "_NET_FRAME_EXTENTS",
+        "_NET_ACTIVE_WINDOW", "_NET_WM_DESKTOP",
+    ]}
+
+
+def xprop(w, atom, kind=None):
+    from Xlib import X
+    try:
+        p = w.get_full_property(atom, kind if kind is not None else X.AnyPropertyType)
+        return p.value if p is not None else None
+    except Exception:
+        return None
+
+
+def x_title(w, atoms):
+    v = xprop(w, atoms["_NET_WM_NAME"])
+    if v is None:
+        v = xprop(w, atoms["_NET_WM_NAME"])
+    if v is None:
+        try:
+            v = w.get_wm_name()
+        except Exception:
+            v = None
+    if isinstance(v, bytes):
+        v = v.decode("utf-8", "replace")
+    return str(v or "")
+
+
+def _program_of(pid):
+    if not pid:
+        return ""
+    try:
+        exe = os.readlink("/proc/%d/exe" % int(pid))
+        return os.path.basename(exe)
+    except Exception:
+        pass
+    try:
+        with open("/proc/%d/comm" % int(pid), "r") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def _x11_place(w, atoms):
+    from Xlib import Xatom
+    try:
+        g = w.get_geometry()
+        at = dpy().screen().root.translate_coords(w, 0, 0)
+        ex = xprop(w, atoms["_GTK_FRAME_EXTENTS"], Xatom.CARDINAL)
+        if not ex:
+            ex = xprop(w, atoms["_NET_FRAME_EXTENTS"], Xatom.CARDINAL)
+        left, right, top, bottom = (list(ex) + [0, 0, 0, 0])[:4] if ex else (0, 0, 0, 0)
+        return [int(at.x + left), int(at.y + top), int(g.width - left - right), int(g.height - top - bottom)]
+    except Exception:
+        return [0, 0, 0, 0]
+
+
+def x11_windows():
+    from Xlib import X, Xatom
+    d = dpy()
+    root = d.screen().root
+    atoms = xatoms()
+    stack = xprop(root, atoms["_NET_CLIENT_LIST_STACKING"], Xatom.WINDOW) or []
+    out = []
+    for wid in reversed(list(stack)):
+        try:
+            w = d.create_resource_object("window", wid)
+            attrs = w.get_attributes()
+            if attrs.map_state != X.IsViewable or attrs.override_redirect:
+                continue
+            state = xprop(w, atoms["_NET_WM_STATE"], Xatom.ATOM) or []
+            state_names = []
+            for a in state:
+                try:
+                    state_names.append(d.get_atom_name(a).lower())
+                except Exception:
+                    pass
+            if "_net_wm_state_skip_taskbar" in state_names or "_net_wm_state_skip_pager" in state_names:
+                continue
+            pv = xprop(w, atoms["_NET_WM_PID"], Xatom.CARDINAL)
+            pid = int(pv[0]) if pv else 0
+            title = x_title(w, atoms)
+            prog = _program_of(pid)
+            if not prog:
+                cls = w.get_wm_class()
+                prog = (cls[1] if cls and len(cls) > 1 else "") or ""
+            if not title and not prog:
+                continue
+            out.append({
+                "window": "w:%d:%d" % (pid, int(wid)), "program": prog.lower(), "title": title,
+                "place": _x11_place(w, atoms), "inFront": False,
+                "minimised": "_net_wm_state_hidden" in state_names, "admin": False,
+            })
+        except Exception:
+            continue
+    if out:
+        out[0]["inFront"] = True
+    return out
+
+
+def hyprland_windows():
+    try:
+        raw = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=3)
+        clients = json.loads(raw.stdout or "[]")
+    except Exception as e:
+        raise RuntimeError("hyprctl couldn't list the windows: %s" % str(e)[:80])
+    out = []
+    for c in sorted(clients, key=lambda c: c.get("focusHistoryID", 9999)):
+        if c.get("mapped") is False:
+            continue
+        pid = int(c.get("pid") or 0)
+        addr = str(c.get("address") or "")
+        prog = _program_of(pid) or clean(c.get("class") or c.get("initialClass") or "")
+        at = c.get("at") or [0, 0]
+        size = c.get("size") or [0, 0]
+        out.append({"window": "w:%d:%s" % (pid, addr), "program": prog.lower(), "title": str(c.get("title") or ""), "place": [int(at[0]), int(at[1]), int(size[0]), int(size[1])], "inFront": len(out) == 0, "minimised": bool(c.get("hidden")), "admin": False})
+    return out
+
+
+def atspi_desktop():
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+    return Atspi, Atspi.get_desktop(0)
+
+
+def _role_name(o):
+    try:
+        return str(o.get_role_name() or "")
+    except Exception:
+        return ""
+
+
+def _state(o, name):
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+        return bool(o.get_state_set().contains(getattr(Atspi.StateType, name)))
+    except Exception:
+        return False
+
+
+def _ext(o):
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+        e = Atspi.Component.get_extents(o, Atspi.CoordType.SCREEN)
+        return [int(e.x), int(e.y), int(e.width), int(e.height)]
+    except Exception:
+        return [0, 0, 0, 0]
+
+
+def _app_for_pid(pid):
+    Atspi, desk = atspi_desktop()
+    for i in range(desk.get_child_count()):
+        app = desk.get_child_at_index(i)
+        try:
+            if int(app.get_process_id()) == int(pid):
+                return app
+        except Exception:
+            continue
+    return None
+
+
+def _app_for_window(win):
+    """The AT-SPI application and its top-level window node for a listed window."""
+    Atspi, desk = atspi_desktop()
+    tok = win["window"]
+    parts = tok.split(":")
+    pid = int(parts[1]) if len(parts) > 1 and parts[1].lstrip("-").isdigit() else 0
+    app = _app_for_pid(pid) if pid else None
+    if app is None:
+        # fall back: match the window title among applications
+        for i in range(desk.get_child_count()):
+            a = desk.get_child_at_index(i)
+            for j in range(a.get_child_count()):
+                w = a.get_child_at_index(j)
+                if _role_name(w) in ("frame", "window", "dialog") and clean(w.get_name()) == clean(win.get("title")):
+                    return a, w
+        return None, None
+    target = None
+    for j in range(app.get_child_count()):
+        w = app.get_child_at_index(j)
+        if _role_name(w) not in ("frame", "window", "dialog"):
+            continue
+        if clean(w.get_name()) == clean(win.get("title")):
+            target = w
+            break
+        if target is None:
+            target = w
+    return app, target
+
+
+def gnome_windows():
+    """GNOME on Wayland gives no list of windows: take the top windows from AT-SPI."""
+    Atspi, desk = atspi_desktop()
+    out = []
+    for i in range(desk.get_child_count()):
+        app = desk.get_child_at_index(i)
+        try:
+            pid = int(app.get_process_id())
+        except Exception:
+            pid = 0
+        prog = _program_of(pid) or clean(app.get_name())
+        for j in range(app.get_child_count()):
+            w = app.get_child_at_index(j)
+            if _role_name(w) not in ("frame", "window", "dialog"):
+                continue
+            name = str(w.get_name() or "")
+            if not name:
+                continue
+            place = _ext(w)
+            out.append({"window": "a:%d:%d" % (pid, j), "program": prog.lower(), "title": name, "place": [0, 0, place[2], place[3]], "inFront": len(out) == 0, "minimised": not _state(w, "SHOWING"), "admin": False})
+    return out
+
+
+def list_windows():
+    st = status()
+    disp = st["display"]
+    if disp == "x11":
+        return x11_windows()
+    if disp == "hyprland":
+        return hyprland_windows()
+    if disp in ("gnome", "wayland"):
+        return gnome_windows()
+    return []
+
+
+# ── AT-SPI look and steps ────────────────────────────────────────────────────
+
+_A11Y_PREV = None
+
+
+def _a11y_set(enabled):
+    global _A11Y_PREV
+    try:
+        import dbus
+        address = dbus.SessionBus().call_blocking("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", "", (), timeout=1.0)
+        bus = dbus.bus.BusConnection(address)
+        obj = bus.get_object("org.a11y.Status", "/org/a11y/bus")
+        props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+        if _A11Y_PREV is None:
+            try:
+                _A11Y_PREV = bool(props.Get("org.a11y.Status", "IsEnabled", timeout=1.0))
+            except Exception:
+                _A11Y_PREV = False
+        props.Set("org.a11y.Status", "IsEnabled", dbus.Boolean(bool(enabled)), timeout=1.0)
+    except Exception:
+        pass
+
+
+def _a11y_restore():
+    global _A11Y_PREV
+    if _A11Y_PREV is not None:
+        _a11y_set(_A11Y_PREV)
+        _A11Y_PREV = None
+
+
+def _id_of(pid, indices):
+    return "%d:%s" % (pid, ".".join(str(i) for i in indices))
+
+
+def _resolve(ctrl_id):
+    """The AT-SPI object for an id written by _id_of."""
+    parts = str(ctrl_id).split(":", 1)
+    if len(parts) != 2 or not parts[0].isdigit():
+        return None
+    pid = int(parts[0])
+    idx = [int(x) for x in parts[1].split(".") if x != ""]
+    try:
+        Atspi, desk = atspi_desktop()
+        app = _app_for_pid(pid)
+        if app is None:
+            return None
+        o = app
+        for i in idx:
+            if i < 0 or i >= o.get_child_count():
+                return None
+            o = o.get_child_at_index(i)
+            if o is None:
+                return None
+        return o
+    except Exception:
+        return None
+
+
+def _attrs(o):
+    try:
+        a = o.get_attributes()
+        return {str(k).lower(): v for k, v in (a.items() if hasattr(a, "items") else [])}
+    except Exception:
+        return {}
+
+
+def _text_of(o):
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+        return str(Atspi.Text.get_text(o, 0, -1))
+    except Exception:
+        return ""
+
+
+def _control(o, pid, indices, frame):
+    role_name = _role_name(o)
+    if not _state(o, "SHOWING") or not _state(o, "VISIBLE"):
+        return None
+    if role_name in ("password text",):
+        role = "field"
+        secret = True
+    elif role_name in ("entry",):
+        role = "field"
+        secret = False
+    elif role_name in ("text",):
+        editable = _state(o, "EDITABLE")
+        role = "field" if editable else "text"
+        secret = False
+    elif role_name in ROLES:
+        role = ROLES[role_name]
+        secret = False
+    else:
+        return None
+    if role == "text":
+        return None
+    name = str(o.get_name() or "")
+    if len(name) > 96 or PRIVATE.search(name):
+        return None
+    attrs = _attrs(o)
+    ext = _ext(o)
+    rel = [ext[0] - frame[0], ext[1] - frame[1], ext[2], ext[3]]
+    if rel[2] <= 0 or rel[3] <= 0:
+        return None
+    enabled = _state(o, "ENABLED") or _state(o, "SENSITIVE")
+    value = None
+    if role == "field" and not secret:
+        value = _text_of(o)
+    can = []
+    if role in ("button", "link", "check", "radio", "tab", "menu", "item", "combo", "slider"):
+        can = ["press"]
+    if role == "field":
+        can = ["press", "fill"]
+    if role == "check":
+        value = _state(o, "CHECKED")
+    if role == "radio":
+        value = _state(o, "CHECKED")
+    if role == "tab":
+        value = _state(o, "SELECTED")
+    return {
+        "id": _id_of(pid, indices), "role": role, "name": name if role != "field" else (name or attrs.get("placeholder-text", "") or ""),
+        "hint": _attrs(o).get("placeholder-text", "") or (str(o.get_description()) if o.get_description() else ""),
+        "key": attrs.get("id", ""), "value": None if secret else value,
+        "place": rel, "on": bool(enabled), "focused": _state(o, "FOCUSED"), "secret": secret, "can": can,
+    }
+
+
+def _walk_controls(win_node, pid, frame, most, deadline, hidden):
+    Atspi, desk = atspi_desktop()
+    found = []
+    more_count = 0
+    nodes = 0
+    truncated = False
+    stack = []
+    # indices start from the app: window is app child j; we record its index in the parent
+    try:
+        wj = win_node.get_index_in_parent()
+    except Exception:
+        wj = 0
+    start_idx = [wj]
+    stack.append((win_node, start_idx))
+    while stack:
+        if time.monotonic() > deadline:
+            truncated = True
+            break
+        o, indices = stack.pop()
+        nodes += 1
+        if nodes > 6000:
+            truncated = True
+            break
+        if o is not win_node:
+            c = _control(o, pid, indices, frame)
+            if c is not None:
+                found.append(c)
+        # descend (DFS, children reversed so document order)
+        try:
+            n = o.get_child_count()
+        except Exception:
+            n = 0
+        kids = []
+        for i in range(n):
+            ch = o.get_child_at_index(i)
+            if ch is not None and _state(ch, "SHOWING"):
+                kids.append((ch, indices + [i]))
+        for k in reversed(kids):
+            stack.append(k)
+    priority = {"field": 0, "button": 1, "link": 2, "check": 3, "radio": 4, "tab": 5, "combo": 6, "item": 7, "menu": 8, "slider": 9, "text": 10, "document": 11, "picture": 12}
+    found.sort(key=lambda c: (priority.get(c["role"], 20), c["place"][1], c["place"][0]))
+    more = max(0, len(found) - most)
+    controls = found[:most]
+    if truncated:
+        more = max(1, more)
+    return controls, more
+
+
+def _frame_of(win):
+    tok = win["window"]
+    if tok.startswith("a:"):
+        return [0, 0]
+    if status()["display"] == "x11":
+        try:
+            from Xlib import Xatom, X
+            d = dpy()
+            atoms = xatoms()
+            wid = int(tok.split(":")[-1])
+            w = d.create_resource_object("window", wid)
+            place = _x11_place(w, atoms)
+            return [place[0], place[1]]
+        except Exception:
+            return [win["place"][0], win["place"][1]]
+    return [win["place"][0], win["place"][1]]
+
+
+def look(job):
+    win = next((w for w in list_windows() if w["window"] == job.get("window")), None)
+    if win is None:
+        return {"ok": False, "reason": "window_closed", "detail": "That window is not open any more."}
+    hidden = bool(job.get("hidden"))
+    if hidden:
+        _a11y_set(True)
+    most = max(1, min(int(job.get("most") or 200), 400))
+    deadline = time.monotonic() + 3.0
+    app = None
+    wnode = None
+    try:
+        app, wnode = _app_for_window(win)
+    except Exception as e:
+        return {"ok": False, "reason": "failed", "detail": "AT-SPI couldn't be asked: %s" % str(e)[:120]}
+    if wnode is None:
+        if hidden:
+            time.sleep(1.0)
+            try:
+                app, wnode = _app_for_window(win)
+            except Exception:
+                wnode = None
+        if wnode is None:
+            return {"ok": False, "reason": "no_way", "detail": "This window doesn't show its controls through the accessibility service."}
+    pid = int(win["window"].split(":")[1]) if win["window"].split(":")[1].isdigit() else 0
+    frame = _frame_of(win)
+    controls = []
+    more = 0
+    tries = 0
+    while True:
+        controls, more = _walk_controls(wnode, pid, frame, most, deadline, hidden)
+        tries += 1
+        if controls or not hidden or tries >= 3 or time.monotonic() > deadline:
+            break
+        time.sleep(0.6)
+    detail = ""
+    if job.get("picture"):
+        detail = "Pictures aren't available from the Linux helper yet."
+    return {"ok": True, "window": win, "controls": controls, "more": more, "picture": None, "detail": detail}
+
+
+def _fit(old, new):
+    if new is None:
+        return False
+    if old.get("role") != new.get("role") or clean(old.get("name")) != clean(new.get("name")):
+        return False
+    p, q = old.get("place") or [0, 0, 0, 0], new.get("place") or [0, 0, 0, 0]
+    return all(abs(int(p[i]) - int(q[i])) <= 8 for i in range(4))
+
+
+def _stop(job):
+    return bool(job.get("stop")) and os.path.exists(job["stop"])
+
+
+def _idle_ms():
+    """How long since the last real key or mouse input, in ms; None if unknown.
+
+    python-xlib carries the MIT-SCREEN-SAVER request itself, so libXss.so isn't
+    needed. The ctypes path stays as a fallback for a system whose python-xlib
+    has no screensaver module.
+    """
+    try:
+        info = dpy().screen().root.screensaver_query_info()
+        return int(info.idle)
+    except Exception:
+        pass
+    try:
+        x11 = ctypes.CDLL("libX11.so.6")
+        xss = ctypes.CDLL("libXss.so.1")
+        x11.XOpenDisplay.restype = c_void_p
+        x11.XOpenDisplay.argtypes = [c_char_p]
+        x11.XDefaultRootWindow.restype = c_ulong
+        x11.XDefaultRootWindow.argtypes = [c_void_p]
+        xss.XScreenSaverAllocInfo.restype = c_void_p
+
+        class Info(Structure):
+            _fields_ = [("window", c_ulong), ("state", c_int), ("kind", c_int), ("til_or_since", c_ulong), ("idle", c_ulong), ("eventMask", c_ulong)]
+
+        d = x11.XOpenDisplay(None)
+        if not d:
+            return None
+        info = xss.XScreenSaverAllocInfo()
+        xss.XScreenSaverQueryInfo.argtypes = [c_void_p, c_ulong, c_void_p]
+        ok = xss.XScreenSaverQueryInfo(d, x11.XDefaultRootWindow(d), info)
+        idle = ctypes.cast(info, POINTER(Info)).contents.idle if ok else None
+        x11.XCloseDisplay(d)
+        return int(idle) if idle is not None else None
+    except Exception:
+        return None
+
+
+def _active_window():
+    try:
+        from Xlib import Xatom
+        d = dpy()
+        root = d.screen().root
+        atoms = xatoms()
+        v = xprop(root, atoms["_NET_ACTIVE_WINDOW"], Xatom.WINDOW)
+        return int(v[0]) if v else 0
+    except Exception:
+        return 0
+
+
+def _set_active(wid):
+    try:
+        from Xlib import X, display, protocol
+        d = dpy()
+        root = d.screen().root
+        atom = d.intern_atom("_NET_ACTIVE_WINDOW")
+        ev = protocol.event.ClientMessage(window=wid, client_type=atom, data=(32, [2, X.CurrentTime, 0, 0, 0]))
+        root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+        d.sync()
+        return True
+    except Exception:
+        return False
+
+
+def _core_focus_id():
+    """The core keyboard focus, read on the normal Xlib connection.
+
+    The connection that made the second master (XISetClientPointer) gets its
+    own view from XGetInputFocus: it reports the window that master focused.
+    A normal connection still sees the user's focus. Everything that asks
+    where the USER is (user_active, frontStayed, restoring the focus) reads
+    here, never from the master's connection and never from the title-bar
+    marker.
+    """
+    try:
+        f = dpy().get_input_focus().focus
+        return int(f.id) if hasattr(f, "id") else int(f)
+    except Exception:
+        return 0
+
+
+def _focus_in(wid):
+    """Is the core focus the window wid or a child of it (toolkit entry, etc.)?"""
+    wid = int(wid)
+    f = _core_focus_id()
+    if f in (0, 1):
+        return False
+    try:
+        d = dpy()
+        w = d.create_resource_object("window", f)
+        for _ in range(16):
+            if int(w.id) == wid:
+                return True
+            tree = w.query_tree()
+            parent = tree.parent
+            if parent is None or int(parent.id) == int(tree.root.id):
+                return False
+            w = d.create_resource_object("window", int(parent.id))
+    except Exception:
+        return False
+    return False
+
+
+def _window_of(wid):
+    """The client window (from the window list) that contains wid, else None."""
+    if int(wid) in (0, 1):
+        return None
+    try:
+        d = dpy()
+        ids = {_x_window_id(x["window"]) for x in list_windows() if str(x.get("window", "")).startswith("w:")}
+        w = d.create_resource_object("window", int(wid))
+        for _ in range(16):
+            if int(w.id) in ids:
+                return int(w.id)
+            tree = w.query_tree()
+            parent = tree.parent
+            if parent is None or int(parent.id) == int(tree.root.id):
+                return None
+            w = d.create_resource_object("window", int(parent.id))
+    except Exception:
+        return None
+    return None
+
+
+def _snapshot():
+    """Core focus, stacking, title-bar marker and pointer, read without touching anything."""
+    try:
+        d = dpy()
+        atoms = xatoms()
+        root = d.screen().root
+        st = xprop(root, atoms["_NET_CLIENT_LIST_STACKING"])
+        act = xprop(root, atoms["_NET_ACTIVE_WINDOW"])
+        q = root.query_pointer()
+        return {
+            "focus": _core_focus_id(),
+            "stack": [int(x) for x in st] if st is not None else [],
+            "active": int(act[0]) if act else 0,
+            "pointer": [int(q.root_x), int(q.root_y)],
+        }
+    except Exception:
+        return {"focus": 0, "stack": [], "active": 0, "pointer": None}
+
+
+def _ask_active(wid):
+    """One _NET_ACTIVE_WINDOW client message for wid, source 2 (a pager), with a
+    real server timestamp (from a PropertyNotify on our own little window)."""
+    try:
+        from Xlib import X, Xatom, display as xdisplay, protocol
+        d = xdisplay.Display()
+        root = d.screen().root
+        ts = 0
+        try:
+            lwin = root.create_window(0, 0, 1, 1, 0, d.screen().root_depth, X.InputOutput, X.CopyFromParent, event_mask=X.PropertyChangeMask)
+            lwin.change_property(d.intern_atom("_SKYWAKE_TIME"), Xatom.STRING, 8, b"x")
+            d.sync()
+            end = time.monotonic() + 1.0
+            while time.monotonic() < end and not ts:
+                while d.pending_events():
+                    ev = d.next_event()
+                    if ev.type == X.PropertyNotify:
+                        ts = int(ev.time)
+                if not ts:
+                    time.sleep(0.02)
+        except Exception:
+            ts = 0
+        ev = protocol.event.ClientMessage(window=int(wid), client_type=d.intern_atom("_NET_ACTIVE_WINDOW"), data=(32, [2, ts, 0, 0, 0]))
+        root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+        d.sync()
+        d.close()
+        return True
+    except Exception:
+        return False
+
+
+def _set_input_focus(wid):
+    """XSetInputFocus(wid, RevertToParent, CurrentTime) on a normal connection."""
+    try:
+        from Xlib import X
+        d = dpy()
+        d.set_input_focus(int(wid), X.RevertToParent, X.CurrentTime)
+        d.sync()
+        return True
+    except Exception:
+        return False
+
+
+def _lower_below(target_wid, user_wid):
+    """Put the target's frame right below the user's frame (XConfigureWindow, Below)."""
+    try:
+        from Xlib import X
+        d = dpy()
+
+        def frame(wid):
+            w = d.create_resource_object("window", int(wid))
+            for _ in range(16):
+                tree = w.query_tree()
+                if int(tree.parent.id) == int(tree.root.id):
+                    return w
+                w = d.create_resource_object("window", int(tree.parent.id))
+            return None
+
+        tf, uf = frame(target_wid), frame(user_wid)
+        if tf is None or uf is None:
+            return False
+        tf.configure(stack_mode=X.Below, sibling=uf)
+        d.sync()
+        time.sleep(0.15)
+        return True
+    except Exception:
+        return False
+
+
+def _user_active(win, job):
+    if status()["display"] != "x11" or not win["window"].startswith("w:"):
+        return None
+    wid = int(win["window"].split(":")[-1])
+    # Which window the user is in is the core keyboard focus, read BEFORE the
+    # master touches anything. The title-bar marker moves to the target when
+    # the master focuses it; trusting it would see ourselves as the user.
+    if not _focus_in(wid):
+        return None
+    quiet = int(job.get("quietMs") or 2000)
+    wait_ms = max(0, int(job.get("waitQuietMs") or 0))
+    idle = _idle_ms()
+    if idle is None or idle >= quiet:
+        return None
+    end = time.monotonic() + wait_ms / 1000.0
+    while time.monotonic() < end:
+        time.sleep(0.1)
+        idle = _idle_ms()
+        if idle is None or idle >= quiet:
+            return None
+    return {"ok": False, "reason": "user_active", "detail": "You are working in that window. Nothing was touched."}
+
+
+def _answer(job, result, base):
+    out = dict(base)
+    out.update(result)
+    out.setdefault("ok", False)
+    out["v"] = 2
+    out["id"] = job.get("id")
+    return out
+
+
+def _pick_action(o, press_only=False):
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+    try:
+        n = Atspi.Action.get_n_actions(o)
+    except Exception:
+        return None
+    names = []
+    for i in range(n):
+        try:
+            names.append(str(Atspi.Action.get_action_name(o, i)).lower())
+        except Exception:
+            names.append("")
+    for i, name in enumerate(names):
+        if name in ("click", "press", "activate", "toggle"):
+            return i
+    if not press_only and n == 1:
+        return 0
+    return None
+
+
+def step_direct(job, win, old, obj):
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+    do = job.get("do")
+    base = {"way": "direct", "flew": False, "at": None, "ms": 0}
+    if do == "fly":
+        return _answer(job, {"ok": True, "detail": "Nothing was touched. The pointer isn't drawn on Linux yet.", "did": False}, base)
+    if do == "click":
+        idx = _pick_action(obj)
+        if idx is None:
+            return _answer(job, {"ok": False, "reason": "no_way", "detail": "This control takes no press from the accessibility service."}, base)
+        try:
+            took = bool(Atspi.Action.do_action(obj, idx))
+        except Exception as e:
+            return _answer(job, {"ok": False, "reason": "no_way", "detail": "The press failed: %s" % str(e)[:80]}, base)
+        time.sleep(0.15)
+        return _answer(job, {"ok": bool(took), "did": bool(took), "detail": "pressed by the accessibility service" if took else "The accessibility service didn't take the press."}, base)
+    if do == "type":
+        if job.get("enter"):
+            return _answer(job, {"ok": False, "reason": "no_way", "detail": "Direct typing has no Enter here; the next way can try."}, base)
+        if old["role"] != "field":
+            return _answer(job, {"ok": False, "reason": "no_way", "detail": "That is not a field."}, base)
+        before = _text_of(obj)
+        text = str(job.get("text") or "")
+        clear = bool(job.get("clear"))
+        expected = text if clear else before + text
+        try:
+            if clear:
+                Atspi.EditableText.set_text_contents(obj, text)
+            else:
+                Atspi.EditableText.insert_text(obj, len(before), text, len(text))
+        except Exception as e:
+            return _answer(job, {"ok": False, "reason": "no_way", "detail": "The field took no text from the accessibility service: %s" % str(e)[:80]}, base)
+        end = time.monotonic() + 2.5
+        seen = None
+        while time.monotonic() < end:
+            seen = _text_of(obj)
+            if seen == expected:
+                break
+            time.sleep(0.08)
+        did = seen == expected
+        return _answer(job, {"ok": True, "did": did, "value": seen, "detail": "" if did else "The text didn't read back from the field."}, base)
+    if do == "press":
+        return _answer(job, {"ok": False, "reason": "no_way", "detail": "Direct key presses aren't available; the next way can try."}, base)
+    if do == "scroll":
+        try:
+            Atspi.Component.scroll_to(obj, Atspi.ScrollType.ANYWHERE) if hasattr(Atspi, "ScrollType") else None
+        except Exception:
+            pass
+        return _answer(job, {"ok": False, "reason": "no_way", "detail": "Direct scrolling isn't available; the next way can try."}, base)
+    return _answer(job, {"ok": False, "reason": "failed", "detail": "Unknown step."}, base)
+
+
+# ── X11 own way: an XInput2 master pair with its own XTEST pointer and keyboard ──
+
+class _AddMaster(Structure):
+    _fields_ = [("type", c_int), ("pad", c_int), ("name", c_char_p), ("send_core", c_int), ("enable", c_int)]
+
+
+class _RemoveMaster(Structure):
+    _fields_ = [("type", c_int), ("deviceid", c_int), ("return_mode", c_int), ("return_pointer", c_int), ("return_keyboard", c_int)]
+
+
+class _XIDeviceInfo(Structure):
+    _fields_ = [("deviceid", c_int), ("name", c_char_p), ("use", c_int), ("attachment", c_int), ("enabled", c_int), ("num_classes", c_int), ("classes", c_void_p)]
+
+
+# Xlib's default error handler exits the process on a BadWindow/BadMatch. A
+# window that vanished between the look and the key is an answer, not a crash.
+_XERR_CB = ctypes.CFUNCTYPE(c_int, c_void_p, c_void_p)(lambda d, e: 0)
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+
+
+class _Own:
+    """The second XInput2 master pair for ONE own step.
+
+    Created when the step starts, removed when it ends. Leftovers of a helper
+    that was killed are called "skywake-<pid>" and removed at the start of the
+    next own step once that pid is gone.
+    """
+
+    def __init__(self):
+        x = self.X11 = ctypes.CDLL("libX11.so.6")
+        self.XI = ctypes.CDLL("libXi.so.6")
+        self.XT = ctypes.CDLL("libXtst.so.6")
+        x.XOpenDisplay.restype = c_void_p
+        x.XOpenDisplay.argtypes = [c_char_p]
+        x.XCloseDisplay.argtypes = [c_void_p]
+        x.XSync.argtypes = [c_void_p, c_int]
+        x.XSetErrorHandler.argtypes = [c_void_p]
+        x.XSetErrorHandler.restype = c_void_p
+        x.XSetErrorHandler(ctypes.cast(_XERR_CB, c_void_p))
+        x.XStringToKeysym.restype = c_ulong
+        x.XStringToKeysym.argtypes = [c_char_p]
+        x.XKeysymToKeycode.restype = c_uint
+        x.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
+        x.XGetKeyboardMapping.restype = POINTER(c_ulong)
+        x.XGetKeyboardMapping.argtypes = [c_void_p, c_uint, c_int, POINTER(c_int)]
+        x.XDisplayKeycodes.argtypes = [c_void_p, POINTER(c_int), POINTER(c_int)]
+        x.XFree.argtypes = [c_void_p]
+        self.XI.XIQueryVersion.argtypes = [c_void_p, POINTER(c_int), POINTER(c_int)]
+        self.XI.XIChangeHierarchy.argtypes = [c_void_p, c_void_p, c_int]
+        self.XI.XIChangeHierarchy.restype = c_int
+        self.XI.XIQueryDevice.argtypes = [c_void_p, c_int, POINTER(c_int)]
+        self.XI.XIQueryDevice.restype = POINTER(_XIDeviceInfo)
+        self.XI.XIFreeDeviceInfo.argtypes = [POINTER(_XIDeviceInfo)]
+        self.XI.XISetClientPointer.argtypes = [c_void_p, c_ulong, c_int]
+        self.XI.XISetClientPointer.restype = c_int
+        self.XI.XISetFocus.argtypes = [c_void_p, c_int, c_ulong, c_ulong]
+        self.XI.XISetFocus.restype = c_int
+        self.XT.XTestFakeKeyEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
+        self.XT.XTestFakeButtonEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
+        self.XT.XTestFakeMotionEvent.argtypes = [c_void_p, c_int, c_int, c_int, c_ulong]
+        self.d = x.XOpenDisplay(None)
+        if not self.d:
+            raise RuntimeError("The X screen can't be reached.")
+        self.master = "skywake-" + str(os.getpid())
+        self.ptr = None
+        self.kbd = None
+        self._map = None
+
+    def _devices(self):
+        n = c_int()
+        arr = self.XI.XIQueryDevice(self.d, 0, byref(n))
+        out = []
+        for i in range(n.value):
+            d = arr[i]
+            out.append((int(d.deviceid), int(d.use), d.name.decode("utf-8", "replace") if d.name else ""))
+        self.XI.XIFreeDeviceInfo(arr)
+        return out
+
+    def _remove_master(self, ptr):
+        info = _RemoveMaster(2, int(ptr), 2, 0, 0)  # XIRemoveMaster, XIFloat
+        self.XI.XIChangeHierarchy(self.d, byref(info), 1)
+        self.X11.XSync(self.d, 0)
+        end = time.monotonic() + 0.8
+        while time.monotonic() < end:
+            if not any(i == int(ptr) for i, use, name in self._devices()):
+                return True
+            time.sleep(0.04)
+        return False
+
+    def _cleanup_leftovers(self):
+        """Remove "skywake-<pid>" masters whose helper is gone."""
+        devices = self._devices()
+        names = {i: name for i, use, name in devices}
+        done = set()
+        for i, use, name in devices:
+            m = re.match(r"^skywake-(\d+) (pointer|keyboard)$", name)
+            if not m:
+                continue
+            pid = int(m.group(1))
+            if pid == os.getpid() or _pid_alive(pid):
+                continue
+            ptr = next((j for j, nm in names.items() if nm == "skywake-%d pointer" % pid), None)
+            if ptr is None or ptr in done:
+                continue
+            done.add(ptr)
+            self._remove_master(ptr)
+
+    def begin(self):
+        """Make the second master pair and point this client's XTEST at it."""
+        mj, mn = c_int(2), c_int(2)
+        self.XI.XIQueryVersion(self.d, byref(mj), byref(mn))
+        self._cleanup_leftovers()
+        for i, use, name in self._devices():
+            if name == self.master + " pointer":
+                self._remove_master(i)
+        info = _AddMaster(1, 0, self.master.encode(), 1, 1)
+        self.XI.XIChangeHierarchy(self.d, byref(info), 1)
+        self.X11.XSync(self.d, 0)
+        ptrs, kbds = [], []
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            ds = self._devices()
+            ptrs = [i for i, use, name in ds if name == self.master + " pointer" and use == 1]
+            kbds = [i for i, use, name in ds if name == self.master + " keyboard" and use == 2]
+            if ptrs and kbds:
+                break
+            time.sleep(0.04)
+        if not ptrs or not kbds:
+            raise RuntimeError("The second pointer and keyboard couldn't be made.")
+        self.ptr, self.kbd = max(ptrs), max(kbds)
+        self.XI.XISetClientPointer(self.d, 0, self.ptr)
+        self.X11.XSync(self.d, 0)
+        return self.ptr, self.kbd
+
+    def open(self):
+        return self.ptr is not None
+
+    def end(self):
+        """Remove the master pair. Called at the end of every own step, also on error."""
+        if self.ptr is None:
+            return
+        ptr, self.ptr, self.kbd = self.ptr, None, None
+        try:
+            self._remove_master(ptr)
+        except Exception:
+            pass
+
+    def focus(self, window):
+        self.XI.XISetFocus(self.d, self.kbd, int(window), 0)
+        self.X11.XSync(self.d, 0)
+        time.sleep(0.08)
+
+    def click(self, x, y, button=1):
+        self.XT.XTestFakeMotionEvent(self.d, -1, int(x), int(y), 0)
+        self.X11.XSync(self.d, 0)
+        time.sleep(0.06)
+        self.XT.XTestFakeButtonEvent(self.d, button, 1, 0)
+        self.XT.XTestFakeButtonEvent(self.d, button, 0, 0)
+        self.X11.XSync(self.d, 0)
+        time.sleep(0.08)
+
+    def _mapping(self):
+        """keysym -> (keycode, mods) from the layout's first four columns."""
+        if self._map is not None:
+            return self._map
+        lo, hi = c_int(), c_int()
+        self.X11.XDisplayKeycodes(self.d, byref(lo), byref(hi))
+        per = c_int()
+        np = hi.value - lo.value + 1
+        arr = self.X11.XGetKeyboardMapping(self.d, lo.value, np, byref(per))
+        cols = int(per.value)
+        m = {}
+        for k in range(np):
+            row = [int(arr[k * cols + j]) for j in range(cols)]
+            for col, sym in enumerate(row[:4]):
+                if not sym:
+                    continue
+                mods = ((), ("shift",), ("altgr",), ("shift", "altgr"))[col]
+                cur = m.get(sym)
+                if cur is None or len(mods) < len(cur[1]):
+                    m[sym] = (lo.value + k, mods)
+        self.X11.XFree(arr)
+        self._map = m
+        return m
+
+    def _key(self, keysym):
+        got = self._mapping().get(int(keysym))
+        return got[0] if got else 0
+
+    def _modkey(self, name):
+        return {"shift": self._key(0xFFE1), "ctrl": self._key(0xFFE3), "altgr": self._key(0xFE03) or self._key(0xFF7E)}.get(name, 0)
+
+    def _chord(self, mods, kc):
+        down = [self._modkey(n) for n in mods]
+        down = [k for k in down if k]
+        for k in down:
+            self.XT.XTestFakeKeyEvent(self.d, int(k), 1, 0)
+        self.XT.XTestFakeKeyEvent(self.d, int(kc), 1, 0)
+        self.XT.XTestFakeKeyEvent(self.d, int(kc), 0, 0)
+        for k in reversed(down):
+            self.XT.XTestFakeKeyEvent(self.d, int(k), 0, 0)
+        self.X11.XSync(self.d, 0)
+        time.sleep(0.035)
+
+    def _unicode(self, cp):
+        """Ctrl+Shift+U, the hex digits, Space. GTK/Qt/Chromium toolkits read it."""
+        ctrl, shift = self._key(0xFFE3), self._key(0xFFE1)
+        u = self._key(ord("u"))
+        if not (ctrl and shift and u):
+            return False
+        self.XT.XTestFakeKeyEvent(self.d, ctrl, 1, 0)
+        self.XT.XTestFakeKeyEvent(self.d, shift, 1, 0)
+        self.XT.XTestFakeKeyEvent(self.d, u, 1, 0)
+        self.XT.XTestFakeKeyEvent(self.d, u, 0, 0)
+        self.XT.XTestFakeKeyEvent(self.d, shift, 0, 0)
+        self.XT.XTestFakeKeyEvent(self.d, ctrl, 0, 0)
+        self.X11.XSync(self.d, 0)
+        time.sleep(0.06)
+        for h in "%x" % int(cp):
+            got = self._mapping().get(ord(h))
+            if not got:
+                return False
+            self._chord(got[1], got[0])
+        space = self._key(0x20)
+        if not space:
+            return False
+        self.XT.XTestFakeKeyEvent(self.d, space, 1, 0)
+        self.XT.XTestFakeKeyEvent(self.d, space, 0, 0)
+        self.X11.XSync(self.d, 0)
+        time.sleep(0.05)
+        return True
+
+    def type(self, text):
+        for ch in text:
+            cp = ord(ch)
+            if cp < 0x20:
+                return False
+            if cp <= 0x7E:
+                got = self._mapping().get(cp)
+                if got is not None:
+                    self._chord(got[1], got[0])
+                    continue
+            if not self._unicode(cp):
+                return False
+        return True
+
+    def select_all(self):
+        ctrl = self._key(0xFFE3)
+        a = self._key(ord("a"))
+        if not (ctrl and a):
+            return False
+        self._chord(("ctrl",), a)
+        time.sleep(0.06)
+        return True
+
+    def key(self, name):
+        """One named key: enter, tab, escape, backspace, delete, space, arrows..."""
+        table = {
+            "enter": 0xFF0D, "tab": 0xFF09, "escape": 0xFF1B, "backspace": 0xFF08, "delete": 0xFFFF,
+            "space": 0x20, "up": 0xFF52, "down": 0xFF54, "left": 0xFF51, "right": 0xFF53,
+            "home": 0xFF50, "end": 0xFF57, "pageup": 0xFF55, "pagedown": 0xFF56,
+        }
+        ks = table.get(clean(name))
+        if ks is None:
+            if len(str(name)) == 1:
+                cp = ord(name)
+                if cp <= 0x7E:
+                    got = self._mapping().get(cp)
+                    if got is not None:
+                        self._chord(got[1], got[0])
+                        return True
+                return self._unicode(cp)
+            return False
+        kc = self._key(ks)
+        if not kc:
+            return False
+        self._chord((), kc)
+        return True
+
+    def close(self):
+        try:
+            self.end()
+            self.X11.XCloseDisplay(self.d)
+        except Exception:
+            pass
+
+
+_OWN = None
+
+
+def own():
+    global _OWN
+    if _OWN is None:
+        _OWN = _Own()
+    return _OWN
+
+
+def _x_window_id(token):
+    return int(token.split(":")[-1]) if token.startswith("w:") and token.split(":")[-1].isdigit() else 0
+
+
+def _title_of(wid):
+    try:
+        return next((w["title"] for w in list_windows() if _x_window_id(w["window"]) == int(wid)), "") or "that window"
+    except Exception:
+        return "that window"
+
+
+def _front_detail(post, pre, target):
+    """The title-bar marker moved to the target while focus and order stayed."""
+    try:
+        if post.get("active") == target and pre.get("user") not in (None, target) and _window_of(post.get("focus")) == pre.get("user"):
+            return "The title bar still calls \u201c%s\u201d active, but the keyboard focus and the window order stayed as they were." % _title_of(target)
+    except Exception:
+        pass
+    return ""
+
+
+def step_own(job, win, old, obj):
+    """One step by the second XInput2 master pair. See the file's top comment."""
+    base = {"way": "own", "flew": False, "at": None, "ms": 0}
+    if status()["display"] != "x11":
+        return _answer(job, {"ok": False, "reason": "no_way", "detail": "Keys for that window only need X11.", "frontStayed": True}, base)
+    o = own()
+    wid = _x_window_id(win["window"])
+    do = job.get("do")
+    frame = _frame_of(win)
+    place = old.get("place") or [0, 0, 0, 0]
+    sx = int(frame[0] + place[0] + place[2] / 2)
+    sy = int(frame[1] + place[1] + place[3] / 2)
+    pre = _snapshot()
+    pre["user"] = _window_of(pre["focus"])
+    pre["in_target"] = pre["user"] == wid
+    state = {"result": None, "took": False, "clicked": False}
+    try:
+        if do == "type":
+            import gi
+            gi.require_version("Atspi", "2.0")
+            from gi.repository import Atspi
+            text = str(job.get("text") or "")
+            clear = bool(job.get("clear"))
+            before = _text_of(obj)
+            # The field itself must say it has the focus (AT-SPI FOCUSED is the
+            # focus inside the program). When it already does, nothing is asked.
+            # Measured on GTK 3: grab_focus on a background window makes GTK ask
+            # the window manager for the front and moves the CORE focus. So it is
+            # only a fallback, and the user's core focus is put straight back.
+            cur = _resolve(old["id"])
+            focused = cur is not None and _state(cur, "FOCUSED")
+            if not focused:
+                try:
+                    Atspi.Component.grab_focus(obj)
+                except Exception:
+                    pass
+                end = time.monotonic() + 0.8
+                while time.monotonic() < end:
+                    cur = _resolve(old["id"])
+                    if cur is not None and _state(cur, "FOCUSED"):
+                        focused = True
+                        break
+                    time.sleep(0.06)
+                if focused and not pre["in_target"] and _core_focus_id() != pre["focus"]:
+                    _set_input_focus(pre["focus"] if pre.get("focus") not in (0, 1) else pre["user"])
+                    time.sleep(0.12)
+                    cur = _resolve(old["id"])
+                    back = _window_of(_core_focus_id()) == pre.get("user")
+                    focused = bool(cur is not None and _state(cur, "FOCUSED") and back)
+            if not focused:
+                state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": before}
+                return _own_finish(job, win, pre, state, o)
+            # Now, and only now, make the master and give it this window.
+            o.begin()
+            o.focus(wid)
+            cur = _resolve(old["id"])
+            if cur is None or not _state(cur, "FOCUSED"):
+                state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": before}
+                return _own_finish(job, win, pre, state, o)
+            ok = True
+            if clear and not text:
+                # clear: true with no text empties the field.
+                if not pre["in_target"] and _focus_in(wid):
+                    state["took"] = True
+                    state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": before}
+                    return _own_finish(job, win, pre, state, o)
+                o.select_all()
+                o.key("backspace")
+                seen = None
+                end = time.monotonic() + 2.5
+                while time.monotonic() < end:
+                    cur = _resolve(old["id"])
+                    seen = _text_of(cur) if cur is not None else None
+                    if seen is not None and not seen.strip():
+                        break
+                    time.sleep(0.08)
+                did = seen is not None and not seen.strip()
+                state["result"] = {"ok": ok, "did": did, "value": seen, "left": None, "detail": "" if did else "The field didn't become empty."}
+                return _own_finish(job, win, pre, state, o)
+            if clear:
+                o.select_all()
+            for i in range(0, len(text), 40):
+                if _stop(job):
+                    state["result"] = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped.", "value": before}
+                    return _own_finish(job, win, pre, state, o)
+                if not pre["in_target"] and _focus_in(wid):
+                    state["took"] = True
+                    state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": before}
+                    return _own_finish(job, win, pre, state, o)
+                cur = _resolve(old["id"])
+                if cur is None or not _state(cur, "FOCUSED"):
+                    ok = False
+                    break
+                if not o.type(text[i:i + 40]):
+                    ok = False
+                    break
+            end = time.monotonic() + 2.5
+            seen = None
+            while time.monotonic() < end:
+                cur = _resolve(old["id"])
+                seen = _text_of(cur) if cur is not None else None
+                if clear:
+                    good = seen == text if text else (seen is not None and not seen.strip())
+                else:
+                    good = seen is not None and text in seen and (seen != before or not text)
+                if good:
+                    break
+                time.sleep(0.08)
+            did = (seen == text if text else (seen is not None and not seen.strip())) if clear else (seen is not None and text in seen and (seen != before or not text))
+            left = None
+            if job.get("enter") and did and not _stop(job):
+                if not pre["in_target"] and _focus_in(wid):
+                    state["took"] = True
+                    state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": seen}
+                    return _own_finish(job, win, pre, state, o)
+                o.key("enter")
+                lend = time.monotonic() + 1.5
+                left = False
+                while time.monotonic() < lend:
+                    cur = _resolve(old["id"])
+                    now_text = _text_of(cur) if cur is not None else None
+                    if now_text is not None and text not in now_text:
+                        left = True
+                        break
+                    time.sleep(0.08)
+            state["result"] = {"ok": ok, "did": did, "value": seen, "left": left, "detail": "" if did else "The text didn't read back from the field."}
+            return _own_finish(job, win, pre, state, o)
+        if do == "click":
+            state["clicked"] = True
+            o.begin()
+            o.click(sx, sy)
+            time.sleep(0.25)
+            cur = _resolve(old["id"])
+            if cur is None:
+                state["result"] = {"ok": False, "reason": "changed", "detail": "The control isn't there any more."}
+                return _own_finish(job, win, pre, state, o)
+            if old["role"] == "check":
+                changed = bool(_state(cur, "CHECKED")) != bool(old.get("value"))
+                state["result"] = {"ok": True, "did": changed, "detail": "pressed with the second pointer" if changed else "The box didn't change."}
+                return _own_finish(job, win, pre, state, o)
+            before_c = _walk_controls(*_window_node(win), 80, time.monotonic() + 1.0, False)[0]
+            after_c = _walk_controls(*_window_node(win), 80, time.monotonic() + 1.0, False)[0]
+            sig = lambda cs: [(c["role"], c["name"], c.get("value")) for c in cs]
+            changed = sig(before_c) != sig(after_c)
+            state["result"] = {"ok": True, "did": changed, "detail": "clicked with the second pointer" if changed else "The click went in; nothing visibly changed."}
+            return _own_finish(job, win, pre, state, o)
+        state["result"] = {"ok": False, "reason": "no_way", "detail": "This step needs the front way on Linux."}
+        return _own_finish(job, win, pre, state, o)
+    except Exception as e:
+        state["result"] = {"ok": False, "reason": "failed", "did": False, "detail": "The second keyboard stumbled: %s" % str(e)[:100]}
+        return _own_finish(job, win, pre, state, o)
+
+
+def _own_finish(job, win, pre, state, o):
+    """Remove the master, put the user's focus back if it was lost, measure frontStayed."""
+    target = _x_window_id(win["window"])
+    try:
+        o.end()
+    except Exception:
+        pass
+    post = _snapshot()
+    post_user = _window_of(post["focus"])
+    extra = []
+    # The core focus stays the user's unless the user themselves moved into the
+    # target (our master never changes the core focus a normal connection sees).
+    # If it is lost (PointerRoot/None) or still on the target after the master
+    # is gone, put it back: _NET_ACTIVE_WINDOW first, XSetInputFocus second.
+    if pre.get("user") and not state.get("took") and post_user != pre["user"]:
+        if post_user is None or post_user == target:
+            _ask_active(pre["user"])
+            end = time.monotonic() + 0.35
+            while time.monotonic() < end and _window_of(_core_focus_id()) != pre["user"]:
+                time.sleep(0.04)
+            post = _snapshot()
+            post_user = _window_of(post["focus"])
+            if post_user != pre["user"]:
+                _set_input_focus(pre["focus"] if pre.get("focus") not in (0, 1) else pre["user"])
+                time.sleep(0.12)
+                post = _snapshot()
+                post_user = _window_of(post["focus"])
+            extra.append("The keyboard focus was put back into the user's window.")
+        # else: the user went to another window; touch nothing.
+    stack_same = post["stack"] == pre["stack"]
+    if not stack_same and pre.get("user") and not state.get("took") and pre["user"] != target:
+        # A click with the second pointer raised the target: put it below the
+        # user's window again (XConfigureWindow, sibling user's frame, Below).
+        if _lower_below(target, pre["user"]):
+            extra.append("The click raised the window; it was put back below the user's window.")
+            time.sleep(0.1)
+            post = _snapshot()
+            stack_same = post["stack"] == pre["stack"]
+    focus_stayed = (post_user == pre.get("user")) if pre.get("user") else True
+    if state.get("took"):
+        focus_stayed = False
+        extra.append("The user came into that window during the step.")
+    front_stayed = bool(focus_stayed and stack_same)
+    if front_stayed:
+        marker = _front_detail(post, pre, target)
+        if marker:
+            extra.append(marker)
+    result = dict(state.get("result") or {"ok": False, "reason": "failed", "detail": "The step gave no answer."})
+    if extra:
+        result["detail"] = (str(result.get("detail") or "") + " " + " ".join(extra)).strip()
+    result["frontStayed"] = front_stayed
+    return _answer(job, result, {"way": "own", "flew": False, "at": None, "ms": 0})
+
+
+def _window_node(win):
+    app, wnode = _app_for_window(win)
+    wj = 0
+    try:
+        wj = wnode.get_index_in_parent()
+    except Exception:
+        pass
+    pid = int(win["window"].split(":")[1]) if win["window"].split(":")[1].isdigit() else 0
+    return (wnode, pid, _frame_of(win)) if wnode is not None else (None, pid, [0, 0])
+
+
+def _front_ok(job):
+    return False
+
+
+# ── the helper loop ──────────────────────────────────────────────────────────
+
+def reply(msg):
+    sys.stdout.write(json.dumps(msg, ensure_ascii=True, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def handle(job):
+    mode = job.get("mode")
+    base = {"v": 2, "id": job.get("id"), "ok": False, "reason": None, "detail": ""}
+    if mode == "status":
+        s = status()
+        base.update({"ok": True, **s})
+        return base
+    if mode == "windows":
+        try:
+            ws = list_windows()
+            base.update({"ok": True, "windows": ws})
+            return base
+        except Exception as e:
+            base.update({"ok": False, "reason": "failed", "detail": str(e)[:160]})
+            return base
+    if mode in ("look", "step", "open"):
+        st = status()
+        if not st["ready"]:
+            ids = {m["id"] for m in st["missing"]}
+            base.update({"ok": False, "reason": "screen_locked" if "screen_locked" in ids else ("not_allowed" if "display" not in ids else "screen_locked"), "detail": "; ".join(m["say"] + " " + m["fix"] for m in st["missing"])[:300]})
+            return base
+    if mode == "look":
+        try:
+            res = look(job)
+        except Exception as e:
+            res = {"ok": False, "reason": "failed", "detail": str(e)[:160]}
+        base.update(res)
+        return base
+    if mode == "step":
+        return handle_step(job)
+    if mode == "open":
+        try:
+            res = open_program(job)
+        except Exception as e:
+            res = {"ok": False, "reason": "failed", "detail": str(e)[:160]}
+        base.update(res)
+        return base
+    base.update({"ok": False, "reason": "failed", "detail": "Unknown mode."})
+    return base
+
+
+def handle_step(job):
+    base = {"v": 2, "id": job.get("id"), "ok": False, "reason": None, "detail": "", "way": None, "did": False, "flew": False, "at": None, "ms": 0}
+    win = next((w for w in list_windows() if w["window"] == job.get("window")), None)
+    if win is None:
+        base.update({"ok": False, "reason": "window_closed", "detail": "That window is not open any more."})
+        return base
+    if _stop(job):
+        base.update({"ok": False, "reason": "stopped", "detail": "It was stopped."})
+        return base
+    active = _user_active(win, job)
+    if active:
+        base.update(active)
+        return base
+    control = job.get("control")
+    mode = job.get("do")
+    if mode == "fly":
+        base.update({"ok": True, "way": "own", "did": False, "detail": "Nothing was touched. The pointer isn't drawn on Linux yet."})
+        return base
+    if not control:
+        base.update({"ok": False, "reason": "changed", "detail": "No control was named for this step."})
+        return base
+    obj = _resolve(control.get("id"))
+    if obj is None:
+        base.update({"ok": False, "reason": "changed", "detail": "The control isn't there any more."})
+        return base
+    pid = int(win["window"].split(":")[1]) if win["window"].split(":")[1].isdigit() else 0
+    frame = _frame_of(win)
+    cur = _control(obj, pid, [int(x) for x in str(control.get("id")).split(":")[1].split(".")], frame) if str(control.get("id")).split(":")[1].replace(".", "").isdigit() else None
+    if cur is None or not _fit(control, cur):
+        base.update({"ok": False, "reason": "changed", "detail": "The control moved or changed since the look."})
+        return base
+    ways = job.get("ways") or (["direct", "own", "front"] if status()["display"] == "x11" else ["direct", "front"])
+    starts = time.monotonic()
+    last = None
+    for way in ways:
+        if _stop(job):
+            base.update({"ok": False, "reason": "stopped", "detail": "It was stopped."})
+            return base
+        if way == "direct":
+            r = step_direct(job, win, cur, obj)
+        elif way == "own" and status()["display"] == "x11":
+            r = step_own(job, win, cur, obj)
+        elif way == "front":
+            r = step_front(job, win, cur, obj)
+        else:
+            continue
+        last = r
+        r["ms"] = int((time.monotonic() - starts) * 1000)
+        if r.get("ok") and r.get("did"):
+            return r
+        if r.get("ok") and mode == "fly":
+            return r
+    if last is None:
+        base.update({"ok": False, "reason": "no_way", "detail": "No way to do that step is available on this Linux PC."})
+        return base
+    last.setdefault("v", 2)
+    last.setdefault("id", job.get("id"))
+    return last
+
+
+def step_front(job, win, old, obj):
+    base = {"way": "front", "flew": False, "at": None, "ms": 0}
+    disp = status()["display"]
+    if disp != "x11":
+        return _answer(job, {"ok": False, "reason": "no_way", "detail": "The front way on Wayland isn't wired in this build yet."}, base)
+    wid = _x_window_id(win["window"])
+    previous = _active_window()
+    for round_no in range(3):
+        _set_active(wid)
+        time.sleep(0.35)
+        if _active_window() == wid:
+            break
+    else:
+        return _answer(job, {"ok": False, "reason": "not_in_front", "detail": "The system kept the window in the background."}, base)
+    # prove the focus: AT-SPI says the control has the focus (re-read after activation)
+    focused = False
+    end = time.monotonic() + 0.8
+    while time.monotonic() < end:
+        cur = _resolve(old["id"])
+        if cur is not None and _state(cur, "FOCUSED"):
+            focused = True
+            break
+        time.sleep(0.08)
+    do = job.get("do")
+    ans = None
+    try:
+        if do == "click":
+            if not focused:
+                cur = _resolve(old["id"])
+                if old["role"] == "field":
+                    return _answer(job, {"ok": False, "reason": "no_way", "detail": "the box didn't take the focus"}, base)
+            sx, sy = _centre(win, old)
+            ret = subprocess.run(["xdotool", "mousemove", "--sync", str(sx), str(sy), "click", "1"], capture_output=True, text=True, timeout=5)
+            ans = {"ok": ret.returncode == 0, "did": ret.returncode == 0, "detail": "clicked with the front way"}
+        elif do == "type":
+            if job.get("enter"):
+                pass
+            text = str(job.get("text") or "")
+            before = _text_of(obj)
+            # Click the field to make sure it has the focus (only our target window is in front).
+            sx, sy = _centre(win, old)
+            subprocess.run(["xdotool", "mousemove", "--sync", str(sx), str(sy), "click", "1"], capture_output=True, text=True, timeout=5)
+            time.sleep(0.2)
+            cur = _resolve(old["id"])
+            if cur is None or not _state(cur, "FOCUSED"):
+                return _answer(job, {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus"}, base)
+            ok = True
+            for i in range(0, len(text), 40):
+                if _stop(job):
+                    return _answer(job, {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped."}, base)
+                if _active_window() != wid:
+                    return _answer(job, {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed."}, base)
+                r = subprocess.run(["xdotool", "type", "--delay", "20", text[i:i + 40]], capture_output=True, text=True, timeout=10)
+                if r.returncode != 0:
+                    ok = False
+                    break
+            expected = text if job.get("clear") else before + text
+            if job.get("clear") and text:
+                # xdotool typed after the field's cursor; read back and accept only if it matches.
+                expected = text
+            end = time.monotonic() + 2.5
+            seen = None
+            while time.monotonic() < end:
+                cur = _resolve(old["id"])
+                seen = _text_of(cur) if cur is not None else None
+                if seen == expected:
+                    break
+                time.sleep(0.08)
+            did = seen == expected
+            if job.get("enter") and did and not _stop(job):
+                if _active_window() != wid:
+                    return _answer(job, {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent."}, base)
+                subprocess.run(["xdotool", "key", "Return"], capture_output=True, text=True, timeout=5)
+            ans = {"ok": ok, "did": did, "value": seen, "detail": "" if did else "The text didn't read back from the field."}
+        elif do == "press":
+            key = _key_of(job.get("key"))
+            if not key:
+                ans = {"ok": False, "reason": "no_way", "did": False, "detail": "That key isn't known."}
+            else:
+                subprocess.run(["xdotool", "key", key], capture_output=True, text=True, timeout=5)
+                ans = {"ok": True, "did": True, "detail": "sent, not seen"}
+        else:
+            ans = {"ok": False, "reason": "no_way", "did": False, "detail": "This step isn't available with the front way."}
+    except Exception as e:
+        ans = {"ok": False, "reason": "failed", "did": False, "detail": str(e)[:100]}
+    finally:
+        if previous and previous != wid:
+            _set_active(previous)
+            time.sleep(0.1)
+    gave = previous == 0 or _active_window() == previous
+    out = _answer(job, ans, base)
+    out["frontStayed"] = False
+    out["gaveBack"] = gave
+    return out
+
+
+def _centre(win, old):
+    fr = _frame_of(win)
+    p = old.get("place") or [0, 0, 0, 0]
+    return int(fr[0] + p[0] + p[2] / 2), int(fr[1] + p[1] + p[3] / 2)
+
+
+def _key_of(key):
+    k = clean(key)
+    if not k:
+        return None
+    parts = k.split("+")
+    names = [MODS.get(p, p) for p in parts]
+    table = {"enter": "Return", "escape": "Escape", "tab": "Tab", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "pageup": "Prior", "pagedown": "Next", "home": "Home", "end": "End", "backspace": "BackSpace", "delete": "Delete", "space": "space"}
+    return "+".join(table.get(n, n) for n in names)
+
+
+def open_program(job):
+    program = str(job.get("program") or "").strip()
+    if not program:
+        return {"ok": False, "reason": "failed", "detail": "No program was named."}
+    before = list_windows()
+    before_ids = {w["window"] for w in before}
+    active = _active_window() if status()["display"] == "x11" else 0
+    cmd = _command_for(program)
+    if not cmd:
+        return {"ok": False, "reason": "failed", "detail": "No program named %s is installed." % program}
+    args = list(job.get("args") or []) + ([str(job["target"])] if job.get("target") else [])
+    env = dict(os.environ)
+    env["DESKTOP_STARTUP_ID"] = ""
+    env.pop("WAYLAND_DISPLAY", None) if status()["display"] == "x11" else None
+    env["GDK_BACKEND"] = "x11" if status()["display"] == "x11" else env.get("GDK_BACKEND", "")
+    try:
+        proc = subprocess.Popen(cmd + args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception as e:
+        return {"ok": False, "reason": "failed", "detail": "The program didn't start: %s" % str(e)[:100]}
+    wait_ms = max(500, min(int(job.get("waitMs") or 15000), 30000))
+    end = time.monotonic() + wait_ms / 1000.0
+    name = clean(os.path.basename(program))
+    found = None
+    while time.monotonic() < end:
+        now = list_windows()
+        cand = [w for w in now if clean(w["program"]) == name or clean(w["program"]).startswith(name)]
+        new = [w for w in cand if w["window"] not in before_ids]
+        if new:
+            found = (new[0], True)
+            break
+        time.sleep(0.25)
+    if found is None:
+        now = list_windows()
+        cand = [w for w in now if clean(w["program"]) == name or clean(w["program"]).startswith(name)]
+        if cand:
+            found = (cand[0], False)
+    front_after = _active_window() if status()["display"] == "x11" else 0
+    front_stayed = active == 0 or front_after == active or front_after == 0
+    if active and front_after != active:
+        _set_active(active)
+        front_stayed = False
+    if found is None:
+        return {"ok": False, "reason": "window_closed", "detail": "The program started, but no window of it appeared."}
+    w, started = found
+    return {"ok": True, "window": w["window"], "started": started, "frontStayed": front_stayed}
+
+
+def _command_for(program):
+    # A .desktop file by that name, or a command on PATH.
+    p = clean(program)
+    dirs = [os.path.expanduser("~/.local/share/applications"), "/usr/share/applications", "/usr/local/share/applications"]
+    for d in dirs:
+        try:
+            for f in os.listdir(d):
+                if not f.endswith(".desktop"):
+                    continue
+                base = clean(f[:-8])
+                if base != p:
+                    continue
+                with open(os.path.join(d, f), "r", errors="replace") as fh:
+                    for line in fh:
+                        if line.startswith("Exec="):
+                            parts = [x for x in line[5:].strip().split() if not x.startswith("%")]
+                            if parts:
+                                return parts
+        except Exception:
+            continue
+    exe = shutil.which(program)
+    return [exe] if exe else None
+
+
+def main():
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            job = json.loads(line)
+        except Exception:
+            reply({"v": 2, "id": None, "ok": False, "reason": "failed", "detail": "That isn't a JSON line."})
+            continue
+        try:
+            reply(handle(job))
+        except Exception as e:
+            reply({"v": 2, "id": job.get("id") if isinstance(job, dict) else None, "ok": False, "reason": "failed", "detail": "SkyWake stumbled: %s" % str(e)[:160]})
+    _a11y_restore()
+    if _OWN is not None:
+        _OWN.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,371 @@
+/**
+ * Holds SkyWake's Linux hands (`lib/skywake/linux/`) to docs/skywake.md.
+ *
+ * Without SKYWAKE_LIVE=1 nothing real is started: status/helper are tested with
+ * a pretend `run`, and the sources are only read.
+ *
+ * With SKYWAKE_LIVE=1 (Ubuntu, X11 display, python3 with gi + Atspi, xdotool):
+ * the real helper answers status and windows, and a live check opens two GTK
+ * windows of its own. The user types in the front one before, during and after
+ * an `own` step that types into the one behind; the front window must keep
+ * every letter, the text must read back, and the core focus must be the user's
+ * again after the step and after the helper has ended.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createInterface } from "node:readline";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const HERE = join(ROOT, "lib", "skywake", "linux");
+const INDEX = join(HERE, "index.mjs");
+const LIVE = process.env.SKYWAKE_LIVE === "1";
+const mod = await import(pathToFileURL(INDEX).href);
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function missingOk(missing, label) {
+  assert.ok(Array.isArray(missing), `${label}: missing is a list`);
+  for (const item of missing) {
+    assert.equal(typeof item?.id, "string", `${label}: missing.id`);
+    assert.ok(item.id.length > 0, `${label}: missing.id is filled`);
+    assert.equal(typeof item?.say, "string", `${label}: missing.say`);
+    assert.ok(item.say.trim().length > 0, `${label}: missing.say is a sentence`);
+    assert.equal(typeof item?.fix, "string", `${label}: missing.fix`);
+    assert.ok(item.fix.trim().length > 0, `${label}: missing.fix says what to do`);
+  }
+}
+
+function fixedTrueHits(source) {
+  const hits = [];
+  const patterns = [
+    /\["flew"\]\s*=\s*true\b/g,
+    /\["did"\]\s*=\s*true\b/g,
+    /\["left"\]\s*=\s*true\b/g,
+    /\["frontStayed"\]\s*=\s*true\b/g,
+    /"flew"\s*:\s*true\b/g,
+    /"did"\s*:\s*true\b/g,
+    /"left"\s*:\s*true\b/g,
+    /"frontStayed"\s*:\s*true\b/g,
+    /\bfrontStayed\s*=\s*true\b/g,
+  ];
+  for (const pattern of patterns) for (const match of source.matchAll(pattern)) hits.push(match[0]);
+  return hits;
+}
+
+// ── the folder without a real helper ─────────────────────────────────────────
+
+test("linux: exports exactly system, status and helper", () => {
+  assert.deepEqual(Object.keys(mod).sort(), ["helper", "status", "system"]);
+  assert.equal(mod.system, "linux");
+  assert.equal(typeof mod.status, "function");
+  assert.equal(typeof mod.helper, "function");
+});
+
+test("linux: helper() returns python3 -I -u <skywake.py>, env {}, and carries no job", () => {
+  const spec = mod.helper({ env: { ...process.env } });
+  assert.equal(spec.command, "python3");
+  assert.deepEqual(spec.args, ["-I", "-u", join(HERE, "skywake.py")]);
+  assert.deepEqual(spec.env, {});
+  const blob = JSON.stringify(spec);
+  assert.equal(/"mode"\s*:\s*"(?:step|open|look|windows|status)"/.test(blob), false, "helper() carries a job");
+  for (const arg of spec.args) assert.equal(String(arg).includes("{"), false, "helper argument carries JSON");
+});
+
+test("linux: status() sends one status job through `run`, with the caller's env and timeout", async () => {
+  const calls = [];
+  const run = async (command, args, options) => {
+    calls.push({ command, args, options });
+    return { code: 0, stdout: `${JSON.stringify({ v: 2, id: "status", ok: true, ready: true, display: "x11", ways: ["direct", "own", "front"], missing: [] })}\n`, stderr: "", timedOut: false };
+  };
+  const env = { DISPLAY: ":99", XDG_SESSION_TYPE: "x11" };
+  const result = await mod.status({ run, env, timeoutMs: 4321 });
+  assert.deepEqual(result, { ready: true, display: "x11", ways: ["direct", "own", "front"], missing: [] });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, "python3");
+  assert.deepEqual(calls[0].args, mod.helper().args);
+  assert.equal(calls[0].options.timeoutMs, 4321);
+  assert.deepEqual(calls[0].options.env, env);
+  const lines = String(calls[0].options.input).split(/\r?\n/).filter(Boolean);
+  assert.equal(lines.length, 1, "status sends exactly one line");
+  const job = JSON.parse(lines[0]);
+  assert.equal(job.mode, "status");
+  assert.equal(job.v, 2);
+});
+
+test("linux: status() keeps every missing part (id, say, fix) and is not ready when one is there", async () => {
+  const missing = [
+    { id: "atspi", say: "The accessibility service is missing.", fix: "sudo apt install at-spi2-core python3-gi gir1.2-atspi-2.0" },
+    { id: "screen_locked", say: "The screen is locked.", fix: "Unlock the screen." },
+  ];
+  const run = async () => ({
+    code: 0,
+    stdout: `${JSON.stringify({ v: 2, id: "status", ok: true, ready: true, display: "gnome", ways: [], missing })}\n`,
+    stderr: "",
+    timedOut: false,
+  });
+  const result = await mod.status({ run, env: { ...process.env }, timeoutMs: 100 });
+  assert.equal(result.ready, false, "missing parts win over a hopeful ready");
+  assert.equal(result.display, "gnome");
+  assert.deepEqual(result.missing, missing);
+  missingOk(result.missing, "linux status");
+});
+
+test("linux: status() with no answer, half JSON, exit 1 or a time-out is ready false with helper_failed", async () => {
+  const cases = [
+    ["no answer", { code: 0, stdout: "", stderr: "", timedOut: false }],
+    ["half JSON", { code: 0, stdout: "{ \"ready\":", stderr: "", timedOut: false }],
+    ["exit 1", { code: 1, stdout: "", stderr: "helper failed", timedOut: false }],
+    ["time-out", { code: null, stdout: "", stderr: "", timedOut: true }],
+  ];
+  for (const [label, answer] of cases) {
+    const run = async () => answer;
+    const result = await mod.status({ run, env: { ...process.env }, timeoutMs: 50 });
+    assert.equal(result.ready, false, `${label}: ready is false`);
+    assert.equal(result.display, "none", `${label}: display is none`);
+    assert.deepEqual(result.ways, [], `${label}: no ways`);
+    missingOk(result.missing, `linux ${label}`);
+    assert.equal(result.missing[0].id, "helper_failed", `${label}: names the helper`);
+  }
+});
+
+test("linux: status() catches a run that throws, and never throws itself", async () => {
+  const run = async () => {
+    throw new Error("spawn python3 ENOENT");
+  };
+  const result = await mod.status({ run, env: { ...process.env }, timeoutMs: 50 });
+  assert.equal(result.ready, false);
+  assert.equal(result.missing[0].id, "helper_failed");
+  assert.ok(result.missing[0].fix.includes("python3"), "fix names python3");
+});
+
+test("linux: helper sources exist and never write a fixed true for flew, did, left or frontStayed", () => {
+  const files = readdirSync(HERE).filter((f) => /\.(py|mjs)$/i.test(f) && f !== "index.mjs");
+  assert.ok(files.includes("skywake.py"), "skywake.py is there");
+  for (const file of files) {
+    const hits = fixedTrueHits(readFileSync(join(HERE, file), "utf8"));
+    assert.deepEqual(hits, [], `${file} writes a fixed true: ${hits.join(", ")}`);
+  }
+  const py = readFileSync(join(HERE, "skywake.py"), "utf8");
+  assert.ok(py.includes("XIRemoveMaster") || py.includes("_RemoveMaster"), "the master pair is removed again");
+  assert.ok(py.includes("XISetFocus") || py.includes("XISetFocus"), "the master has its own focus");
+  assert.ok(py.includes("Atspi"), "AT-SPI is used");
+  assert.ok(/Ctrl\+Shift\+U|0xFFE3/.test(py), "unicode entry is present");
+});
+
+// ── live in Ubuntu on our own windows ────────────────────────────────────────
+
+const GTK_WINDOW = `import sys
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+name, out = sys.argv[1], sys.argv[2]
+open(out, "w").write("")
+win = Gtk.Window(title=name)
+win.set_default_size(420, 120)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+box.set_border_width(12)
+entry = Gtk.Entry()
+entry.set_placeholder_text("type here")
+box.pack_start(entry, False, False, 0)
+win.add(box)
+def dump(*_):
+    open(out, "w").write(entry.get_text())
+entry.connect("changed", dump)
+win.connect("destroy", Gtk.main_quit)
+win.show_all()
+win.present()
+dump()
+GLib.timeout_add(120, dump)
+Gtk.main()
+`;
+
+function liveTools() {
+  const py = spawnSync("python3", ["-c", "import gi; gi.require_version('Gtk','3.0'); gi.require_version('Atspi','2.0'); from gi.repository import Gtk, Atspi; print('ok')"], { encoding: "utf8" });
+  const xdo = spawnSync("xdotool", ["--version"], { encoding: "utf8" });
+  return { py: py.status === 0 && String(py.stdout).includes("ok"), xdotool: xdo.status === 0, display: Boolean(process.env.DISPLAY) };
+}
+
+test("live: status() says x11 with all three ways, and the helper answers one line per job", { skip: !LIVE, timeout: 30000 }, async (t) => {
+  const s = await mod.status({ env: { ...process.env }, timeoutMs: 15000 });
+  assert.equal(s.ready, true, `status: ${JSON.stringify(s)}`);
+  assert.equal(s.display, "x11");
+  assert.deepEqual(s.ways, ["direct", "own", "front"]);
+  assert.deepEqual(s.missing, []);
+
+  const h = mod.helper();
+  const child = spawn(h.command, h.args, { env: { ...process.env, ...h.env }, stdio: ["pipe", "pipe", "pipe"] });
+  const lines = createInterface({ input: child.stdout });
+  const queue = [];
+  lines.on("line", (line) => queue.push(line));
+  const ask = async (job) => {
+    child.stdin.write(`${JSON.stringify(job)}\n`);
+    const end = Date.now() + 8000;
+    while (Date.now() < end) {
+      if (queue.length) return JSON.parse(queue.shift());
+      await sleep(20);
+    }
+    throw new Error("helper gave no answer");
+  };
+  try {
+    const a = await ask({ v: 2, id: "s", mode: "status" });
+    assert.equal(a.ok, true);
+    assert.equal(a.display, "x11");
+    const b = await ask({ v: 2, id: "w", mode: "windows" });
+    assert.equal(b.ok, true);
+    assert.ok(Array.isArray(b.windows), "windows is a list");
+  } finally {
+    child.stdin.end();
+    child.kill();
+  }
+});
+
+test("live: the user types in the front GTK window while own types into the one behind", { skip: !LIVE, timeout: 90000 }, async (t) => {
+  const tools = liveTools();
+  if (!tools.py || !tools.xdotool || !tools.display) {
+    t.skip(`needs python3+gi, xdotool and an X11 DISPLAY (${JSON.stringify(tools)})`);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "skywake-live-"));
+  const winPy = join(dir, "win.py");
+  writeFileSync(winPy, GTK_WINDOW);
+  const aOut = join(dir, "a.txt");
+  const bOut = join(dir, "b.txt");
+  const env = { ...process.env, GDK_BACKEND: "x11" };
+  delete env.WAYLAND_DISPLAY;
+  const xdo = (args) => spawnSync("xdotool", args, { encoding: "utf8", env });
+  const procs = [];
+  let helper = null;
+  try {
+    const launch = (name, out) => {
+      const p = spawn("python3", [winPy, name, out], { env, stdio: "ignore" });
+      procs.push(p);
+      return p;
+    };
+    launch("SW20-LB", bOut);
+    await sleep(700);
+    launch("SW20-LA", aOut);
+    await sleep(1500);
+    for (const p of procs) assert.equal(p.exitCode, null, "a GTK window ended early (is an X11 DISPLAY there?)");
+
+    helper = spawn(mod.helper().command, mod.helper().args, { env: { ...process.env, ...mod.helper().env }, stdio: ["pipe", "pipe", "pipe"] });
+    const queue = [];
+    createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
+    let seq = 0;
+    const ask = async (job) => {
+      helper.stdin.write(`${JSON.stringify({ v: 2, id: `j${++seq}`, ...job })}\n`);
+      const end = Date.now() + 12000;
+      while (Date.now() < end) {
+        if (queue.length) return JSON.parse(queue.shift());
+        await sleep(20);
+      }
+      throw new Error("helper gave no answer");
+    };
+    const read = (file) => {
+      try {
+        return readFileSync(file, "utf8");
+      } catch {
+        return "";
+      }
+    };
+
+    const find = async (title) => {
+      const end = Date.now() + 12000;
+      while (Date.now() < end) {
+        const r = await ask({ mode: "windows" });
+        const w = (r.windows ?? []).find((x) => x.title === title);
+        if (w) return w;
+        await sleep(150);
+      }
+      throw new Error(`window ${title} did not appear`);
+    };
+    const A = await find("SW20-LA");
+    const B = await find("SW20-LB");
+    const widA = A.window.split(":").pop();
+    const aw = xdo(["windowactivate", "--sync", widA]);
+    assert.equal(aw.status, 0, `windowactivate: ${aw.stderr}`);
+    await sleep(500);
+    xdo(["key", "ctrl+a", "BackSpace"]);
+    xdo(["type", "--delay", "40", "before-"]);
+    await sleep(350);
+    assert.equal(read(aOut), "before-", "the user's letters reach the front window");
+
+    const look = await ask({ mode: "look", window: B.window, most: 50, hidden: false, picture: null });
+    assert.equal(look.ok, true, `look: ${JSON.stringify(look)}`);
+    const field = (look.controls ?? []).find((c) => c.role === "field");
+    assert.ok(field, "the GTK entry is found as a field");
+    assert.equal(field.secret, false);
+
+    const userText = "during-ABCDEFGHIJ-0123456789";
+    const typing = spawn("xdotool", ["type", "--delay", "75", userText], { env, stdio: "ignore" });
+    const typingDone = new Promise((done) => typing.on("exit", done));
+    await sleep(350);
+    const r = await ask({
+      mode: "step", do: "type", window: B.window,
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      text: " own-\u00e9", clear: false, enter: false, ways: ["own"], quietMs: 2000, waitQuietMs: 0,
+      stop: join(dir, "no-stop"), timeoutMs: 8000,
+    });
+    await typingDone;
+    await sleep(350);
+
+    assert.equal(r.ok, true, `own answer: ${JSON.stringify(r)}`);
+    assert.equal(r.way, "own");
+    assert.equal(r.did, true, "the text read back from B");
+    assert.equal(read(bOut), " own-\u00e9", "B has the accented text");
+    assert.equal(read(aOut), "before-" + userText, "the front window kept every letter typed during the step");
+    assert.equal(r.frontStayed, true, `frontStayed: ${JSON.stringify(r)}`);
+    assert.equal(r.flew, false, "the pointer is not drawn yet");
+
+    await sleep(200);
+    const focus = xdo(["getwindowfocus"]).stdout.trim();
+    assert.equal(focus, widA, "core focus is the user's window after the step");
+
+    const typing2 = spawn("xdotool", ["type", "--delay", "75", "again-"], { env, stdio: "ignore" });
+    const typing2Done = new Promise((done) => typing2.on("exit", done));
+    await sleep(250);
+    const r2 = await ask({
+      mode: "step", do: "type", window: B.window,
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      text: "fresh-\u00e9", clear: true, enter: false, ways: ["own"], quietMs: 2000, waitQuietMs: 0,
+      stop: join(dir, "no-stop"), timeoutMs: 8000,
+    });
+    await typing2Done;
+    await sleep(300);
+    assert.equal(r2.ok, true, `clear+type answer: ${JSON.stringify(r2)}`);
+    assert.equal(r2.did, true);
+    assert.equal(read(bOut), "fresh-\u00e9", "clear replaced B's text");
+    assert.equal(read(aOut), "before-" + userText + "again-", "the front window kept the letters during clear+type");
+
+    const helperDone = new Promise((done) => helper.on("exit", done));
+    helper.stdin.end();
+    const rc = await helperDone;
+    helper = null;
+    assert.equal(rc, 0, "the helper ended cleanly when its input closed");
+    xdo(["type", "--delay", "40", "end"]);
+    await sleep(350);
+    assert.equal(read(aOut), "before-" + userText + "again-end", "the front window gets the user's letters after the helper ended");
+    const focus2 = xdo(["getwindowfocus"]).stdout.trim();
+    assert.equal(focus2, widA, "core focus is still the user's window after the helper ended");
+  } finally {
+    for (const p of procs) {
+      try {
+        p.kill();
+      } catch {}
+    }
+    if (helper) {
+      try {
+        helper.kill();
+      } catch {}
+    }
+    await sleep(150);
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  }
+});
