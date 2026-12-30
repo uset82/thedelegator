@@ -43,6 +43,7 @@ import { createEngineEnvelope, dispatchEngineEnvelope, listenEngineNodeOnce } fr
 import { initDevice, pairDevice } from "../lib/device-transport.mjs";
 import { recordReceipt } from "../lib/receipts.mjs";
 import {
+  DEFERRED_RETRY_MS,
   REASONS,
   SILENT_AFTER_AWAKE_MS,
   TOOL_RUNNING_STUCK_MS,
@@ -1440,7 +1441,7 @@ test("SW20-04: the lock holds only while one try runs and is always released; bu
   assert.equal(second.reason, "busy");
   assert.equal(second.state, "deferred");
   assert.equal(second.busy, true);
-  assert.equal(second.nextTryAt, new Date(1_900_000_000_001).toISOString(), "busy means try again at the next look");
+  assert.equal(second.nextTryAt, new Date(1_900_000_000_001 + DEFERRED_RETRY_MS.busy).toISOString(), "busy means try again after two minutes");
   assert.equal(calls, 1, "the second call did not start another try");
   assert.equal(readWakeRecord(ctx, "opencode"), null, "busy writes no record while the first try is still running");
   release();
@@ -1457,7 +1458,7 @@ test("SW20-04: the lock holds only while one try runs and is always released; bu
   assert.equal(busy.ok, false);
   assert.equal(busy.reason, "busy");
   assert.equal(busy.state, "deferred");
-  assert.equal(busy.nextTryAt, new Date(1_900_000_100_000).toISOString());
+  assert.equal(busy.nextTryAt, new Date(1_900_000_100_000 + DEFERRED_RETRY_MS.busy).toISOString(), "busy waits two minutes");
   const rec = readWakeRecord(ctx, "opencode");
   assert.equal(rec.failedTries, 0, "busy does not count as a failed try");
 });
@@ -1539,7 +1540,7 @@ test("SW20-04: tries follow 1, 2, 5, 10 then every 15 minutes; one warning after
   assert.equal(wakeRetryDelayMs(99), 900_000);
 });
 
-test("SW20-04: non-counting reasons try at the next look; screen_locked retries after 5 minutes; off stays off", async (t) => {
+test("SW20-04: non-counting reasons wait (user_active 1m, busy/draft_waiting 2m, screen_locked 5m); off stays off", async (t) => {
   const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
   noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
   assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "Non-counting reasons task" });
@@ -1548,37 +1549,44 @@ test("SW20-04: non-counting reasons try at the next look; screen_locked retries 
   const t0 = Date.now() + 60_000;
   const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 15_000, engine });
 
-  // user_active: not counted as a failure, tried again at the next look (nextTryAt = now).
+  // user_active: not a failure and not a try; waits one minute.
   await run(t0);
   let rec = readWakeRecord(p.ctx, "ada");
   assert.equal(rec.state, "deferred");
   assert.equal(rec.reason, "user_active");
   assert.equal(rec.failedTries, 0);
-  assert.equal(rec.nextTryAt, new Date(t0).toISOString());
-  assert.equal((await run(t0 + 1)).woken.length, 1, "non-counting reason is tried again at the next look");
+  assert.equal(rec.tries, 0, "a deferral is no try");
+  assert.equal(rec.nextTryAt, new Date(t0 + DEFERRED_RETRY_MS.user_active).toISOString(), "user_active waits one minute");
+  assert.equal((await run(t0 + 1_000)).woken.length, 0, "not at the next pulse: one minute");
+  assert.equal((await run(t0 + 59_999)).woken.length, 0);
+  assert.equal((await run(t0 + 60_000)).woken.length, 1, "looks again after one minute");
   rec = readWakeRecord(p.ctx, "ada");
-  assert.equal(rec.tries, 2);
+  assert.equal(rec.tries, 0, "still no try counted");
   assert.equal(rec.failedTries, 0);
+  assert.equal(rec.nextTryAt, new Date(t0 + 60_000 + DEFERRED_RETRY_MS.user_active).toISOString());
 
-  // draft_waiting and busy likewise: deferred, next look, no failure count.
-  for (const [reason, state] of [["draft_waiting", "deferred"], ["busy", "deferred"]]) {
+  // draft_waiting and busy: deferred, wait two minutes, no failure count and no try.
+  for (const reason of ["draft_waiting", "busy"]) {
+    const prevAt = Date.parse(readWakeRecord(p.ctx, "ada").nextTryAt);
     result = { ...result, reason };
-    await run(Date.now() + 120_000 + (reason === "busy" ? 1_000 : 0));
+    await run(prevAt);
     rec = readWakeRecord(p.ctx, "ada");
     assert.equal(rec.reason, reason);
-    assert.equal(rec.state, state);
+    assert.equal(rec.state, "deferred");
     assert.equal(rec.failedTries, 0);
-    assert.equal(rec.nextTryAt, new Date(rec.sentAt).toISOString(), "next look for a non-counting reason");
+    assert.equal(rec.tries, 0, `${reason} is no try`);
+    assert.equal(rec.nextTryAt, new Date(prevAt + DEFERRED_RETRY_MS[reason]).toISOString(), `${reason} waits two minutes`);
   }
 
   // screen_locked: not a failed try, retried after 5 minutes.
   result = { ...result, reason: "screen_locked", detail: "The screen is locked" };
-  const lockedAt = Date.now() + 200_000;
+  const lockedAt = Date.parse(readWakeRecord(p.ctx, "ada").nextTryAt);
   await run(lockedAt);
   rec = readWakeRecord(p.ctx, "ada");
   assert.equal(rec.state, "deferred");
   assert.equal(rec.reason, "screen_locked");
   assert.equal(rec.failedTries, 0);
+  assert.equal(rec.tries, 0);
   assert.equal(rec.nextTryAt, new Date(lockedAt + 5 * 60_000).toISOString());
   assert.equal((await run(lockedAt + 5 * 60_000 - 1)).woken.length, 0, "locked screen waits five minutes");
   assert.equal((await run(lockedAt + 5 * 60_000)).woken.length, 1);
@@ -1587,11 +1595,11 @@ test("SW20-04: non-counting reasons try at the next look; screen_locked retries 
   // Explicit Manual only: no automatic wake now matter what.
   setWakeMode({ ...p.ctx, agent: "ada", mode: "off" });
   result = { ...result, reason: "no_chat_box", detail: "Its chat box wasn't found" };
-  const offRun = await run(Date.now() + 10 * 60_000);
+  const offRun = await run(t0 + 30 * 60_000);
   assert.equal(offRun.woken.length, 0, "off stays off for the Pulse Watchdog");
   assert.equal(canWake(p.ctx, "ada"), false);
   await assert.rejects(wake({ ...p.now() }, "ada", { engine }), /haven't allowed/);
-  assert.equal((await run(Date.now() + 20 * 60_000)).woken.length, 0);
+  assert.equal((await run(t0 + 60 * 60_000)).woken.length, 0);
 });
 
 test("SW20-04: a non-counting reason that blocks one task for half an hour tells the user once, with say and help from REASONS", async (t) => {
@@ -1618,6 +1626,8 @@ test("SW20-04: a non-counting reason that blocks one task for half an hour tells
   rec = readWakeRecord(p.ctx, "ada");
   assert.equal(rec.blockedSince, new Date(t0).toISOString());
   assert.equal(p.said("warning").length, 0);
+  await run(t0 + 28 * 60_000);
+  assert.equal(p.said("warning").length, 0);
   await run(t0 + 30 * 60_000 - 1);
   assert.equal(p.said("warning").length, 0, "just under half an hour is still quiet");
 
@@ -1642,7 +1652,7 @@ test("SW20-04: a non-counting reason that blocks one task for half an hour tells
 
   // A different non-counting reason starts its own clock and may tell once.
   result = { ...result, reason: "busy", detail: "It is working right now" };
-  const busyAt = t0 + 51 * 60_000;
+  const busyAt = t0 + 52 * 60_000;
   await run(busyAt);
   rec = readWakeRecord(p.ctx, "ada");
   assert.equal(rec.blockedSince, new Date(busyAt).toISOString(), "a new reason starts a new clock");
@@ -1657,15 +1667,15 @@ test("SW20-04: a non-counting reason that blocks one task for half an hour tells
 
   // A sent wake ends the block: the clock is cleared and a later block starts fresh.
   result = { ok: true, sent: true, flew: true, pointerFlown: true, reason: null, detail: "Wake line left the box", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
-  const sentAt = busyAt + 30 * 60_000 + 60_000;
+  const sentAt = busyAt + 32 * 60_000;
   await run(sentAt);
   rec = readWakeRecord(p.ctx, "ada");
   assert.equal(rec.state, "sent");
   assert.equal(rec.blockedSince, null, "a sent wake clears the block clock");
   assert.equal(rec.blockedWarnedAt, null);
   result = { ...result, ok: false, sent: false, reason: "user_active", detail: "You are working in that window" };
-  // The next look waits for the sent wake's own retry time (the 5th+ try is 15 minutes).
-  const againAt = sentAt + WAKE_SCHEDULE_MS[4];
+  // The next look waits for the sent wake's own retry time (deferrals were no tries, so this is try 1: one minute).
+  const againAt = sentAt + WAKE_SCHEDULE_MS[0];
   await run(againAt);
   rec = readWakeRecord(p.ctx, "ada");
   assert.equal(rec.state, "deferred");
@@ -1677,6 +1687,121 @@ test("SW20-04: a non-counting reason that blocks one task for half an hour tells
   warnings = p.said("warning");
   assert.equal(warnings.length, 3);
   assert.ok(warnings[2].content.includes(REASONS.user_active.say));
+});
+
+test("SW20-04: a deferral is not a try; busy waits two minutes and the first real failure still retries after one minute", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "Deferrals are not tries" });
+  let result = { ok: false, sent: false, reason: "busy", detail: "It is working right now", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
+  const engine = pretendEngine({ skywakeFly: async () => ({ ...result }) });
+  const t0 = Date.now() + 60_000;
+  const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 15_000, engine });
+
+  // Three busy looks: deferrals do not raise the try count.
+  await run(t0);
+  await run(t0 + 2 * 60_000);
+  await run(t0 + 4 * 60_000);
+  let rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "deferred");
+  assert.equal(rec.reason, "busy");
+  assert.equal(rec.tries, 0, "deferrals are not tries");
+  assert.equal(rec.failedTries, 0);
+  assert.equal(rec.nextTryAt, new Date(t0 + 6 * 60_000).toISOString(), "each busy look waits two minutes");
+
+  // The first try that counts takes try 1 and retries after one minute, not fifteen.
+  result = { ...result, reason: "no_chat_box", detail: "Its chat box wasn't found" };
+  const failAt = t0 + 6 * 60_000;
+  await run(failAt);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "failed");
+  assert.equal(rec.tries, 1);
+  assert.equal(rec.failedTries, 1);
+  assert.equal(rec.nextTryAt, new Date(failAt + WAKE_SCHEDULE_MS[0]).toISOString(), "first real retry after one minute");
+
+  // A sent wake is a try too.
+  result = { ok: true, sent: true, flew: true, pointerFlown: true, reason: null, detail: "Wake line left the box", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
+  const sentAt = failAt + WAKE_SCHEDULE_MS[0];
+  await run(sentAt);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "sent");
+  assert.equal(rec.tries, 2, "a sent wake counts as a try");
+  assert.equal(rec.nextTryAt, new Date(sentAt + WAKE_SCHEDULE_MS[1]).toISOString(), "second try waits two minutes");
+
+  // Deferrals after that leave the try count where it was.
+  result = { ...result, ok: false, sent: false, reason: "busy", detail: "Working again" };
+  const laterAt = sentAt + WAKE_SCHEDULE_MS[1];
+  await run(laterAt);
+  rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.state, "deferred");
+  assert.equal(rec.tries, 2, "a deferral does not raise the try count");
+  assert.equal(rec.nextTryAt, new Date(laterAt + DEFERRED_RETRY_MS.busy).toISOString());
+});
+
+test("SW20-04: sentAt is when the flight reports the line sent, so nothing before it counts as an answer", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+  const ctx = { ...p.now() };
+  const t0 = 1_900_000_000_000;
+  let flightAt = t0 + 30_000;
+  const engine = pretendEngine({
+    skywakeFly: async () => ({ ok: true, sent: true, flew: true, pointerFlown: true, reason: null, detail: "Wake line left the box", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", at: new Date(flightAt).toISOString(), windowOpen: true }),
+  });
+
+  // 1) The pulse starts at t0; the flight reports the line left 30 seconds later.
+  const first = await wake(ctx, "ada", { engine, now: t0, dutyKey: "d:at1", taskId: "W1" });
+  assert.equal(first.state, "sent");
+  assert.equal(first.at, new Date(flightAt).toISOString());
+  let rec = readWakeRecord(ctx, "ada");
+  assert.equal(rec.sentAt, new Date(flightAt).toISOString(), "sentAt is the flight's at, not the pulse start");
+  assert.equal(rec.nextTryAt, new Date(flightAt + WAKE_SCHEDULE_MS[0]).toISOString(), "the retry schedule starts when the line was sent");
+
+  // A sight of the task between pulse start and the real sent time is no proof.
+  markSeen(ctx, { agent: "ada", ids: [rec.dutyKey], now: t0 + 10_000 });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "working", now: t0 + 15_000 });
+  assert.equal(verifyPendingWakes(ctx, { now: t0 + 40_000 }).length, 0, "nothing before the line was sent counts");
+  assert.equal(readWakeRecord(ctx, "ada").state, "sent");
+
+  // 2) Seeing the duty after the reported sent time does verify it.
+  const secondAt = t0 + 60_000;
+  flightAt = secondAt + 30_000;
+  const second = await wake(ctx, "ada", { engine, now: secondAt, dutyKey: "d:at2", taskId: "W1" });
+  assert.equal(second.state, "sent");
+  rec = readWakeRecord(ctx, "ada");
+  assert.equal(rec.sentAt, new Date(flightAt).toISOString());
+  markSeen(ctx, { agent: "ada", ids: [rec.dutyKey], now: flightAt + 5_000 });
+  assert.equal(verifyPendingWakes(ctx, { now: flightAt + 10_000 }).length, 1, "seeing the duty after the reported sent time verifies it");
+  assert.equal(readWakeRecord(ctx, "ada").state, "verified_awake");
+});
+
+test("SW20-04: delegator_next showing the woken duty reads it, even when the task was seen before the wake", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "Read the same task again" });
+  const ctx = { ...p.now() };
+  const first = stepsFor(p.look(), "ada")[0];
+  // Ada saw this task before the wake; markSeen keeps the first time only.
+  markSeen(p.ctx, { agent: "ada", ids: first.ids, now: 1_000 });
+  const engine = pretendEngine({ skywakeFly: async () => ({ ok: true, sent: true, flew: true, pointerFlown: true, reason: null, detail: "Wake line left the box", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true }) });
+  const t0 = Date.now() + 60_000;
+  const sent = await wake(ctx, "ada", { engine, now: t0, dutyKey: first.id, taskId: "W1", assignmentId: first.assignmentId ?? null, shownId: first.shownId ?? null });
+  assert.equal(sent.state, "sent");
+  let rec = readWakeRecord(ctx, "ada");
+  assert.equal(rec.dutyKey, first.id);
+  assert.equal(rec.readAt, null);
+  assert.equal(verifyPendingWakes(ctx, { now: t0 + 5_000 }).length, 0, "the earlier sight before the wake is no proof");
+
+  // At t0+10s it calls delegator_next and is shown the same step: readAt is written.
+  const s = situation({ ...p.now(), now: t0 + 10_000 });
+  const shown = nextStep(s, "ada");
+  assert.ok(shown.step, "delegator_next shows the woken task");
+  rec = readWakeRecord(ctx, "ada");
+  assert.equal(rec.readAt, new Date(t0 + 10_000).toISOString(), "delegator_next showing the woken duty writes readAt");
+  assert.equal(rec.state, "sent", "the wake becomes verified when verifyPendingWakes runs");
+  const verified = verifyPendingWakes(ctx, { now: t0 + 20_000 });
+  assert.equal(verified.length, 1);
+  rec = readWakeRecord(ctx, "ada");
+  assert.equal(rec.state, "verified_awake");
+  assert.match(rec.detail, /read W1/i);
 });
 
 test("SW20-04: awake only when the IDE saw, confirmed or answered that task; silent again for 10 minutes, wake it again", async (t) => {
