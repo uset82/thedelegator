@@ -10,10 +10,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { cancelRequest, postMessage, routeMessage } from "../lib/chat.mjs";
 import { earlierUse, noteUse, recentChecks, targetOf, useKey } from "../lib/evidence.mjs";
-import { serversOf } from "../lib/ide-settings.mjs";
+import { detectNimwing, discoverWakeTargets, serversOf } from "../lib/ide-settings.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { answerMeans, readPermission } from "../lib/permissions.mjs";
-import { actsBy, checkGuide, connectionDiagnostics, connections, findRea, judgeTool, learnLabels, readLabels, setupCommand } from "../lib/real-tools.mjs";
+import { actsBy, checkGuide, connectionDiagnostics, connections, findRea, judgeTool, learnLabels, readLabels, renderTools, setupCommand } from "../lib/real-tools.mjs";
 import { applyPlan, planHooks } from "../lib/hooks/install.mjs";
 import { changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
 import { snippet } from "../lib/words.mjs";
@@ -58,7 +58,7 @@ function setup(t, { mode = "block", lead = "linus", agents = {}, rea = true, bro
   put(join(home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { thedelegator: { command: "node", args: ["x"] } } }));
   const ctx = { repoRoot: project.root, storageDir: project.storageDir };
   rememberTeam(ctx);
-  const where = { home, repoRoot: project.root, env: {} };
+  const where = { home, repoRoot: project.root, env: {}, platform: "win32" };
   const now = () => ({ ...ctx, manifest: loadTeam(ctx), bus: project.bus() });
   return {
     ...project,
@@ -105,13 +105,36 @@ test("reads the MCP servers of each IDE's own settings format", (t) => {
   assert.deepEqual([cursor.found, cursor.servers.size, cursor.unreadable.length], [true, 0, 1]);
 });
 
+const NO_IDE_WAKE = {
+  tier1: { available: false, kind: null, path: null },
+  tier2: { available: false, binary: null, script: null },
+  tier3: { available: false, skywake: false, nimwing: false },
+  nimwingAvailable: false,
+  sessionStorePath: null,
+  windowProcessNames: [],
+  preferredTier: null,
+};
+
+const wakeCaps = ({ kind = "hook", path = null, binary = null, script = null, sessionStorePath = null, processNames = [], skywake = true, nimwing = false } = {}) => {
+  const preferredTier = path ? "tier1" : binary || script ? "tier2" : skywake || nimwing ? "tier3" : "poll-only";
+  return {
+    tier1: { available: Boolean(path), kind, path },
+    tier2: { available: Boolean(binary || script), binary, script },
+    tier3: { available: skywake || nimwing, skywake, nimwing },
+    nimwingAvailable: nimwing,
+    sessionStorePath,
+    windowProcessNames: processNames,
+    preferredTier,
+  };
+};
+
 test("knows who has REA, and gives the one that hasn't REA's own command", (t) => {
   const p = setup(t, { agents: { ada: { ide: "claude_code" }, grace: { ide: "cursor" } } });
   const manifest = loadTeam(p.ctx);
   assert.deepEqual(connections(manifest, p.where), {
-    ada: { ide: "claude_code", rea: true, delegator: false, reaMode: "offline" },
-    linus: { ide: null, rea: null, delegator: null, reaMode: "offline" },
-    grace: { ide: "cursor", rea: false, delegator: true, reaMode: "gateway" },
+    ada: { ide: "claude_code", rea: true, delegator: false, reaMode: "offline", wakeCapabilities: wakeCaps({ processNames: ["claude.exe"] }) },
+    linus: { ide: null, rea: null, delegator: null, reaMode: "offline", wakeCapabilities: NO_IDE_WAKE },
+    grace: { ide: "cursor", rea: false, delegator: true, reaMode: "gateway", wakeCapabilities: wakeCaps({ processNames: ["Cursor.exe"] }) },
   });
   const rea = findRea(p.where);
   assert.deepEqual([rea.version, rea.args.length], ["7.2.0", 1]);
@@ -136,9 +159,9 @@ test("reaMode says direct+gateway after auto-wiring, gateway through delegator_r
   applyPlan({ ...p.ctx, plan: planHooks({ ...p.ctx, manifest, where: p.where }) });
 
   assert.deepEqual(connections(manifest, p.where), {
-    ada: { ide: "claude_code", rea: true, delegator: true, reaMode: "direct+gateway" },
-    linus: { ide: null, rea: null, delegator: null, reaMode: "offline" },
-    grace: { ide: "cursor", rea: true, delegator: true, reaMode: "direct+gateway" },
+    ada: { ide: "claude_code", rea: true, delegator: true, reaMode: "direct+gateway", wakeCapabilities: wakeCaps({ path: join(p.root, ".claude", "settings.local.json"), processNames: ["claude.exe"] }) },
+    linus: { ide: null, rea: null, delegator: null, reaMode: "offline", wakeCapabilities: NO_IDE_WAKE },
+    grace: { ide: "cursor", rea: true, delegator: true, reaMode: "direct+gateway", wakeCapabilities: wakeCaps({ path: join(p.root, ".cursor", "hooks.json"), processNames: ["Cursor.exe"] }) },
   });
   const diag = connectionDiagnostics(manifest, { repoRoot: p.root, storageDir: p.storageDir, where: p.where });
   assert.deepEqual([diag.ada.reaMode, diag.grace.reaMode, diag.linus.reaMode], ["direct+gateway", "direct+gateway", "offline"]);
@@ -328,6 +351,218 @@ test("`delegator tools` says who has REA and how to add it", async (t) => {
   assert.match(run.out, /Cursor:\n.*setup --client cursor/);
   assert.match(run.out, /delegator_rea`?: `search` finds REA's tools and `call` runs one/);
   assert.match(run.out, /4 of REA's 7 tools can start or change something/);
+});
+
+test("discoverWakeTargets finds installed runtimes, tier-1 hooks/plugins and session stores", (t) => {
+  const p = makeProject(t, { manifest: null });
+  const home = join(p.root, ".home-fixture");
+  const env = {
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+    APPDATA: join(home, "AppData", "Roaming"),
+    ProgramFiles: join(home, "ProgramFiles"),
+    PATH: "",
+    PATHEXT: ".exe;.cmd;.bat",
+  };
+  const platform = "win32";
+  const put = (file, text = "") => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return file;
+  };
+  const repoPut = (rel, text = "") => put(join(p.root, rel), text);
+
+  const opencodePlugin = repoPut(".opencode/plugins/thedelegator.mjs", "export default async function () {}\n");
+  const wbHook = repoPut(".codebuddy/settings.local.json", JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "node hook.mjs --ide=workbuddy --event=end" }] }] } }));
+  const zcHook = repoPut(".zcode/config.json", JSON.stringify({ hooks: { Stop: [{ command: "node hook.mjs --ide=zcode --event=end" }] } }));
+  const clHook = repoPut(".claude/settings.local.json", JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: "node hook.mjs --ide=claude_code --event=end" }] }] } }));
+  const cxHook = repoPut(".codex/hooks.json", JSON.stringify({ hooks: { Stop: [{ command: "node hook.mjs --ide=codex --event=end" }] } }));
+
+  const opencodeBin = put(join(env.LOCALAPPDATA, "OpenCode", "opencode-cli.exe"));
+  const wbBin = put(join(env.LOCALAPPDATA, "Programs", "WorkBuddyAI", "WorkBuddyAI.exe"));
+  const zcodeBin = put(join(env.ProgramFiles, "ZCode", "ZCode.exe"));
+  const zcodeScript = put(join(env.ProgramFiles, "ZCode", "resources", "glm", "zcode.cjs"));
+  const claudeBin = put(join(home, ".local", "bin", "claude.exe"));
+  const codexBin = put(join(env.APPDATA, "npm", "codex.cmd"));
+  const codexScript = put(join(env.APPDATA, "npm", "node_modules", "@openai", "codex", "bin", "codex.js"));
+  const nimwingBin = put(join(env.LOCALAPPDATA, "Programs", "Nimwing", "bin", "nimwing.cmd"));
+  const wbStore = join(home, ".workbuddy-ai", "projects");
+  put(join(wbStore, "c-Users-demo", "s1.jsonl"), "{}\n");
+  const zcodeDb = put(join(home, ".zcode", "cli", "db", "db.sqlite"));
+  put(join(home, ".zcode", "cli", "config.json"), "{}");
+  const claudeStore = join(home, ".claude", "projects");
+  put(join(claudeStore, "p1.jsonl"), "{}\n");
+  const codexStore = join(home, ".codex", "sessions");
+  put(join(codexStore, "s1.jsonl"), "{}\n");
+
+  assert.deepEqual(detectNimwing({ home, env, platform }), {
+    available: true,
+    binary: nimwingBin,
+    python: null,
+    script: null,
+    home: join(env.LOCALAPPDATA, "Programs", "Nimwing"),
+  });
+
+  const manifest = {
+    agents: {
+      op: { ide: "opencode", role: "builder", branch: "main", owns: [] },
+      wb: { ide: "workbuddy", role: "builder", branch: "main", owns: [] },
+      zc: { ide: "zcode", role: "builder", branch: "main", owns: [] },
+      cl: { ide: "claude_code", role: "builder", branch: "main", owns: [] },
+      cx: { ide: "codex", role: "builder", branch: "main", owns: [] },
+      wren: { ide: "nonexistent", role: "builder", branch: "main", owns: [] },
+    },
+  };
+  const targets = discoverWakeTargets(manifest, { repoRoot: p.root, home, env, platform });
+  assert.deepEqual(targets.op, {
+    ide: "opencode",
+    tier1Available: true,
+    tier1Kind: "plugin",
+    tier1PluginOrHook: opencodePlugin,
+    tier2Binary: opencodeBin,
+    tier2Script: null,
+    sessionStorePath: opencodePlugin,
+    windowProcessNames: ["OpenCode.exe", "opencode-cli.exe", "opencode.exe"],
+    nimwingAvailable: true,
+  });
+  assert.deepEqual(targets.wb, {
+    ide: "workbuddy",
+    tier1Available: true,
+    tier1Kind: "hook",
+    tier1PluginOrHook: wbHook,
+    tier2Binary: wbBin,
+    tier2Script: null,
+    sessionStorePath: wbStore,
+    windowProcessNames: ["WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "workbuddy.exe", "codebuddy.exe"],
+    nimwingAvailable: true,
+  });
+  assert.deepEqual(targets.zc, {
+    ide: "zcode",
+    tier1Available: true,
+    tier1Kind: "hook",
+    tier1PluginOrHook: zcHook,
+    tier2Binary: zcodeBin,
+    tier2Script: zcodeScript,
+    sessionStorePath: zcodeDb,
+    windowProcessNames: ["ZCode.exe", "zcode.exe"],
+    nimwingAvailable: true,
+  });
+  assert.deepEqual(targets.cl, {
+    ide: "claude_code",
+    tier1Available: true,
+    tier1Kind: "hook",
+    tier1PluginOrHook: clHook,
+    tier2Binary: claudeBin,
+    tier2Script: null,
+    sessionStorePath: claudeStore,
+    windowProcessNames: ["claude.exe"],
+    nimwingAvailable: true,
+  });
+  assert.deepEqual(targets.cx, {
+    ide: "codex",
+    tier1Available: true,
+    tier1Kind: "hook",
+    tier1PluginOrHook: cxHook,
+    tier2Binary: codexBin,
+    tier2Script: codexScript,
+    sessionStorePath: codexStore,
+    windowProcessNames: ["codex.exe"],
+    nimwingAvailable: true,
+  });
+  assert.deepEqual(targets.wren, {
+    ide: null,
+    tier1Available: false,
+    tier1Kind: null,
+    tier1PluginOrHook: null,
+    tier2Binary: null,
+    tier2Script: null,
+    sessionStorePath: null,
+    windowProcessNames: [],
+    nimwingAvailable: true,
+  });
+
+  // An empty fixture finds nothing, uses zcode config.json when the db is missing, and can find nimwing on PATH.
+  const bareHome = join(p.root, ".home-bare");
+  const emptyRepo = join(p.root, ".empty-repo");
+  mkdirSync(emptyRepo, { recursive: true });
+  const bareEnv = { LOCALAPPDATA: join(bareHome, "AppData", "Local"), APPDATA: join(bareHome, "AppData", "Roaming"), ProgramFiles: join(bareHome, "ProgramFiles"), PATH: "", PATHEXT: ".exe;.cmd;.bat" };
+  assert.deepEqual(detectNimwing({ home: bareHome, env: bareEnv, platform }), { available: false, binary: null, python: null, script: null, home: null });
+  const zcodeConfig = put(join(bareHome, ".zcode", "cli", "config.json"), "{}");
+  const bare = discoverWakeTargets({ agents: { z: { ide: "zcode", role: "builder", branch: "main", owns: [] } } }, { repoRoot: emptyRepo, home: bareHome, env: bareEnv, platform });
+  assert.deepEqual(
+    [bare.z.tier1Available, bare.z.tier2Binary, bare.z.tier2Script, bare.z.sessionStorePath, bare.z.nimwingAvailable],
+    [false, null, null, zcodeConfig, false],
+  );
+  const pathBin = put(join(bareHome, "bin", "nimwing.exe"));
+  const fromPath = detectNimwing({ home: bareHome, env: { ...bareEnv, PATH: join(bareHome, "bin") }, platform });
+  assert.deepEqual([fromPath.available, fromPath.binary], [true, pathBin]);
+});
+
+test("connections, diagnostics and renderTools report wake tiers per member", (t) => {
+  const manifest = {
+    agents: {
+      op: { ide: "opencode", role: "builder", branch: "main", owns: [] },
+      wb: { ide: "workbuddy", role: "builder", branch: "main", owns: [] },
+      zc: { ide: "zcode", role: "builder", branch: "main", owns: [] },
+    },
+  };
+  const p = makeProject(t, { manifest });
+  const home = join(p.root, ".home");
+  const env = {
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+    APPDATA: join(home, "AppData", "Roaming"),
+    ProgramFiles: join(home, "ProgramFiles"),
+    PATH: "",
+    PATHEXT: ".exe;.cmd;.bat",
+  };
+  const put = (file, text = "") => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return file;
+  };
+  const plugin = put(join(p.root, ".opencode", "plugins", "thedelegator.mjs"), "export default {}\n");
+  const hook = put(join(p.root, ".codebuddy", "settings.local.json"), "node hook.mjs --ide=workbuddy");
+  const opencodeBin = put(join(env.LOCALAPPDATA, "OpenCode", "opencode-cli.exe"));
+  const wbBin = put(join(env.LOCALAPPDATA, "Programs", "WorkBuddyAI", "WorkBuddyAI.exe"));
+  const zcodeScript = put(join(env.ProgramFiles, "ZCode", "resources", "glm", "zcode.cjs"));
+  put(join(env.LOCALAPPDATA, "Programs", "Nimwing", "bin", "nimwing.cmd"));
+  const where = { home, repoRoot: p.root, env, platform: "win32" };
+
+  const has = connections(manifest, where);
+  assert.deepEqual(has.op.wakeCapabilities, {
+    tier1: { available: true, kind: "plugin", path: plugin },
+    tier2: { available: true, binary: opencodeBin, script: null },
+    tier3: { available: true, skywake: true, nimwing: true },
+    nimwingAvailable: true,
+    sessionStorePath: plugin,
+    windowProcessNames: ["OpenCode.exe", "opencode-cli.exe", "opencode.exe"],
+    preferredTier: "tier1",
+  });
+  assert.deepEqual(has.wb.wakeCapabilities, {
+    tier1: { available: true, kind: "hook", path: hook },
+    tier2: { available: true, binary: wbBin, script: null },
+    tier3: { available: true, skywake: true, nimwing: true },
+    nimwingAvailable: true,
+    sessionStorePath: null,
+    windowProcessNames: ["WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "workbuddy.exe", "codebuddy.exe"],
+    preferredTier: "tier1",
+  });
+  assert.deepEqual(has.zc.wakeCapabilities, {
+    tier1: { available: false, kind: "hook", path: null },
+    tier2: { available: true, binary: null, script: zcodeScript },
+    tier3: { available: true, skywake: true, nimwing: true },
+    nimwingAvailable: true,
+    sessionStorePath: null,
+    windowProcessNames: ["ZCode.exe", "zcode.exe"],
+    preferredTier: "tier2",
+  });
+  const diag = connectionDiagnostics(manifest, { repoRoot: p.root, where });
+  assert.deepEqual(diag.op.wakeCapabilities, has.op.wakeCapabilities);
+  assert.deepEqual(diag.zc.wakeCapabilities, has.zc.wakeCapabilities);
+
+  const text = renderTools({ manifest, rea: null, labels: null, where });
+  assert.ok(text.includes(`wake tiers: Tier 1 hook/plugin: yes (plugin: ${plugin}); Tier 2 pure-code: yes (${opencodeBin}); Tier 3 SkyWake/Nimwing: yes (SkyWake, Nimwing); preferred: tier1`));
+  assert.ok(text.includes(`wake tiers: Tier 1 hook/plugin: yes (hook: ${hook}); Tier 2 pure-code: yes (${wbBin}); Tier 3 SkyWake/Nimwing: yes (SkyWake, Nimwing); preferred: tier1`));
+  assert.ok(text.includes(`wake tiers: Tier 1 hook/plugin: no (hook); Tier 2 pure-code: yes (${zcodeScript}); Tier 3 SkyWake/Nimwing: yes (SkyWake, Nimwing); preferred: tier2`));
 });
 
 test("a short text keeps names whole and drops only markdown", () => {

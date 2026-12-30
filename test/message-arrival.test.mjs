@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { MessageBus } from "../lib/bus.mjs";
 import { postMessage } from "../lib/chat.mjs";
@@ -17,7 +17,9 @@ import { run } from "../lib/hooks/run.mjs";
 import { installSwarmFiles, planSwarmFiles } from "../lib/hooks/swarms-dialect.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { noteWindow } from "../lib/presence.mjs";
+import { connectionDiagnostics as toolsDiagnostics, connections } from "../lib/real-tools.mjs";
 import { loadTeam, rememberTeam } from "../lib/team.mjs";
+import { startHub } from "./team-helpers.mjs";
 
 const BASE = { role: "builder", branch: "main", owns: [] };
 const team = (agents) => ({
@@ -105,7 +107,9 @@ test("opencode: native opencode.json MCP install, repeat, remove and unrelated k
   const first = planHooks({ ...ctx, manifest: p.manifest(), where });
   const job = first.jobs.find((j) => j.ide === "opencode");
   assert.equal(job?.ide, "opencode", "opencode is planned even before team.mjs lists it");
-  assert.ok(!first.files.some((f) => f.what.includes("hooks")), "no declarative OpenCode hook file is claimed");
+  const pluginFile = first.files.find((f) => f.path === ".opencode/plugins/thedelegator.mjs");
+  assert.equal(pluginFile?.kind, "plugin", "OpenCode gets its pure-JS session.idle plugin, not declarative hooks in opencode.json");
+  assert.ok(pluginFile.what.includes("hooks"));
   const opencodeFile = first.files.find((f) => f.path === "opencode.json");
   assert.equal(opencodeFile?.state, "write");
   applyPlan({ ...ctx, plan: first });
@@ -124,12 +128,13 @@ test("opencode: native opencode.json MCP install, repeat, remove and unrelated k
   assert.equal(isConnected({ repoRoot: p.root, manifest: p.manifest(), name: "opencode", where }), true);
   assert.equal(p.status(), "", "git sees none of the local OpenCode config");
   assert.match(p.read(".git/info/exclude"), /\/opencode\.json/i);
+  assert.match(p.read(".opencode/plugins/thedelegator.mjs"), /--ide=opencode/);
 
   const diag = connectionDiagnostics(p.manifest(), { repoRoot: p.root, where, storageDir: p.storageDir });
-  assert.equal(diag.opencode.installed.hooksOnDisk, false);
+  assert.equal(diag.opencode.installed.hooksOnDisk, true, "the session.idle plugin is on disk");
   assert.equal(diag.opencode.installed.toolsOnDisk, true);
-  assert.equal(diag.opencode.wake.mode, "poll-only");
-  assert.equal(diag.opencode.wake.canAutoWake, false);
+  assert.equal(diag.opencode.wake.mode, "plugin");
+  assert.equal(diag.opencode.wake.canAutoWake, true);
   assert.match(diag.opencode.wake.fallbackCommand, /delegator next --agent=opencode/);
   assert.match(diag.opencode.wake.fallbackCommand, /delegator_wait/);
 
@@ -140,6 +145,7 @@ test("opencode: native opencode.json MCP install, repeat, remove and unrelated k
   const removed = planHooks({ ...ctx, manifest: p.manifest(), remove: true, where });
   applyPlan({ ...ctx, plan: removed });
   assert.equal(p.read("opencode.json"), original, "unrelated keys come back byte for byte");
+  assert.equal(existsSync(join(p.root, ".opencode", "plugins", "thedelegator.mjs")), false, "the plugin is removed too");
   assert.equal(p.status(), before, "and git sees what it saw before install");
   assert.equal(isConnected({ repoRoot: p.root, manifest: p.manifest(), name: "opencode", where }), false);
 });
@@ -304,7 +310,7 @@ test("@all is delivered across all six member profiles and diagnosed honestly", 
   assert.equal(diag.workbuddy.wake.mode, "turn-end");
   assert.equal(diag.zcode.wake.mode, "turn-end");
   assert.equal(diag.deepseek.wake.mode, "poll-only");
-  assert.equal(diag.opencode.wake.mode, "poll-only");
+  assert.equal(diag.opencode.wake.mode, "plugin");
   for (const d of Object.values(diag)) {
     for (const key of ["mode", "canAutoWake", "fallbackCommand"]) assert.ok(key in d.wake, `${d.name} wake.${key}`);
     for (const key of ["activeHookSession", "lastSeenAt", "model", "ide"]) assert.ok(key in d.runtime, `${d.name} runtime.${key}`);
@@ -371,6 +377,95 @@ test("missed events survive a restart for both hook and poll-only members", asyn
   const woke = await waiting;
   assert.match(JSON.stringify(woke), /arrived while waiting/);
   fresh.cancelAll();
+});
+
+// ── UP6-03: runtime wake target discovery and wake capabilities ───────────────
+
+test("UP6-03: wake target discovery feeds connections(), real-tools diagnostics and /api/team", async (t) => {
+  const manifest = team({
+    opencode: { ide: "opencode", owns: ["o/**"] },
+    workbuddy: { ide: "workbuddy", owns: ["w/**"] },
+    zcode: { ide: "zcode", owns: ["z/**"] },
+    claude: { ide: "claude_code", owns: ["c/**"] },
+  });
+  const p = scratch(t, {
+    manifest,
+    files: {
+      ".opencode/plugins/thedelegator.mjs": "export default async function () {}\n",
+      ".workbuddy/settings.local.json": JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "node hook.mjs --ide=workbuddy --event=end" }] }] } }),
+      ".zcode/config.json": JSON.stringify({ hooks: { Stop: [{ command: "node hook.mjs --ide=zcode --event=end" }] } }),
+    },
+  });
+  const env = {
+    LOCALAPPDATA: join(p.home, "AppData", "Local"),
+    APPDATA: join(p.home, "AppData", "Roaming"),
+    ProgramFiles: join(p.home, "ProgramFiles"),
+    PATH: "",
+    PATHEXT: ".exe;.cmd;.bat",
+  };
+  const put = (file, text = "") => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return file;
+  };
+  const opencodeBin = put(join(env.LOCALAPPDATA, "OpenCode", "opencode-cli.exe"));
+  const wbBin = put(join(env.LOCALAPPDATA, "Programs", "WorkBuddyAI", "WorkBuddyAI.exe"));
+  const zcodeBin = put(join(env.ProgramFiles, "ZCode", "ZCode.exe"));
+  const zcodeScript = put(join(env.ProgramFiles, "ZCode", "resources", "glm", "zcode.cjs"));
+  const claudeBin = put(join(p.home, ".local", "bin", "claude.exe"));
+  put(join(p.home, ".workbuddy-ai", "projects", "c-Users-demo", "s1.jsonl"), "{}\n");
+  put(join(p.home, ".zcode", "cli", "db", "db.sqlite"), "");
+  put(join(p.home, ".zcode", "cli", "config.json"), "{}");
+  put(join(p.home, ".claude", "projects", "p1.jsonl"), "{}\n");
+  put(join(env.LOCALAPPDATA, "Programs", "Nimwing", "bin", "nimwing.cmd"));
+  const where = { home: p.home, env, platform: "win32" };
+
+  const conns = connections(manifest, { repoRoot: p.root, ...where });
+  assert.deepEqual(conns.opencode.wakeCapabilities, {
+    tier1: { available: true, kind: "plugin", path: join(p.root, ".opencode", "plugins", "thedelegator.mjs") },
+    tier2: { available: true, binary: opencodeBin, script: null },
+    tier3: { available: true, skywake: true, nimwing: true },
+    nimwingAvailable: true,
+    sessionStorePath: join(p.root, ".opencode", "plugins", "thedelegator.mjs"),
+    windowProcessNames: ["OpenCode.exe", "opencode-cli.exe", "opencode.exe"],
+    preferredTier: "tier1",
+  });
+  assert.deepEqual(conns.workbuddy.wakeCapabilities.tier1, { available: true, kind: "hook", path: join(p.root, ".workbuddy", "settings.local.json") });
+  assert.deepEqual(conns.workbuddy.wakeCapabilities.tier2, { available: true, binary: wbBin, script: null });
+  assert.equal(conns.workbuddy.wakeCapabilities.sessionStorePath, join(p.home, ".workbuddy-ai", "projects"));
+  assert.equal(conns.workbuddy.wakeCapabilities.preferredTier, "tier1");
+  assert.deepEqual(conns.zcode.wakeCapabilities.tier1, { available: true, kind: "hook", path: join(p.root, ".zcode", "config.json") });
+  assert.deepEqual(conns.zcode.wakeCapabilities.tier2, { available: true, binary: zcodeBin, script: zcodeScript });
+  assert.equal(conns.zcode.wakeCapabilities.sessionStorePath, join(p.home, ".zcode", "cli", "db", "db.sqlite"));
+  assert.deepEqual(conns.claude.wakeCapabilities.tier1, { available: false, kind: "hook", path: null });
+  assert.deepEqual(conns.claude.wakeCapabilities.tier2, { available: true, binary: claudeBin, script: null });
+  assert.equal(conns.claude.wakeCapabilities.sessionStorePath, join(p.home, ".claude", "projects"));
+  assert.equal(conns.claude.wakeCapabilities.preferredTier, "tier2");
+  assert.equal(conns.claude.wakeCapabilities.nimwingAvailable, true);
+  assert.deepEqual(conns.claude.wakeCapabilities.tier3, { available: true, skywake: true, nimwing: true });
+
+  const diag = toolsDiagnostics(manifest, { repoRoot: p.root, where, storageDir: p.storageDir });
+  for (const name of ["opencode", "workbuddy", "zcode", "claude"]) {
+    assert.deepEqual(diag[name].wakeCapabilities, conns[name].wakeCapabilities, `${name}: real-tools diagnostics carry wakeCapabilities`);
+  }
+
+  rememberTeam(p.ctx);
+  const hub = await startHub(t, p);
+  const res = await hub.call("GET", "/api/team");
+  assert.equal(res.status, 200);
+  const body = res.json;
+  for (const name of ["opencode", "workbuddy", "zcode", "claude"]) {
+    const caps = body.diagnostics[name]?.wakeCapabilities;
+    assert.ok(caps?.tier1 && caps?.tier2 && caps?.tier3, `${name}: wakeCapabilities tiers present`);
+    assert.equal(typeof caps.tier1.available, "boolean", `${name}: tier1 is boolean`);
+    assert.equal(typeof caps.tier2.available, "boolean", `${name}: tier2 is boolean`);
+    assert.equal(typeof caps.tier3.available, "boolean", `${name}: tier3 is boolean`);
+    assert.deepEqual(body.tools[name].connection.wakeCapabilities, caps, `${name}: /api/team tools connection matches diagnostics`);
+  }
+  assert.equal(body.diagnostics.opencode.wakeCapabilities.tier1.available, true);
+  assert.equal(body.diagnostics.workbuddy.wakeCapabilities.tier1.available, true);
+  assert.equal(body.diagnostics.zcode.wakeCapabilities.tier1.available, true);
+  assert.equal(body.diagnostics.claude.wakeCapabilities.tier1.available, false);
 });
 
 // ── native per-IDE swarm dialects (RE-06) ────────────────────────────────────
