@@ -714,3 +714,68 @@ test("SW20-08: the page shows flights and last flights, stops one or all, and br
     stopFollow();
   }
 });
+
+test("SW20-08: a slow SkyWake status never holds GET /api/chat, and the open page hears the real one without asking again", async (t) => {
+  const project = makeProject(t, { manifest: led() });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest(), bus: project.bus() };
+  // A pretend core like the real one: the check takes 1.5s, wait:false answers
+  // at once ("looking" the first time) and asks behind your back.
+  const LOOKING = { version: "2.0", system: "windows", systemLabel: "Windows", pc: "PC-TEST", display: "windows", ready: false, ways: [], missing: [{ id: "looking", say: "SkyWake is looking at this PC.", fix: "Wait a moment." }] };
+  const REAL = { ...LOOKING, ready: true, ways: ["direct"], missing: [] };
+  let known = null;
+  let asking = null;
+  let slowDone = 0;
+  const waits = [];
+  const engine = {
+    skywakeStatus({ fresh = false, wait = true } = {}) {
+      waits.push(wait);
+      if (wait) return new Promise((resolve) => setTimeout(() => ((slowDone++), (known = REAL), resolve(REAL)), 1500));
+      if (!known && !asking) asking = new Promise((resolve) => setTimeout(() => ((known = REAL), (asking = null), resolve(REAL)), 300));
+      return known ?? LOOKING;
+    },
+  };
+  const announced = [];
+  const page = createPage({ context: () => ctx, teamChanged() {}, broadcast: (d) => announced.push({ ...d, real: known?.ready === true }), heardFromHuman() {}, samples: () => ({}), engine });
+  const stopFollow = page.follow();
+  const get = async (path) => {
+    let resolve;
+    const done = new Promise((r) => (resolve = r));
+    const res = {
+      headersSent: false,
+      writeHead(status) { this.status = status; this.headersSent = true; },
+      end(chunk = "") { const text = String(chunk ?? ""); resolve({ status: this.status ?? 200, text, json: text ? JSON.parse(text) : null }); },
+    };
+    await page.handle({ method: "GET", headers: {}, url: path }, res, new URL(`http://127.0.0.1${path}`));
+    return done;
+  };
+  try {
+    // 1) The first GET /api/chat does not wait for the slow status check.
+    const first = await get("/api/chat");
+    assert.equal(first.status, 200, first.text);
+    assert.equal(slowDone, 0, "GET /api/chat answered before the slow status check could finish");
+    const looking = first.json.team.skywakeEngine;
+    assert.equal(looking.ready, false);
+    assert.equal(looking.missing[0].id, "looking");
+    assert.equal(typeof looking.hubIsOld, "boolean");
+
+    // 2) /api/team also asks without waiting.
+    const team = await get("/api/team");
+    assert.equal(team.status, 200, team.text);
+    assert.equal(team.json.skywakeEngine.version, "2.0");
+    assert.equal(slowDone, 0, "/api/team also answered before the slow status check could finish");
+
+    // 3) Nobody asks the page again: the follower alone must announce the real
+    //    status (its 500 ms snapshot is what makes an open page show it).
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !announced.some((d) => d.type === "skywake_engine" && d.real === true)) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(announced.some((d) => d.type === "skywake_engine" && d.real === true), true, "the open page is told the real status changed, without asking again");
+    const second = await get("/api/chat");
+    assert.equal(second.json.team.skywakeEngine.ready, true, "the next look shows the real status");
+    assert.equal(second.json.team.skywakeEngine.missing.length, 0);
+    assert.equal(waits.includes(true), false, "neither route nor the follower ever waited for the slow status");
+  } finally {
+    stopFollow();
+  }
+});
