@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
+import { pointerFor } from "../lib/skywake/pointer.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const HERE = join(ROOT, "lib", "skywake", "linux");
@@ -165,6 +166,8 @@ test("linux: helper sources exist and never write a fixed true for flew, did, le
   assert.ok(py.includes("scroll_to"), "direct scrolling asks the accessibility service and reads the result back");
   assert.ok(py.includes("_control_signature"), "scrolling is measured against the visible controls");
   assert.ok(py.includes("_capture_png") && py.includes("XComposite"), "pictures are taken from the window's own pixmap on X11");
+  assert.ok(py.includes("class _Overlay") && py.includes("XShapeCombineMask"), "the pointer is a shaped, click-through window");
+  assert.ok(py.includes("override_redirect") && py.includes("stack_mode"), "the pointer is override-redirect and stacked above its own window only");
 });
 
 // ── live in Ubuntu on our own windows ────────────────────────────────────────
@@ -372,6 +375,18 @@ test("live: the user types in the front GTK window while own types into the one 
     const png = readFileSync(picPath);
     assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", "a PNG was written");
     assert.ok(png.length > 100, "the picture has content");
+
+    // The pointer flies to the field, reports flew/at, and takes no focus.
+    const fly = await ask({
+      mode: "step", do: "fly", window: B.window,
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      pointer: pointerFor({ ide: "opencode", label: "Live → B" }), from: null,
+      quietMs: 50, waitQuietMs: 0, stop: join(dir, "no-stop"), timeoutMs: 8000, seeMs: 2500,
+    });
+    assert.equal(fly.ok, true, `fly: ${JSON.stringify(fly)}`);
+    assert.equal(fly.flew, true, "the pointer was drawn (a covering window still covers it)");
+    assert.ok(Array.isArray(fly.at) && fly.at.length === 2, `at: ${JSON.stringify(fly.at)}`);
+    assert.equal(xdo(["getwindowfocus"]).stdout.trim(), widA, "the pointer took no focus");
 
     const helperDone = new Promise((done) => helper.on("exit", done));
     helper.stdin.end();

@@ -38,13 +38,15 @@ The X11 `own` way, as measured on Xvfb + openbox (30 December):
 
 import ctypes
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
-from ctypes import POINTER, Structure, byref, c_char_p, c_int, c_uint, c_ulong, c_void_p
+from ctypes import POINTER, Structure, byref, c_char_p, c_double, c_int, c_long, c_uint, c_ulong, c_void_p
 
 VERSION = "2.0"
 MODS = {"ctrl": "Control_L", "shift": "Shift_L", "alt": "Alt_L"}
@@ -1936,6 +1938,406 @@ def _own_finish(job, win, pre, state, o):
     return _answer(job, result, {"way": "own", "flew": False, "at": None, "ms": 0})
 
 
+# ── the pointer: a shaped, click-through window directly above its own window ──
+
+class _XSetWindowAttributes(Structure):
+    _fields_ = [("background_pixmap", c_ulong), ("background_pixel", c_ulong), ("border_pixmap", c_ulong), ("border_pixel", c_ulong),
+                ("bit_gravity", c_int), ("win_gravity", c_int), ("backing_store", c_int), ("backing_planes", c_ulong),
+                ("backing_pixel", c_ulong), ("save_under", c_int), ("event_mask", c_long), ("do_not_propagate_mask", c_long),
+                ("override_redirect", c_int), ("colormap", c_ulong), ("cursor", c_ulong)]
+
+
+class _XWindowChanges(Structure):
+    _fields_ = [("x", c_int), ("y", c_int), ("width", c_int), ("height", c_int), ("border_width", c_int), ("sibling", c_ulong), ("stack_mode", c_int)]
+
+
+class _XPoint(Structure):
+    _fields_ = [("x", c_int), ("y", c_int)]
+
+
+def _hex_rgb(c):
+    c = str(c or "#000000").lstrip("#")
+    if len(c) == 3:
+        c = "".join(ch * 2 for ch in c)
+    try:
+        return int(c[0:2], 16) / 255.0, int(c[2:4], 16) / 255.0, int(c[4:6], 16) / 255.0
+    except Exception:
+        return 0.0, 0.0, 0.0
+
+
+def _fly_ms(p, frm, to):
+    try:
+        return min(float(p.get("msMax", 680)), float(p.get("msMin", 420)) + math.hypot(to[0] - frm[0], to[1] - frm[1]) * float(p.get("msPerPx", 0.35)))
+    except Exception:
+        return 500.0
+
+
+def _point_at(p, frm, to, t):
+    rows = p.get("path") or [[0, 0, 0], [1, 0, 0]]
+    at = max(0.0, min(1.0, t)) * (len(rows) - 1)
+    a = rows[int(at)]
+    b = rows[min(len(rows) - 1, int(at) + 1)]
+    f = at - int(at)
+    along, side, tilt = (a[i] + (b[i] - a[i]) * f for i in range(3))
+    dx, dy = to[0] - frm[0], to[1] - frm[1]
+    turn = 1 if dx >= 0 else -1
+    return {"x": frm[0] + dx * along + dy * side * turn, "y": frm[1] + dy * along - dx * side * turn, "tilt": tilt * turn}
+
+
+class _Overlay:
+    """The flying pointer of one helper.
+
+    One override-redirect X11 window per target window, shaped to the pixels
+    that are drawn, stacked directly above the target's frame. The user's window
+    therefore covers it too. Its input shape is empty: clicks pass straight
+    through and it never takes the focus. It stays after landing until the next
+    job moves it or the helper's input closes.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.state = None
+        self.alive = False
+        self.thread = None
+        self.libs = None
+        self.target = None
+        self.ow = None
+        self.pm = None
+        self.gc = None
+        self.cr = None
+        self.surf = None
+
+    def _load(self):
+        if self.libs is not None:
+            return self.libs
+        X = ctypes.CDLL("libX11.so.6")
+        X.XOpenDisplay.restype = c_void_p
+        X.XOpenDisplay.argtypes = [c_char_p]
+        X.XDefaultRootWindow.restype = c_ulong
+        X.XDefaultRootWindow.argtypes = [c_void_p]
+        X.XDefaultVisual.restype = c_void_p
+        X.XDefaultVisual.argtypes = [c_void_p, c_int]
+        X.XDefaultDepth.restype = c_int
+        X.XDefaultDepth.argtypes = [c_void_p, c_int]
+        X.XCreateWindow.restype = c_ulong
+        X.XCreateWindow.argtypes = [c_void_p, c_ulong, c_int, c_int, c_uint, c_uint, c_uint, c_int, c_uint, c_void_p, c_ulong, c_void_p]
+        X.XMapWindow.argtypes = [c_void_p, c_ulong]
+        X.XSync.argtypes = [c_void_p, c_int]
+        X.XFlush.argtypes = [c_void_p]
+        X.XConfigureWindow.argtypes = [c_void_p, c_ulong, c_uint, c_void_p]
+        X.XCreatePixmap.restype = c_ulong
+        X.XCreatePixmap.argtypes = [c_void_p, c_ulong, c_uint, c_uint, c_uint]
+        X.XCreateGC.restype = c_void_p
+        X.XCreateGC.argtypes = [c_void_p, c_ulong, c_ulong, c_void_p]
+        X.XSetForeground.argtypes = [c_void_p, c_void_p, c_ulong]
+        X.XFillPolygon.argtypes = [c_void_p, c_ulong, c_void_p, c_void_p, c_int, c_int, c_int]
+        X.XFillRectangle.argtypes = [c_void_p, c_ulong, c_void_p, c_int, c_int, c_uint, c_uint]
+        X.XFillArc.argtypes = [c_void_p, c_ulong, c_void_p, c_int, c_int, c_uint, c_uint, c_int, c_int]
+        X.XFreeGC.argtypes = [c_void_p, c_void_p]
+        X.XFreePixmap.argtypes = [c_void_p, c_ulong]
+        X.XDestroyWindow.argtypes = [c_void_p, c_ulong]
+        X.XSetErrorHandler.argtypes = [c_void_p]
+        X.XSetErrorHandler.restype = c_void_p
+        X.XSetErrorHandler(ctypes.cast(_XERR_CB, c_void_p))
+        XS = ctypes.CDLL("libXext.so.6")
+        XS.XShapeCombineMask.argtypes = [c_void_p, c_ulong, c_int, c_int, c_int, c_ulong, c_int]
+        XS.XShapeCombineRectangles.argtypes = [c_void_p, c_ulong, c_int, c_int, c_int, c_void_p, c_int, c_int, c_int]
+        C = ctypes.CDLL("libcairo.so.2")
+        C.cairo_xlib_surface_create.restype = c_void_p
+        C.cairo_xlib_surface_create.argtypes = [c_void_p, c_ulong, c_void_p, c_int, c_int]
+        C.cairo_create.restype = c_void_p
+        C.cairo_create.argtypes = [c_void_p]
+        C.cairo_set_source_rgba.argtypes = [c_void_p, c_double, c_double, c_double, c_double]
+        C.cairo_move_to.argtypes = [c_void_p, c_double, c_double]
+        C.cairo_line_to.argtypes = [c_void_p, c_double, c_double]
+        C.cairo_close_path.argtypes = [c_void_p]
+        C.cairo_fill_preserve.argtypes = [c_void_p]
+        C.cairo_fill.argtypes = [c_void_p]
+        C.cairo_stroke.argtypes = [c_void_p]
+        C.cairo_set_line_width.argtypes = [c_void_p, c_double]
+        C.cairo_arc.argtypes = [c_void_p, c_double, c_double, c_double, c_double, c_double]
+        C.cairo_new_path.argtypes = [c_void_p]
+        C.cairo_rectangle.argtypes = [c_void_p, c_double, c_double, c_double, c_double]
+        C.cairo_select_font_face.argtypes = [c_void_p, c_char_p, c_int, c_int]
+        C.cairo_set_font_size.argtypes = [c_void_p, c_double]
+        C.cairo_show_text.argtypes = [c_void_p, c_char_p]
+        C.cairo_surface_flush.argtypes = [c_void_p]
+        C.cairo_surface_destroy.argtypes = [c_void_p]
+        C.cairo_destroy.argtypes = [c_void_p]
+        self.libs = {"X": X, "XS": XS, "C": C, "dpy": None, "root": 0, "vis": None, "depth": 0}
+        return self.libs
+
+    def _open(self):
+        lib = self._load()
+        if not lib["dpy"]:
+            lib["dpy"] = lib["X"].XOpenDisplay(None)
+            if not lib["dpy"]:
+                return False
+            lib["root"] = lib["X"].XDefaultRootWindow(lib["dpy"])
+            lib["vis"] = lib["X"].XDefaultVisual(lib["dpy"], 0)
+            lib["depth"] = lib["X"].XDefaultDepth(lib["dpy"], 0)
+        return True
+
+    def show(self, win, pointer, frm, to):
+        try:
+            if not self._open():
+                return False
+        except Exception:
+            return False
+        with self.lock:
+            self.state = {"win": win, "pointer": pointer, "from": [float(frm[0]), float(frm[1])], "to": [float(to[0]), float(to[1])], "t0": time.monotonic(), "press_t0": None}
+            self.alive = True
+        if self.thread is None or not self.thread.is_alive():
+            self.thread = threading.Thread(target=self._run, daemon=True)
+            self.thread.start()
+        return True
+
+    def press(self):
+        with self.lock:
+            if self.state is not None:
+                self.state["press_t0"] = time.monotonic()
+
+    def hide(self):
+        with self.lock:
+            self.alive = False
+            self.state = None
+        t = self.thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=1.5)
+
+    def _run(self):
+        while True:
+            with self.lock:
+                if not self.alive:
+                    break
+                st = dict(self.state) if self.state else None
+            if st is not None:
+                try:
+                    self._frame(st)
+                except Exception:
+                    pass
+            time.sleep(0.022)
+        self._destroy()
+
+    def _destroy(self):
+        lib = self.libs
+        if not lib or not lib.get("dpy"):
+            self.target = None
+            return
+        X = lib["X"]
+        try:
+            if self.cr:
+                lib["C"].cairo_destroy(self.cr)
+            if self.surf:
+                lib["C"].cairo_surface_destroy(self.surf)
+            if self.gc:
+                X.XFreeGC(lib["dpy"], self.gc)
+            if self.pm:
+                X.XFreePixmap(lib["dpy"], self.pm)
+            if self.ow:
+                X.XDestroyWindow(lib["dpy"], self.ow)
+            X.XSync(lib["dpy"], 0)
+        except Exception:
+            pass
+        self.cr = self.surf = self.gc = None
+        self.pm = 0
+        self.ow = None
+        self.target = None
+
+    def _make(self, win):
+        from Xlib import display as xdisplay
+        lib = self.libs
+        X = lib["X"]
+        wid = _x_window_id(win["window"])
+        ld = xdisplay.Display()
+        try:
+            cw = ld.create_resource_object("window", wid)
+            g = cw.get_geometry()
+            tr = ld.screen().root.translate_coords(cw, 0, 0)
+            x0, y0, w, h = int(tr.x), int(tr.y), int(g.width), int(g.height)
+            fw = cw
+            for _ in range(20):
+                q = fw.query_tree()
+                if int(q.parent.id) == int(q.root.id):
+                    break
+                fw = ld.create_resource_object("window", int(q.parent.id))
+            frame = int(fw.id)
+        finally:
+            ld.close()
+        key = (wid, x0, y0, w, h, frame)
+        if key == self.target:
+            return
+        self._destroy()
+        if w <= 0 or h <= 0:
+            return
+        dpy = lib["dpy"]
+        attrs = _XSetWindowAttributes()
+        attrs.override_redirect = 1
+        attrs.background_pixel = 0
+        # CWOverrideRedirect(1<<9) | CWBackPixel(1<<1)
+        self.ow = X.XCreateWindow(dpy, lib["root"], x0, y0, w, h, 0, lib["depth"], 1, lib["vis"], (1 << 9) | (1 << 1), byref(attrs))
+        self.pm = X.XCreatePixmap(dpy, lib["root"], w, h, 1)
+        self.gc = X.XCreateGC(dpy, self.pm, 0, None)
+        # empty input shape: every click passes through the pointer
+        lib["XS"].XShapeCombineRectangles(dpy, self.ow, 2, 0, 0, None, 0, 0, 0)
+        X.XMapWindow(dpy, self.ow)
+        X.XSync(dpy, 0)
+        ch = _XWindowChanges()
+        ch.sibling = frame
+        ch.stack_mode = 0  # Above: directly above the target's frame, so a covering window covers it too
+        X.XConfigureWindow(dpy, self.ow, (1 << 5) | (1 << 6), byref(ch))
+        X.XSync(dpy, 0)
+        self.surf = lib["C"].cairo_xlib_surface_create(dpy, self.ow, lib["vis"], w, h)
+        self.cr = lib["C"].cairo_create(self.surf)
+        self.target = key
+
+    def _frame(self, st):
+        lib = self.libs
+        if self.ow is None or self.target is None or self.target[0] != _x_window_id(st["win"]["window"]):
+            self._make(st["win"])
+        if self.ow is None or self.target is None:
+            return
+        X, XS, C = lib["X"], lib["XS"], lib["C"]
+        dpy = lib["dpy"]
+        _, x0, y0, w, h, _frame_id = self.target
+        p = st["pointer"]
+        frm, to = st["from"], st["to"]
+        ms = _fly_ms(p, frm, to)
+        now = time.monotonic()
+        t = max(0.0, min(1.0, (now - st["t0"]) / (ms / 1000.0)))
+        pos = _point_at(p, frm, to, t)
+        tipx, tipy, tilt = pos["x"], pos["y"], pos["tilt"]
+        scale = 1.0
+        ripple = None
+        if st.get("press_t0"):
+            el = (now - st["press_t0"]) * 1000.0
+            pr = p.get("press") or {}
+            if el < float(pr.get("ms", 110)):
+                scale = 1.0 - (1.0 - float(pr.get("scale", 0.86))) * math.sin(math.pi * el / float(pr.get("ms", 110)))
+            rr = p.get("ripple") or {}
+            if el < float(rr.get("ms", 420)):
+                ripple = (float(rr.get("radius", 26)) * el / float(rr.get("ms", 420)), el / float(rr.get("ms", 420)), tipx, tipy)
+        fill = _hex_rgb(p.get("fill", "#15803D"))
+        edge = _hex_rgb(p.get("edge", "#FFFFFF"))
+        ew = float(p.get("edgeWidth", 1.5))
+        arrow = p.get("arrow") or {}
+        pts0 = arrow.get("points") or [[0, 0], [23.4, 8], [11.8, 11.8], [8, 23.4]]
+        atip = arrow.get("tip") or [0, 0]
+        ca, sa = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
+        poly = [(tipx + (px - atip[0]) * scale * ca - (py - atip[1]) * scale * sa, tipy + (px - atip[0]) * scale * sa + (py - atip[1]) * scale * ca) for px, py in pts0]
+        label = str(p.get("label") or "")
+        bw = int(14 + len(label) * 6.6)
+        bh = 18
+        bx = int(min(max(tipx + 16, 0), max(0, w - bw)))
+        by = int(min(max(tipy - 26, 0), max(0, h - bh)))
+        tail = p.get("tail") or {}
+        dots = int(tail.get("dots", 14))
+        spacing = float(tail.get("spacingMs", 16))
+        tw = float(tail.get("width", 5))
+        tail_pts = []
+        for k in range(1, dots + 1):
+            tk = t - k * spacing / ms
+            if tk <= 0:
+                continue
+            tp = _point_at(p, frm, to, tk)
+            rr = max(1.2, tw / 2.0 * (1.0 - k / (dots + 1.0)))
+            tail_pts.append((tp["x"], tp["y"], rr, k / (dots + 1.0)))
+        # ── shape mask: everything drawn this frame is visible, nothing else ──
+        X.XSetForeground(dpy, self.gc, 0)
+        X.XFillRectangle(dpy, self.pm, self.gc, 0, 0, w, h)
+        X.XSetForeground(dpy, self.gc, 1)
+        xs = (_XPoint * len(poly))(*[_XPoint(int(round(px)), int(round(py))) for px, py in poly])
+        X.XFillPolygon(dpy, self.pm, self.gc, ctypes.cast(xs, c_void_p), len(poly), 1, 0)
+        if label:
+            X.XFillRectangle(dpy, self.pm, self.gc, bx, by, bw, bh)
+        for tx, ty, rr, _ in tail_pts:
+            X.XFillArc(dpy, self.pm, self.gc, int(tx - rr), int(ty - rr), int(rr * 2 + 1), int(rr * 2 + 1), 0, 360 * 64)
+        if ripple:
+            rrad, frac, rx, ry = ripple
+            X.XFillArc(dpy, self.pm, self.gc, int(rx - rrad), int(ry - rrad), int(rrad * 2 + 1), int(rrad * 2 + 1), 0, 360 * 64)
+            X.XSetForeground(dpy, self.gc, 0)
+            ir = max(0.0, rrad - 2.0)
+            X.XFillArc(dpy, self.pm, self.gc, int(rx - ir), int(ry - ir), int(ir * 2 + 1), int(ir * 2 + 1), 0, 360 * 64)
+            X.XSetForeground(dpy, self.gc, 1)
+        XS.XShapeCombineMask(dpy, self.ow, 0, 0, 0, self.pm, 0)
+        # ── cairo drawing (only inside the mask) ──
+        cr = self.cr
+        for tx, ty, rr, f in tail_pts:
+            C.cairo_new_path(cr)
+            C.cairo_set_source_rgba(cr, fill[0] + (1 - fill[0]) * f, fill[1] + (1 - fill[1]) * f, fill[2] + (1 - fill[2]) * f, 1.0)
+            C.cairo_arc(cr, tx, ty, rr, 0.0, 2 * math.pi)
+            C.cairo_fill(cr)
+        if ripple:
+            rrad, frac, rx, ry = ripple
+            C.cairo_new_path(cr)
+            C.cairo_set_source_rgba(cr, fill[0] + (1 - fill[0]) * frac, fill[1] + (1 - fill[1]) * frac, fill[2] + (1 - fill[2]) * frac, 1.0)
+            C.cairo_set_line_width(cr, 2.0)
+            C.cairo_arc(cr, rx, ry, max(0.5, rrad), 0.0, 2 * math.pi)
+            C.cairo_stroke(cr)
+        C.cairo_new_path(cr)
+        C.cairo_move_to(cr, poly[0][0], poly[0][1])
+        for px, py in poly[1:]:
+            C.cairo_line_to(cr, px, py)
+        C.cairo_close_path(cr)
+        C.cairo_set_source_rgba(cr, fill[0], fill[1], fill[2], 1.0)
+        C.cairo_fill_preserve(cr)
+        C.cairo_set_source_rgba(cr, edge[0], edge[1], edge[2], 1.0)
+        C.cairo_set_line_width(cr, ew)
+        C.cairo_stroke(cr)
+        if label:
+            C.cairo_new_path(cr)
+            C.cairo_set_source_rgba(cr, fill[0], fill[1], fill[2], 1.0)
+            C.cairo_rectangle(cr, bx, by, bw, bh)
+            C.cairo_fill(cr)
+            C.cairo_set_source_rgba(cr, 1, 1, 1, 1.0)
+            C.cairo_select_font_face(cr, b"sans", 0, 0)
+            C.cairo_set_font_size(cr, 11)
+            C.cairo_move_to(cr, bx + 6, by + 13)
+            C.cairo_show_text(cr, label.encode("utf-8", "replace"))
+        C.cairo_surface_flush(self.surf)
+        X.XFlush(dpy)
+
+
+_OVERLAY = _Overlay()
+
+
+def _pointer_plan(win, job, control_place=None):
+    """(pointer spec, from, to) in window coordinates, or None without a pointer."""
+    p = job.get("pointer")
+    if not isinstance(p, dict) or not isinstance(p.get("arrow"), dict):
+        return None
+    wp = win.get("place") or [0, 0, 0, 0]
+    ww, wh = max(1.0, float(wp[2] or 1)), max(1.0, float(wp[3] or 1))
+    if control_place:
+        cx = float(control_place[0]) + float(control_place[2]) / 2.0
+        cy = float(control_place[1]) + float(control_place[3]) / 2.0
+    else:
+        cx, cy = ww / 2.0, wh / 2.0
+    frm = job.get("from")
+    if not (isinstance(frm, (list, tuple)) and len(frm) >= 2):
+        # nearest edge of the window
+        dist = [cx, ww - cx, cy, wh - cy]
+        i = dist.index(min(dist))
+        frm = [(0, cy), (ww, cy), (cx, 0), (cx, wh)][i]
+    return p, [float(frm[0]), float(frm[1])], [cx, cy]
+
+
+def _show_pointer(win, job, control_place=None, wait=True):
+    """Draw the pointer flying to the control. Returns (flew, at) after landing."""
+    plan = _pointer_plan(win, job, control_place)
+    if plan is None:
+        return False, None
+    p, frm, to = plan
+    try:
+        if not _OVERLAY.show(win, p, frm, to):
+            return False, None
+    except Exception:
+        return False, None
+    if wait:
+        time.sleep((_fly_ms(p, frm, to) + 40.0) / 1000.0)
+    return True, [int(to[0]), int(to[1])]
+
+
 def _window_node(win):
     app, wnode = _app_for_window(win)
     wj = 0
@@ -2015,7 +2417,9 @@ def handle_step(job):
     control = job.get("control")
     mode = job.get("do")
     if mode == "fly":
-        base.update({"ok": True, "way": "own", "did": False, "detail": "Nothing was touched. The pointer isn't drawn on Linux yet."})
+        flew, at = _show_pointer(win, job, (control or {}).get("place"))
+        base.update({"ok": True, "way": "own", "did": False, "flew": flew, "at": at,
+                     "detail": "Nothing was touched." if flew else "Nothing was touched. The pointer isn't drawn on Linux yet."})
         return base
     # press and scroll may name no control: the key goes to the window, the
     # wheel turns in its middle.
@@ -2038,6 +2442,12 @@ def handle_step(job):
         if cur.get("secret"):
             base.update({"ok": False, "reason": "forbidden", "detail": "That is a password field. SkyWake never reads or fills it."})
             return base
+    # The pointer flies to the control first (when the job carries one). It stays
+    # there until the next job or until the helper's input closes.
+    flew, at = _show_pointer(win, job, (cur or {}).get("place") if cur else None)
+    if flew and mode == "click":
+        _OVERLAY.press()
+        time.sleep(0.12)
     ways = job.get("ways") or (["direct", "own", "front"] if status()["display"] == "x11" else ["direct", "front"])
     starts = time.monotonic()
     last = None
@@ -2054,6 +2464,9 @@ def handle_step(job):
         else:
             continue
         last = r
+        if flew:
+            r["flew"] = True
+            r["at"] = at
         r["ms"] = int((time.monotonic() - starts) * 1000)
         if r.get("ok") and r.get("did"):
             return r
@@ -2414,6 +2827,10 @@ def main():
         except Exception as e:
             reply({"v": 2, "id": job.get("id") if isinstance(job, dict) else None, "ok": False, "reason": "failed", "detail": "SkyWake stumbled: %s" % str(e)[:160]})
     _a11y_restore()
+    try:
+        _OVERLAY.hide()
+    except Exception:
+        pass
     if _OWN is not None:
         _OWN.close()
 
