@@ -1154,6 +1154,141 @@ test("SkyWake drive submits with Enter and never stages unsent background text",
   assert.match(opensky, /xdotool Return failed/);
 });
 
+test("SL10-01: Win32 and Opensky Windows overlays share one original click-through flying pointer hidden in finally", () => {
+  const win32 = readFileSync(new URL("../lib/connectors/skywake-win32.mjs", import.meta.url), "utf8");
+  const opensky = readFileSync(new URL("../lib/connectors/skywake-opensky.mjs", import.meta.url), "utf8");
+
+  // One original pointer art shared by both Windows overlays.
+  assert.match(win32, /export const FLYING_POINTER_OVERLAY_PS/);
+  assert.match(win32, /SkyWakePointerOverlayForm/);
+  assert.match(win32, /ShowWithoutActivation/);
+  assert.match(win32, /Click-through \(WS_EX_TRANSPARENT\)/);
+  assert.match(win32, /0x80000 \| 0x20 \| 0x80 \| 0x08000000/);
+  assert.match(win32, /New-SkyWakePointerOverlay/);
+  assert.match(win32, /Close-SkyWakePointerOverlay/);
+  assert.match(opensky, /FLYING_POINTER_OVERLAY_PS/);
+  assert.match(opensky, /New-SkyWakePointerOverlay/);
+  assert.match(opensky, /Close-SkyWakePointerOverlay/);
+  assert.doesNotMatch(opensky, /FromArgb\(37, 99, 235\)/, "old 22x22 blue square is replaced");
+  assert.doesNotMatch(opensky, /\$overlay\.Width = 22/);
+  assert.doesNotMatch(opensky, /SetCursorPos/);
+
+  // Never moves the real pointer and never clicks (no approval clicks either).
+  assert.doesNotMatch(win32, /SetCursorPos|mouse_event/);
+  assert.doesNotMatch(win32 + opensky, /mouse_event|SendMessage\([^)]*BM_CLICK|\.PerformClick|\.Click\(/i);
+
+  // Overlay is always closed in finally on success, abort and failure.
+  assert.match(win32, /finally \{\s*Close-SkyWakePointerOverlay -Overlay \$overlay/);
+  assert.match(opensky, /finally \{\s*Close-SkyWakePointerOverlay -Overlay \$overlay/);
+  assert.match(win32, /\$pointerFlown = \$true/);
+  assert.match(win32, /pointerFlown = \$pointerFlown/);
+  assert.match(win32, /pointerFlown = \$false/);
+
+  // Both keep stillness, sameTarget, type, Enter and enter_not_accepted guards.
+  for (const src of [win32, opensky]) {
+    assert.match(src, /GetAsyncKeyState/);
+    assert.match(src, /TypeUnicode/);
+    assert.match(src, /PressEnter/);
+    assert.match(src, /same_target_failed/);
+    assert.match(src, /enter_not_accepted/);
+    assert.match(src, /user_input_active/);
+  }
+});
+
+test("SL10-01: force SkyWake skips pure-code and wake returns and persists pointerFlown", async (t) => {
+  const manifest = {
+    ...structuredClone(TEAM),
+    leadership: { lead: "linus", backup: "grace" },
+    agents: {
+      ...structuredClone(TEAM.agents),
+      opencode: { role: "builder", branch: "feat/opencode", ide: "opencode", owns: ["oc/**"] },
+    },
+  };
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest };
+  const fakeRoot = join(project.root, ".sl10-fixtures");
+  const pureHome = join(fakeRoot, "pure-home");
+  mkdirSync(join(pureHome, ".opencode", "bin"), { recursive: true });
+  writeFileSync(join(pureHome, ".opencode", "bin", "opencode.exe"), "stub");
+  let pureSpawnCalled = false;
+  const pureCodeOpts = {
+    home: pureHome,
+    env: { PATH: "", LOCALAPPDATA: join(fakeRoot, "no-local"), APPDATA: join(fakeRoot, "no-roam"), ProgramFiles: join(fakeRoot, "no-prog") },
+    spawnImpl: () => {
+      pureSpawnCalled = true;
+      throw new Error("pure-code must not run when SkyWake is forced");
+    },
+  };
+
+  // Force SkyWake on Win32 with Opensky absent -> direct Win32 SkyWake fallback, no pure-code attempt.
+  const forced = await wake(ctx, "opencode", {
+    tier: "skywake",
+    now: 1_800_200_000_000,
+    pureCodeOpts,
+    openskyOpts: {
+      platform: "win32",
+      opensky: { available: false, platform: "win32" },
+      probeRunner: async () => ({ ok: true, granted: ["ui_automation", "screen_capture"], missing: [] }),
+    },
+    skywakeOpts: {
+      platform: "win32",
+      runner: async ({ action }) => ({
+        ok: true,
+        found: true,
+        mode: action,
+        submitted: true,
+        pointerFlown: true,
+        processName: "OpenCode",
+        windowTitle: "OpenCode",
+        pid: 909,
+        detail: "Flew original pointer overlay and delivered wake line",
+      }),
+    },
+  });
+  assert.equal(pureSpawnCalled, false, "tier=skywake skips pure-code");
+  assert.equal(forced.tier, "skywake");
+  assert.equal(forced.state, "sent");
+  assert.equal(forced.pointerFlown, true);
+  const skyRecord = readWakeRecord(ctx, "opencode");
+  assert.equal(skyRecord.pointerFlown, true);
+  assert.equal(skyRecord.tier, "skywake");
+
+  // Opensky success on Windows also returns and persists pointerFlown.
+  const viaOpensky = await wake(ctx, "opencode", {
+    tier: "skywake",
+    now: 1_800_200_005_000,
+    pureCodeOpts,
+    openskyOpts: {
+      platform: "win32",
+      opensky: { available: true, platform: "win32" },
+      probeRunner: async () => ({ ok: true, granted: ["ui_automation", "screen_capture"], missing: [] }),
+      runner: async ({ action }) => ({
+        ok: true,
+        found: true,
+        mode: action,
+        submitted: true,
+        pointerFlown: true,
+        pid: 910,
+        windowId: "5551",
+        processName: "OpenCode",
+        windowTitle: "OpenCode",
+        detail: "Flew shared pointer overlay and delivered wake line",
+      }),
+    },
+    skywakeOpts: {
+      platform: "win32",
+      runner: async () => {
+        throw new Error("Win32 fallback must not run when Opensky succeeds");
+      },
+    },
+  });
+  assert.equal(pureSpawnCalled, false, "forced SkyWake never falls back to pure-code");
+  assert.equal(viaOpensky.tier, "opensky");
+  assert.equal(viaOpensky.pointerFlown, true);
+  assert.equal(readWakeRecord(ctx, "opencode").pointerFlown, true);
+  assert.equal(readWakeRecord(ctx, "opencode").tier, "opensky");
+});
+
 test("Tier-3 SkyWake enforces consent, tries pure-code then drive, and defers when mouse moves", async (t) => {
   const manifest = {
     ...structuredClone(TEAM),
