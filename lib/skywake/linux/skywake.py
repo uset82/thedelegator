@@ -2202,7 +2202,7 @@ class _Overlay:
         self.target = None
 
     def _make(self, win):
-        from Xlib import display as xdisplay
+        from Xlib import Xatom, display as xdisplay
         lib = self.libs
         X = lib["X"]
         wid = _x_window_id(win["window"])
@@ -2213,6 +2213,23 @@ class _Overlay:
         g = cw.get_geometry()
         tr = ld.screen().root.translate_coords(cw, 0, 0)
         x0, y0, w, h = int(tr.x), int(tr.y), int(g.width), int(g.height)
+        # SkyWake's window coordinates start at the frame content origin:
+        # _x11_place adds _GTK_FRAME_EXTENTS / _NET_FRAME_EXTENTS (left, top) to
+        # the raw client position and control places are relative to that.
+        # Under a window manager with a title bar the client window lies below
+        # it, so drawing at the raw client origin put the arrow one title bar
+        # too high. Keep the overlay on the raw client rectangle and shift the
+        # drawing by the same (left, top), so the arrow lands on its control.
+        ex = None
+        for atom_name in ("_GTK_FRAME_EXTENTS", "_NET_FRAME_EXTENTS"):
+            try:
+                prop = cw.get_full_property(ld.intern_atom(atom_name), Xatom.CARDINAL)
+            except Exception:
+                prop = None
+            if prop is not None and len(prop.value):
+                ex = [int(v) for v in prop.value]
+                break
+        left, right, top, bottom = (ex + [0, 0, 0, 0])[:4] if ex else (0, 0, 0, 0)
         fw = cw
         for _ in range(20):
             q = fw.query_tree()
@@ -2220,7 +2237,7 @@ class _Overlay:
                 break
             fw = ld.create_resource_object("window", int(q.parent.id))
         frame = int(fw.id)
-        key = (wid, x0, y0, w, h, frame)
+        key = (wid, x0, y0, w, h, frame, left, top, right, bottom)
         if key == self.target:
             return
         self._destroy()
@@ -2270,7 +2287,8 @@ class _Overlay:
             ch.stack_mode = 0
             X.XConfigureWindow(dpy, self.ow, (1 << 5) | (1 << 6), byref(ch))
             X.XFlush(dpy)
-        _, x0, y0, w, h, _frame_id = self.target
+        _, x0, y0, w, h, _frame_id, left, top, right, bottom = self.target
+        pw, ph = max(0, w - left - right), max(0, h - top - bottom)
         p = st["pointer"]
         frm, to = st["from"], st["to"]
         ms = _fly_ms(p, frm, to)
@@ -2287,7 +2305,7 @@ class _Overlay:
                 scale = 1.0 - (1.0 - float(pr.get("scale", 0.86))) * math.sin(math.pi * el / float(pr.get("ms", 110)))
             rr = p.get("ripple") or {}
             if el < float(rr.get("ms", 420)):
-                ripple = (float(rr.get("radius", 26)) * el / float(rr.get("ms", 420)), el / float(rr.get("ms", 420)), tipx, tipy)
+                ripple = (float(rr.get("radius", 26)) * el / float(rr.get("ms", 420)), el / float(rr.get("ms", 420)), tipx + left, tipy + top)
         fill = _hex_rgb(p.get("fill", "#15803D"))
         edge = _hex_rgb(p.get("edge", "#FFFFFF"))
         ew = float(p.get("edgeWidth", 1.5))
@@ -2295,12 +2313,12 @@ class _Overlay:
         pts0 = arrow.get("points") or [[0, 0], [23.4, 8], [11.8, 11.8], [8, 23.4]]
         atip = arrow.get("tip") or [0, 0]
         ca, sa = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
-        poly = [(tipx + (px - atip[0]) * scale * ca - (py - atip[1]) * scale * sa, tipy + (px - atip[0]) * scale * sa + (py - atip[1]) * scale * ca) for px, py in pts0]
+        poly = [(tipx + left + (px - atip[0]) * scale * ca - (py - atip[1]) * scale * sa, tipy + top + (px - atip[0]) * scale * sa + (py - atip[1]) * scale * ca) for px, py in pts0]
         label = str(p.get("label") or "")
         bw = int(14 + len(label) * 6.6)
         bh = 18
-        bx = int(min(max(tipx + 16, 0), max(0, w - bw)))
-        by = int(min(max(tipy - 26, 0), max(0, h - bh)))
+        bx = int(min(max(tipx + 16, 0), max(0, pw - bw))) + left
+        by = int(min(max(tipy - 26, 0), max(0, ph - bh))) + top
         tail = p.get("tail") or {}
         dots = int(tail.get("dots", 14))
         spacing = float(tail.get("spacingMs", 16))
@@ -2312,7 +2330,7 @@ class _Overlay:
                 continue
             tp = _point_at(p, frm, to, tk)
             rr = max(1.2, tw / 2.0 * (1.0 - k / (dots + 1.0)))
-            tail_pts.append((tp["x"], tp["y"], rr, k / (dots + 1.0)))
+            tail_pts.append((tp["x"] + left, tp["y"] + top, rr, k / (dots + 1.0)))
         # ── shape mask: everything drawn this frame is visible, nothing else ──
         X.XSetForeground(dpy, self.gc, 0)
         X.XFillRectangle(dpy, self.pm, self.gc, 0, 0, w, h)

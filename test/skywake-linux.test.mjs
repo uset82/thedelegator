@@ -21,6 +21,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 import { pointerFor } from "../lib/skywake/pointer.mjs";
+import { inflateSync } from "node:zlib";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const HERE = join(ROOT, "lib", "skywake", "linux");
@@ -29,6 +30,37 @@ const LIVE = process.env.SKYWAKE_LIVE === "1";
 const mod = await import(pathToFileURL(INDEX).href);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Read one of our own PNGs (8-bit RGB, filter 0) into pixels for the arrow check. */
+function pngRGB(path) {
+  const buf = readFileSync(path);
+  let pos = 8;
+  let w = 0;
+  let h = 0;
+  const idat = [];
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const tag = buf.toString("ascii", pos + 4, pos + 8);
+    const data = buf.subarray(pos + 8, pos + 8 + len);
+    pos += 12 + len;
+    if (tag === "IHDR") {
+      w = data.readUInt32BE(0);
+      h = data.readUInt32BE(4);
+    } else if (tag === "IDAT") idat.push(data);
+    else if (tag === "IEND") break;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = w * 3;
+  const rgb = Buffer.alloc(w * h * 3);
+  let p = 0;
+  for (let y = 0; y < h; y++) {
+    if (raw[p] !== 0) throw new Error("unexpected PNG filter " + raw[p]);
+    p += 1;
+    raw.copy(rgb, y * stride, p, p + stride);
+    p += stride;
+  }
+  return { w, h, rgb };
+}
 
 function missingOk(missing, label) {
   assert.ok(Array.isArray(missing), `${label}: missing is a list`);
@@ -187,6 +219,7 @@ test("linux: helper sources exist and never write a fixed true for flew, did, le
   assert.ok(py.includes("class _Overlay") && py.includes("XShapeCombineMask"), "the pointer is a shaped, click-through window");
   assert.ok(py.includes("override_redirect") && py.includes("stack_mode"), "the pointer is override-redirect and stacked above its own window only");
   assert.ok(py.includes('("x", c_short)'), "XPoint uses two 16-bit shorts, so the pointer's shape polygon is right");
+  assert.ok(py.includes("_NET_FRAME_EXTENTS") && py.includes("_GTK_FRAME_EXTENTS") && py.includes("tipx + left"), "the pointer is drawn in the same frame-content coordinates its control places use (title bar offset)");
   assert.ok(py.includes("_front_hyprland") && py.includes("hyprctl") && py.includes("wtype"), "Hyprland front uses hyprctl and wtype");
   assert.ok(py.includes("_front_gnome") && py.includes("portal.py"), "GNOME front uses portal.py");
   assert.ok(py.includes("_tick_of") && py.includes('"mixed"') && py.includes('"on"') && py.includes('"off"'), "check and radio values are on, off or mixed");
@@ -414,6 +447,72 @@ test("live: the user types in the front GTK window while own types into the one 
     assert.equal(fly.flew, true, "the pointer was drawn (a covering window still covers it)");
     assert.ok(Array.isArray(fly.at) && fly.at.length === 2, `at: ${JSON.stringify(fly.at)}`);
     assert.equal(xdo(["getwindowfocus"]).stdout.trim(), widA, "the pointer took no focus");
+
+    // A live test that would have caught the missing arrow: fly to the visible
+    // front window A, photograph the overlay's place and count fill pixels
+    // inside the arrow's polygon. It catches both the XPoint mask bug (the
+    // polygon was not in the shape mask) and the frame-extents offset (the
+    // arrow was drawn one title bar above its control centre).
+    const lookA = await ask({ mode: "look", window: A.window, most: 50, hidden: false, picture: null });
+    const fieldA = (lookA.controls ?? []).find((c) => c.role === "field");
+    assert.ok(fieldA, "A's entry is found");
+    const flyA = await ask({
+      mode: "step", do: "fly", window: A.window,
+      control: { id: fieldA.id, role: fieldA.role, name: fieldA.name, place: fieldA.place },
+      pointer: pointerFor({ ide: "opencode", label: "Live → A" }), from: null,
+      quietMs: 1, waitQuietMs: 0, stop: join(dir, "no-stop"), timeoutMs: 8000, seeMs: 2500,
+    });
+    assert.equal(flyA.ok, true, `fly to A: ${JSON.stringify(flyA)}`);
+    assert.equal(flyA.flew, true, "the pointer flew to A");
+    const geo = xdo(["getwindowgeometry", "--shell", widA]).stdout;
+    const gx = Number((geo.match(/^X=(-?\d+)/m) || [])[1]);
+    const gy = Number((geo.match(/^Y=(-?\d+)/m) || [])[1]);
+    const tipX = gx + flyA.at[0];
+    const tipY = gy + flyA.at[1];
+    const rx = tipX - 40;
+    const ry = tipY - 40;
+    const rw = 160;
+    const rh = 120;
+    const shot = join(dir, "arrow.png");
+    const capScript = join(dir, "cap.py");
+    writeFileSync(
+      capScript,
+      [
+        "import ctypes, importlib.util, os, sys",
+        "os.environ.pop('WAYLAND_DISPLAY', None)",
+        `spec = importlib.util.spec_from_file_location('sw', ${JSON.stringify(join(ROOT, "lib", "skywake", "linux", "skywake.py"))})`,
+        "sw = importlib.util.module_from_spec(spec); spec.loader.exec_module(sw)",
+        "x = sw._xcap()['x']; dpy = x.XOpenDisplay(None); root = ctypes.CDLL('libX11.so.6').XDefaultRootWindow(dpy)",
+        "rx, ry, rw, rh = map(int, sys.argv[1:5])",
+        "img = sw._grab_pixmap(x, dpy, root, rw, rh, rx, ry)",
+        "open(sys.argv[5], 'wb').write(sw._png_bytes(rw, rh, img))",
+        "",
+      ].join("\n"),
+    );
+    const cap = spawnSync("python3", [capScript, String(rx), String(ry), String(rw), String(rh), shot], { env, encoding: "utf8" });
+    assert.equal(cap.status, 0, `arrow capture: ${cap.stderr}`);
+    const { w: arrowW, h: arrowH, rgb: arrowRgb } = pngRGB(shot);
+    assert.equal(arrowW, rw);
+    assert.equal(arrowH, rh);
+    const ARROW = [[0, 0], [23.4, 8], [11.8, 11.8], [8, 23.4]];
+    const inPoly = (px, py) => {
+      let c = false;
+      for (let i = 0, j = ARROW.length - 1; i < ARROW.length; j = i++) {
+        const [xi, yi] = ARROW[i];
+        const [xj, yj] = ARROW[j];
+        if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) c = !c;
+      }
+      return c;
+    };
+    let fillPixels = 0;
+    for (let y = 0; y < arrowH; y++) {
+      for (let x = 0; x < arrowW; x++) {
+        if (!inPoly(x - 40 + 0.5, y - 40 + 0.5)) continue;
+        const i = (y * arrowW + x) * 3;
+        if (Math.abs(arrowRgb[i] - 21) <= 14 && Math.abs(arrowRgb[i + 1] - 128) <= 14 && Math.abs(arrowRgb[i + 2] - 61) <= 14) fillPixels++;
+      }
+    }
+    assert.ok(fillPixels >= 40, `the arrow is drawn: ${fillPixels} fill pixels (#15803D) inside its polygon; gx=${gx} gy=${gy} at=${JSON.stringify(flyA.at)} tip=${tipX},${tipY} rx=${rx} ry=${ry}; this is the live test that failed before the XPoint mask fix and the frame-extents alignment fix`);
 
     const helperDone = new Promise((done) => helper.on("exit", done));
     helper.stdin.end();
