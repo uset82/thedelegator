@@ -7,7 +7,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
@@ -21,7 +23,13 @@ import { requestStates, situation, stepText, stepsFor, taskState } from "../lib/
 import { markSeen, noteTouched, noteWindow } from "../lib/presence.mjs";
 import { contentKey } from "../lib/store.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
-import { superviseOnce, turnEnd } from "../lib/supervisor.mjs";
+import { pulseIdleAgents, superviseOnce, turnEnd } from "../lib/supervisor.mjs";
+import { setWakeMode, readConsent, readWakeMode } from "../lib/consent.mjs";
+import { wakeViaPureCode } from "../lib/connectors/ide-wake.mjs";
+import { buildSafeWakeText, wakeViaSkyWake } from "../lib/connectors/skywake-win32.mjs";
+import { createEngineEnvelope, dispatchEngineEnvelope, listenEngineNodeOnce } from "../lib/device-engine.mjs";
+import { initDevice, pairDevice } from "../lib/device-transport.mjs";
+import { canWake, formatWakeSummary, readWakeRecord, verifyPendingWakes, wake } from "../lib/wake.mjs";
 import { activeLead, changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
 import { childEnv } from "./helpers.mjs";
 import { TEAM, atEnd, cli, fakeClock, git, makeProject, readyPlans, removeDir } from "./team-helpers.mjs";
@@ -1008,4 +1016,305 @@ test("a commit takes in only the IDE's own files, whatever the command looks lik
 
   allow(p.now(), { by: "human", agent: "ada", files: ["docs/x.md", "notes.txt"] });
   assert.deepEqual(bad("git commit -am x"), ["notes.txt"], "allowed in the lane, but still somebody's unfinished work");
+});
+
+// ── UP6-01: Multi-tier Pulse & SkyWake engine + Multi-PC node envelope ───────
+
+test("Tier-2 pure-code wake discovers OpenCode HTTP, WorkBuddy JSONL session, and ZCode SQLite session without SSRF", async (t) => {
+  const manifest = {
+    ...structuredClone(TEAM),
+    leadership: { lead: "linus", backup: "grace" },
+    agents: {
+      ...structuredClone(TEAM.agents),
+      opencode: { role: "builder", branch: "feat/opencode", ide: "opencode", owns: ["oc/**"] },
+      workbuddy: { role: "builder", branch: "feat/workbuddy", ide: "workbuddy", owns: ["wb/**"] },
+      zcode: { role: "builder", branch: "feat/zcode", ide: "zcode", owns: ["zc/**"] },
+    },
+  };
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest };
+
+  // 1. OpenCode loopback HTTP wake succeeds; non-loopback serverUrl is rejected (no SSRF).
+  noteWindow(ctx, { agent: "opencode", session: "ses_oc_123", turn: "idle", serverUrl: "http://127.0.0.1:4096" });
+  const httpCalls = [];
+  const ocRes = await wakeViaPureCode(ctx, {
+    agent: "opencode",
+    ide: "opencode",
+    text: "Check delegator_next",
+    fetchImpl: async (url, init) => {
+      httpCalls.push({ url: String(url), body: JSON.parse(init.body) });
+      return { ok: true, status: 204 };
+    },
+  });
+  assert.equal(ocRes.ok, true);
+  assert.equal(ocRes.connector, "opencode-http");
+  assert.equal(httpCalls.length, 1);
+  assert.equal(httpCalls[0].url, "http://127.0.0.1:4096/session/ses_oc_123/prompt_async");
+
+  const evilCalls = [];
+  const evilRes = await wakeViaPureCode(ctx, {
+    agent: "opencode",
+    ide: "opencode",
+    serverUrl: "http://198.51.100.9:4096",
+    text: "Check delegator_next",
+    home: join(project.root, ".empty-home"),
+    env: { PATH: "" },
+    fetchImpl: async (url) => (evilCalls.push(url), { ok: true, status: 200 }),
+  });
+  assert.equal(evilCalls.length, 0, "never sends HTTP wake to a non-loopback address");
+  assert.equal(evilRes.ok, false);
+
+  // 2. WorkBuddy discovers project sessionId from ~/.workbuddy-ai/projects/<slug>/*.jsonl.
+  const fakeHome = join(project.root, ".fake-home");
+  const slug = project.root.replace(/[\\/:]+/g, "-");
+  const wbFolder = join(fakeHome, ".workbuddy-ai", "projects", slug);
+  mkdirSync(wbFolder, { recursive: true });
+  writeFileSync(
+    join(wbFolder, "sess.jsonl"),
+    `${JSON.stringify({ cwd: project.root, sessionId: "wb_sess_777", timestamp: new Date().toISOString() })}\n`,
+  );
+  const fakeBinDir = join(fakeHome, "bin");
+  mkdirSync(fakeBinDir, { recursive: true });
+  const wbBin = join(fakeBinDir, process.platform === "win32" ? "codebuddy.exe" : "codebuddy");
+  writeFileSync(wbBin, "stub");
+
+  const spawned = [];
+  const wbDry = await wakeViaPureCode(ctx, {
+    agent: "workbuddy",
+    ide: "workbuddy",
+    text: "Wake WB",
+    dryRun: true,
+    home: fakeHome,
+    env: { PATH: fakeBinDir, PATHEXT: ".exe;.cmd" },
+  });
+  assert.equal(wbDry.ok, true);
+  assert.equal(wbDry.connector, "workbuddy-cli");
+  assert.equal(wbDry.sessionId, "wb_sess_777");
+  assert.equal(wbDry.sessionSource, "workbuddy-jsonl");
+
+  // 3. ZCode discovers project sessionId from read-only SQLite db.sqlite + embedded zcode.cjs.
+  const require = createRequire(import.meta.url);
+  let DatabaseSync = null;
+  try {
+    ({ DatabaseSync } = require("node:sqlite"));
+  } catch {}
+  if (DatabaseSync) {
+    const zcDbDir = join(fakeHome, ".zcode", "cli", "db");
+    mkdirSync(zcDbDir, { recursive: true });
+    const dbPath = join(zcDbDir, "db.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE session (id TEXT, directory TEXT, owner_project_path TEXT)");
+    db.prepare("INSERT INTO session (id, directory, owner_project_path) VALUES (?, ?, ?)").run("zc_sess_999", project.root, project.root);
+    db.close();
+
+    const zcScriptDir = join(fakeHome, "AppData", "Local", "Programs", "ZCode", "resources", "glm");
+    mkdirSync(zcScriptDir, { recursive: true });
+    writeFileSync(join(zcScriptDir, "zcode.cjs"), "/* stub */");
+
+    const zcDry = await wakeViaPureCode(ctx, {
+      agent: "zcode",
+      ide: "zcode",
+      text: "Wake ZC",
+      dryRun: true,
+      home: fakeHome,
+      zcodeDb: dbPath,
+      env: { PATH: "", LOCALAPPDATA: join(fakeHome, "AppData", "Local") },
+    });
+    assert.equal(zcDry.ok, true);
+    assert.equal(zcDry.connector, "zcode-cjs");
+    assert.equal(zcDry.sessionId, "zc_sess_999");
+    assert.equal(zcDry.sessionSource, "zcode-sqlite");
+    assert.equal(spawned.length, 0);
+  }
+});
+
+test("Tier-3 SkyWake enforces consent, tries pure-code then background UIA before drive, and defers when mouse moves", async (t) => {
+  const manifest = {
+    ...structuredClone(TEAM),
+    leadership: { lead: "linus", backup: "grace" },
+    agents: {
+      ...structuredClone(TEAM.agents),
+      zcode: { role: "builder", branch: "feat/zcode", ide: "zcode", owns: ["zc/**"] },
+    },
+  };
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest };
+  const emptyPureOpts = {
+    home: join(project.root, ".no-home"),
+    env: {
+      PATH: "",
+      LOCALAPPDATA: join(project.root, ".no-app"),
+      APPDATA: join(project.root, ".no-roam"),
+      ProgramFiles: join(project.root, ".no-prog"),
+    },
+  };
+
+  // Secret scrubbing on wake text.
+  assert.doesNotMatch(buildSafeWakeText("zcode", "token sk-1234567890abcdefghijklmnop"), /sk-123456/);
+
+  // Without consent, live wake is refused; dry-run probe is allowed read-only.
+  assert.equal(canWake(ctx, "zcode"), false);
+  const dry = await wake(ctx, "zcode", {
+    dryRun: true,
+    pureCodeOpts: emptyPureOpts,
+    skywakeOpts: {
+      platform: "win32",
+      runner: async ({ action }) => ({ ok: true, found: true, mode: action, windowTitle: "ZCode - demo", composerFound: true }),
+    },
+  });
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.recommendedTier, "skywake");
+
+  // With pure-code-only consent, missing CLI does NOT touch SkyWake windows.
+  setWakeMode({ ...ctx, agent: "zcode", mode: "pure-code" });
+  assert.equal(canWake(ctx, "zcode"), true);
+  assert.equal(readWakeMode(readConsent(ctx), "zcode"), "pure-code");
+  await assert.rejects(
+    wake(ctx, "zcode", { pureCodeOpts: emptyPureOpts }),
+    /Pure code \+ SkyWake/,
+  );
+
+  // With skywake consent, tries background UIA first, then mouse-guarded drive; defers cleanly if user moves mouse!
+  setWakeMode({ ...ctx, agent: "zcode", mode: "skywake" });
+  assert.equal(readWakeMode(readConsent(ctx), "zcode"), "skywake");
+  const actions = [];
+  const deferred = await wake(ctx, "zcode", {
+    pureCodeOpts: emptyPureOpts,
+    skywakeOpts: {
+      platform: "win32",
+      runner: async ({ action }) => {
+        actions.push(action);
+        if (action === "background") return { ok: false, found: true, reason: "no_background_value_pattern" };
+        return { ok: false, found: true, deferred: true, mode: "drive", reason: "user_mouse_active", detail: "Deferred while user mouse moved" };
+      },
+    },
+  });
+  assert.deepEqual(actions, ["background", "drive"], "always tries background UIA before foreground drive");
+  assert.equal(deferred.state, "deferred");
+  assert.equal(deferred.reason, "user_mouse_active");
+
+  // When mouse is still and sameTarget succeeds, records honest "sent" state, then flips to "verified_awake" when presence advances.
+  const sent = await wake(ctx, "zcode", {
+    now: 1_800_000_000_000,
+    pureCodeOpts: emptyPureOpts,
+    skywakeOpts: {
+      platform: "win32",
+      runner: async ({ action }) =>
+        action === "background"
+          ? { ok: false, found: true, reason: "no_background_value_pattern" }
+          : { ok: true, found: true, mode: "drive", submitted: true, detail: "Delivered to ZCode window" },
+    },
+  });
+  assert.equal(sent.tier, "skywake");
+  assert.equal(sent.state, "sent");
+  assert.match(formatWakeSummary(readWakeRecord(ctx, "zcode")), /Sent via skywake/);
+
+  // Presence advances -> BUADive two-phase check marks verified_awake!
+  noteWindow(ctx, { agent: "zcode", session: "zc-live-1", turn: "working", now: 1_800_000_005_000 });
+  const verified = verifyPendingWakes(ctx, { now: 1_800_000_006_000 });
+  assert.equal(verified.length, 1);
+  assert.equal(readWakeRecord(ctx, "zcode").state, "verified_awake");
+  assert.match(formatWakeSummary(readWakeRecord(ctx, "zcode")), /Verified awake via skywake/);
+});
+
+test("Pulse Watchdog respects grace, cooldown, maxAttempts, and escalates unverified pure-code to skywake", async (t) => {
+  const p = team(t, {
+    agents: {
+      ada: { ide: "workbuddy" },
+    },
+  });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+  setWakeMode({ ...p.ctx, agent: "ada", mode: "skywake" });
+  assignTask({ ...p.ctx, manifest: loadTeam(p.ctx), sender: "linus", receiver: "ada", taskId: "W1", content: "Wake test task" });
+
+  const calls = [];
+  const fakeWake = async (wCtx, who, opts) => {
+    calls.push({ who, tier: opts.tier, dutyKey: opts.dutyKey });
+    const tierUsed = opts.tier === "skywake" ? "skywake" : "pure-code";
+    // Persist record just like wake() does so watchdog sees attempts & cooldown.
+    const { writeWakeRecord } = await import("../lib/wake.mjs");
+    const prev = readWakeRecord(wCtx, who);
+    const attempts = prev?.dutyKey === opts.dutyKey ? Number(prev.attempts ?? 0) + 1 : 1;
+    writeWakeRecord(wCtx, who, {
+      dutyKey: opts.dutyKey,
+      taskId: opts.taskId,
+      tier: tierUsed,
+      connector: tierUsed,
+      state: "sent",
+      sentAt: new Date(opts.now).toISOString(),
+      attempts,
+      baselinePresenceAt: p.look().presence("ada").at,
+    });
+    return { tier: tierUsed, state: "sent" };
+  };
+
+  // Within 15s grace window: does not spam an IDE that just received a message.
+  const tooSoon = await pulseIdleAgents({ ...p.now(), now: Date.now() + 2000, graceMs: 15_000, wakeImpl: fakeWake });
+  assert.equal(tooSoon.woken.length, 0);
+
+  // Past grace window: Attempt 1 uses pure-code ("auto").
+  p.clock.minutes(1);
+  const first = await pulseIdleAgents({ ...p.now(), now: Date.now(), graceMs: 15_000, cooldownMs: 60_000, maxAttempts: 2, wakeImpl: fakeWake });
+  assert.equal(first.woken.length, 1);
+  assert.equal(calls[0].tier, "auto");
+
+  // During 60s cooldown: skipped.
+  const cooling = await pulseIdleAgents({ ...p.now(), now: Date.now() + 10_000, graceMs: 15_000, cooldownMs: 60_000, maxAttempts: 2, wakeImpl: fakeWake });
+  assert.equal(cooling.woken.length, 0);
+
+  // After cooldown with Ada still idle/unverified: Attempt 2 automatically escalates to "skywake"!
+  p.clock.minutes(2);
+  const second = await pulseIdleAgents({ ...p.now(), now: Date.now(), graceMs: 15_000, cooldownMs: 60_000, maxAttempts: 2, wakeImpl: fakeWake });
+  assert.equal(second.woken.length, 1);
+  assert.equal(calls[1].tier, "skywake");
+
+  // Attempt 3 blocked by maxAttempts = 2.
+  p.clock.minutes(2);
+  const capped = await pulseIdleAgents({ ...p.now(), now: Date.now(), graceMs: 15_000, cooldownMs: 60_000, maxAttempts: 2, wakeImpl: fakeWake });
+  assert.equal(capped.woken.length, 0);
+});
+
+test("Multi-PC EngineEnvelope routes engine.wake over encrypted LAN device-transport and blocks unknown methods", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "delegator-engine-node-"));
+  atEnd(t, () => removeDir(base));
+  const dirA = join(base, "hub-pc");
+  const dirB = join(base, "worker-pc");
+  const cardA = initDevice({ dir: dirA, project: "cluster-demo", deviceId: "hub-pc" });
+  const cardB = initDevice({ dir: dirB, project: "cluster-demo", deviceId: "worker-pc" });
+  pairDevice({ dir: dirA, card: cardB, fingerprint: cardB.fingerprint });
+  pairDevice({ dir: dirB, card: cardA, fingerprint: cardA.fingerprint });
+
+  assert.throws(() => createEngineEnvelope({ method: "shell.exec", agent: "opencode" }), /Unsupported engine method/);
+
+  const listener = await listenEngineNodeOnce({
+    deviceDir: dirB,
+    host: "127.0.0.1",
+    handlers: {
+      "engine.wake": async ({ agent, params, remote }) => ({
+        agent,
+        remote,
+        dryRun: Boolean(params.dryRun),
+        recommendedTier: "pure-code",
+      }),
+    },
+  });
+
+  const env = createEngineEnvelope({
+    method: "engine.wake",
+    nodeId: "worker-pc",
+    project: "cluster-demo",
+    agent: "opencode",
+    params: { dryRun: true, tier: "pure-code" },
+  });
+  const reply = await dispatchEngineEnvelope(env, {
+    target: { nodeId: "worker-pc", host: "127.0.0.1", port: listener.port },
+    deviceDir: dirA,
+  });
+  await listener.done;
+  assert.deepEqual(reply, {
+    agent: "opencode",
+    remote: true,
+    dryRun: true,
+    recommendedTier: "pure-code",
+  });
 });
