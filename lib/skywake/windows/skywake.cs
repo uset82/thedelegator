@@ -976,6 +976,16 @@ namespace SkyWake
           if (target == null) { res.reason = "changed"; res.detail = "Control disappeared."; res.hardStop = true; return 0; }
           if (doWhat == "type")
           {
+            try
+            {
+              if (target.Current.ControlType == ControlType.Document)
+              {
+                res.did = false;
+                res.detail = "direct cannot fill a contenteditable/document box";
+                return 0;
+              }
+            }
+            catch {}
             ValuePattern vp;
             try { vp = (ValuePattern)target.GetCurrentPattern(ValuePattern.Pattern); } catch { res.detail = "No fill pattern"; return 0; }
             bool ro;
