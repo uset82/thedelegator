@@ -65,11 +65,21 @@ export function strip(ui, v) {
 
 const AWAKE = { working: "Working", listening: "Listening" };
 
+/** True when a member can be woken from the page: legacy wake, or any auto-wake mode but off. */
+const canWakeMember = (m) => Boolean(m && (m.wake || (m.wakeMode && m.wakeMode !== "off")));
+
 /** What the connection to one member looks like right now: listening, wake, polling, or silent hooks. */
 function memberConnection(m) {
-  if (!m.connected) return m.wake ? { tier: "setup", say: "Setup needed" } : { tier: "hooks", say: "Hooks not active yet" };
-  if (m.state === "listening") return { tier: "awake", say: "Listening" };
   if (m.state === "working") return { tier: "awake", say: "Working" };
+  if (m.state === "listening") return { tier: "awake", say: "Listening" };
+  // OpenCode's plugin, or an active listening hook, wakes the IDE without anybody clicking.
+  if (m.wakeTierSay === "Always-awake" || m.alwaysAwake) return { tier: "awake", say: "Always-awake" };
+  if (!m.connected) {
+    // A consented Pure-Code or SkyWake member is woken from outside, even before its hooks are active.
+    if (m.wakeMode && m.wakeMode !== "off") return { tier: "polls", say: m.wakeTierSay || "Wake ready" };
+    return m.wake ? { tier: "setup", say: "Setup needed" } : { tier: "hooks", say: "Hooks not active yet" };
+  }
+  if (m.wakeTierSay && m.wakeTierSay !== "Poll-only") return { tier: "polls", say: m.wakeTierSay };
   return m.wake ? { tier: "polls", say: "Turn-end wake" } : { tier: "polls", say: "Poll-only" };
 }
 
@@ -550,7 +560,7 @@ function stateActs(ui, v, st) {
 
 function stateAct(v, st, member) {
   if (st.state === "stopped" && member?.held) return quiet("go-on", "Let it go on", { agent: st.who });
-  if (st.state === "waiting" && member?.wake && ["idle", "closed", "unknown"].includes(member.state)) return quiet("wake", "Wake it", { agent: st.who });
+  if (st.state === "waiting" && canWakeMember(member) && ["idle", "closed", "unknown"].includes(member.state)) return quiet("wake", "Wake it", { agent: st.who });
   return null;
 }
 
@@ -655,7 +665,7 @@ export function talk(ui, v) {
   const out = [];
   // Besides itself, a message shows names, and what its IDEs do now when it waits for them.
   const names = JSON.stringify(v.people);
-  const doing = JSON.stringify(v.team.members.map((m) => [m.name, m.state, m.held, m.wake]));
+  const doing = JSON.stringify(v.team.members.map((m) => [m.name, m.state, m.held, m.wake, m.wakeMode]));
   if (v.more) out.push(h("p", { class: "earlier", key: "earlier" }, button("earlier", "Show earlier messages")));
   let day = null;
   let before = null;
@@ -727,7 +737,7 @@ export function head(ui, v) {
     h("h1", null, chat.show),
     h("span", { class: "sub", title: chat.sub }, chat.sub),
     member?.held && quiet("go-on", "Let it go on", { agent: member.name }),
-    member?.wake && !["working", "listening"].includes(member.state) && quiet("wake", "Wake it", { agent: member.name }),
+    canWakeMember(member) && !["working", "listening"].includes(member.state) && quiet("wake", "Wake it", { agent: member.name }),
     lookButton(ui),
   ];
 }
@@ -835,7 +845,7 @@ export function sidePanel(ui) {
 const field = (label, control, help) => h("label", { class: "field" }, h("span", null, label), control, help && h("small", null, help));
 /** One row: what it is, with a line about it, and its value on the right. */
 const setting = (label, control, help, tag = "label") => h(tag, { class: "setting" }, h("span", { class: "setting-name" }, label, help && h("small", null, help)), control);
-export const pick = (name, value, options, change, label = null) => h("span", { class: "select" }, h("select", { name, "data-change": change ?? null, "aria-label": label }, options.map(([id, say]) => h("option", { value: id, selected: id === value }, say))), icon("chevron-down"));
+export const pick = (name, value, options, change, label = null, data = {}) => h("span", { class: "select" }, h("select", { name, "data-change": change ?? null, "aria-label": label, data }, options.map(([id, say]) => h("option", { value: id, selected: id === value }, say))), icon("chevron-down"));
 const input = (name, value, extra = {}) => h("input", { type: "text", name, value: value ?? "", autocomplete: "off", spellcheck: "false", ...extra });
 
 const CONTROL = [
@@ -844,6 +854,13 @@ const CONTROL = [
   ["block", "Block", "The same, and edits in somebody else's files are stopped."],
 ];
 const MINUTES = [["answerMinutes", "Answer a question"], ["reviewMinutes", "Review or finish changes"], ["leadSilentMinutes", "Delegator silent, the backup leads"], ["listenMinutes", "A finished IDE keeps listening"], ["loopMessages", "Messages without progress before two IDEs are stopped"]];
+
+/** How an IDE may be woken from the page when a message waits for it. */
+const WAKE = [
+  ["off", "Manual only"],
+  ["pure-code", "Pure code first"],
+  ["skywake", "Pure code + SkyWake window fallback"],
+];
 
 export const segments = (name, value, options, change, label) => h("div", { class: "segments", role: "radiogroup", "aria-label": label }, options.map(([id, say]) => h("label", null, h("input", { type: "radio", name, value: id, checked: id === value, "data-change": change }), h("span", null, say))));
 
@@ -867,6 +884,18 @@ function memberRow(ui, v, extra, m) {
         field("Files it may edit", h("textarea", { name: "owns", rows: String(Math.max(2, m.files.length)), spellcheck: "false" }, m.files.join("\n")), "One per line, for example pages/**. Two IDEs can't have the same file."),
         field("Model", input("model", m.model, { placeholder: "Any" }), m.running ? `It runs ${m.running} now. TheDelegator can't switch it: with another model this IDE keeps its files, but doesn't lead or review.` : "Leave it empty unless only one model will do."),
         field("Its own folder", input("worktree", m.folder, { placeholder: "None, it works in the project folder" })),
+        field("Auto-wake", pick("wakeMode", m.wakeMode ?? "off", WAKE, "wake-mode", "Auto-wake", { agent: m.name }), "How this IDE is woken when a message waits for it. Pure code resumes its session first; SkyWake can use its window as a fallback."),
+        h(
+          "div",
+          { class: "wake-controls" },
+          h(
+            "p",
+            { class: "wake-tier" },
+            h("span", { class: "badge" }, m.wakeTierSay || connection.say),
+            m.lastWake && h("small", { class: "wake-last" }, m.lastWake),
+          ),
+          h("div", { class: "acts" }, button("test-wake", "Test wake", { agent: m.name }), button("wake", "Wake now", { agent: m.name })),
+        ),
         ui.wrong?.at === `member:${m.name}` && h("p", { class: "wrong", role: "alert" }, ui.wrong.say),
         h("div", { class: "acts" }, h("button", { type: "submit", class: "button strong" }, "Save"), quiet("edit-member", "Cancel", { name: m.name }), h("span", { class: "gap" }), quiet("pause", m.paused ? "Turn control on again" : "Pause control", { agent: m.name, paused: String(!m.paused) }), quiet("remove-member", ui.sure === m.name ? "Yes, take it out" : "Take out of the team", { name: m.name }, { class: ui.sure === m.name ? "quiet is-stopped" : "quiet" })),
         !m.connected && (m.hookIde || m.ide) && h("div", { class: "how" }, h("p", null, "Not connected yet. Run this once in the project folder, then start the IDE again:"), command(`${v.command} install-hooks --ide=${m.hookIde || m.ide}`)),

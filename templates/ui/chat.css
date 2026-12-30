@@ -1582,6 +1582,20 @@ option {
   display: grid;
   gap: 14px;
 }
+.wake-controls {
+  display: grid;
+  gap: 8px;
+}
+.wake-tier {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.wake-last {
+  font: var(--note);
+  color: var(--muted);
+}
 .how {
   display: grid;
   gap: 6px;

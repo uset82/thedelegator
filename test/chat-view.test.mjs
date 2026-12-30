@@ -6,17 +6,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { acknowledgeAssignment, assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { chatView, findMessages, forYou, taskStateFor } from "../lib/chat-view.mjs";
 import { cancelRequest, markChatRead, postMessage } from "../lib/chat.mjs";
 import { reportTask } from "../lib/guidance.mjs";
 import { situation } from "../lib/obligations.mjs";
 import { ANSWERS, openPermission } from "../lib/permissions.mjs";
-import { markSeen } from "../lib/presence.mjs";
+import { markSeen, noteWindow } from "../lib/presence.mjs";
 import { recordReceipt } from "../lib/receipts.mjs";
 import { writeJson, writeText } from "../lib/store.mjs";
-import { planTalk, taskList } from "../templates/ui/chat-screens.js";
+import { head, planTalk, taskList, teamPage } from "../templates/ui/chat-screens.js";
 import { TEAM, fakeClock, git, makeProject } from "./team-helpers.mjs";
 
 const led = { ...structuredClone(TEAM), leadership: { lead: "linus", backup: "grace" } };
@@ -684,7 +684,7 @@ function domStub() {
     append(...items) { this.children.push(...items); },
     get textContent() { return this.children.map((c) => (typeof c === "string" ? c : c.textContent ?? "")).join(""); },
   });
-  globalThis.document = { createElement: node, createElementNS: (_ns, tag) => node(tag) };
+  globalThis.document = { createElement: node, createElementNS: (_ns, tag) => node(tag), body: { classList: { contains: () => false } } };
 }
 
 function walk(node, out = []) {
@@ -734,4 +734,139 @@ test("Tasks folder, overview and Per IDE show working IDEs only, with a standby 
   ui.found = {};
   ui.task = "plan:grace";
   assert.ok(walk(planTalk(ui, v)).some((n) => n.dataset?.key === "grace"), "a direct #tasks/plan/<id> link still works");
+});
+
+// ── UP6-04: auto-wake modes, wake tiers and honest last-wake ─────────────────
+
+function wakeConsent(root, agents) {
+  writeJson(join(root, ".delegator", "consent.json"), { version: 1, agents });
+}
+
+test("team members expose wakeMode, wakeTierSay and lastWake from consent and wake records", (t) => {
+  const { view, root } = start(t);
+  for (const m of view().team.members) {
+    assert.equal(m.wakeMode, "off");
+    assert.equal(m.wakeTierSay, "Poll-only");
+    assert.equal(m.lastWake, null);
+  }
+
+  // Legacy autoStart consent, granted before wake modes existed, means pure-code wake.
+  wakeConsent(root, { ada: { autoStart: true, connector: "codex-app-server", project: root, threadId: "t1", grantedAt: "2026-01-01T00:00:00Z", pausedAt: null, revokedAt: null } });
+  let members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
+  assert.deepEqual([members.ada.wakeMode, members.ada.wakeTierSay], ["pure-code", "Turn-end wake"]);
+
+  // Explicit modes win; an explicit "off" turns legacy consent off.
+  wakeConsent(root, {
+    ada: { autoStart: true, connector: "codex-app-server", project: root, threadId: "t1", wakeMode: "skywake" },
+    grace: { wakeMode: "pure-code" },
+    linus: { autoStart: true, wakeMode: "off" },
+  });
+  members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
+  assert.deepEqual([members.ada.wakeMode, members.ada.wakeTierSay], ["skywake", "SkyWake ready"]);
+  assert.deepEqual([members.grace.wakeMode, members.grace.wakeTierSay], ["pure-code", "Pure-code wake"]);
+  assert.deepEqual([members.linus.wakeMode, members.linus.wakeTierSay], ["off", "Poll-only"]);
+
+  // A recorded wake is only "verified awake" when its state says so.
+  const wakes = join(root, ".delegator", "supervision", "wakes");
+  mkdirSync(wakes, { recursive: true });
+  writeJson(join(wakes, "ada.json"), {
+    events: [
+      { state: "sent", tier: "skywake", at: "2026-01-01T00:00:00Z" },
+      { state: "verified_awake", tier: "pure-code", at: "2026-01-01T00:01:00Z" },
+    ],
+  });
+  writeJson(join(wakes, "grace.json"), { state: "sent", tier: "skywake", at: "2026-01-01T00:02:00Z" });
+  members = Object.fromEntries(view().team.members.map((m) => [m.name, m]));
+  assert.equal(members.ada.lastWake, "Verified awake via pure-code");
+  assert.equal(members.grace.lastWake, "Sent via SkyWake (awaiting reply)");
+  assert.equal(members.linus.lastWake, null);
+
+  // A status attached by the hub is respected as well.
+  const attached = view({ wakeStatus: { linus: { wakeMode: "skywake", lastWake: { state: "deferred", tier: "skywake" } } } });
+  const linus = attached.team.members.find((m) => m.name === "linus");
+  assert.equal(linus.wakeMode, "skywake");
+  assert.equal(linus.wakeTierSay, "SkyWake ready");
+  assert.equal(linus.lastWake, "Wake deferred via SkyWake");
+});
+
+test("OpenCode with its plugin or a live listening hook is Always-awake", (t) => {
+  const manifest = {
+    ...structuredClone(TEAM),
+    leadership: { lead: "ada" },
+    agents: { ...structuredClone(TEAM.agents), opencode: { role: "builder", branch: "main", owns: ["lib/**"], title: "Builds", ide: "opencode" } },
+  };
+  const { view, root, where } = start(t, { manifest });
+  const opencode = () => view().team.members.find((m) => m.name === "opencode");
+  assert.equal(opencode().wakeTierSay, "Poll-only", "no plugin yet");
+  assert.equal(opencode().alwaysAwake, false);
+
+  const plugin = join(root, ".opencode", "plugins", "thedelegator.mjs");
+  mkdirSync(dirname(plugin), { recursive: true });
+  writeFileSync(plugin, "// TheDelegator plugin\n", "utf8");
+  assert.equal(opencode().wakeMode, "off");
+  assert.equal(opencode().wakeTierSay, "Always-awake");
+  assert.equal(opencode().alwaysAwake, true);
+
+  noteWindow(where, { agent: "ada", session: "ada-1", turn: "listening" });
+  const ada = view().team.members.find((m) => m.name === "ada");
+  assert.equal(ada.wakeTierSay, "Always-awake", "a live listening hook is always-awake");
+  assert.equal(ada.alwaysAwake, true);
+});
+
+test("Team member editor has Auto-wake, Test wake and Wake now; chats wake follows wakeMode", (t) => {
+  domStub();
+  const manifest = {
+    ...structuredClone(TEAM),
+    leadership: { lead: "ada" },
+    agents: { ...structuredClone(TEAM.agents), opencode: { role: "builder", branch: "main", owns: ["lib/**"], title: "Builds", ide: "opencode" } },
+  };
+  const { view, root } = start(t, { manifest });
+  const plugin = join(root, ".opencode", "plugins", "thedelegator.mjs");
+  mkdirSync(dirname(plugin), { recursive: true });
+  writeFileSync(plugin, "// TheDelegator plugin\n", "utf8");
+  wakeConsent(root, { ada: { wakeMode: "skywake" }, grace: { wakeMode: "pure-code" } });
+  const wakes = join(root, ".delegator", "supervision", "wakes");
+  mkdirSync(wakes, { recursive: true });
+  writeJson(join(wakes, "ada.json"), { events: [{ state: "verified_awake", tier: "skywake", at: "2026-01-01T00:01:00Z" }] });
+
+  const v = view();
+  const ui = { editing: "ada", sure: null, wrong: null, dark: false, open: new Set(), shut: new Set(), found: {}, task: null };
+  const page = walk(teamPage(ui, v, { ides: [{ id: "opencode", label: "OpenCode" }], tools: {} }));
+
+  // The member rows show the accurate wake badge.
+  const badge = (name) => {
+    const row = page.find((n) => n.dataset?.act === "edit-member" && n.dataset?.name === name);
+    return row.children.find((c) => c.attributes?.class === "member-state")?.textContent;
+  };
+  assert.equal(badge("opencode"), "Always-awake");
+  assert.equal(badge("ada"), "SkyWake ready");
+  assert.equal(badge("grace"), "Pure-code wake");
+  assert.equal(badge("linus"), "Hooks not active yet");
+
+  // The open member editor has the Auto-wake select with the three modes, plus Test wake and Wake now.
+  const selects = page.filter((n) => n.nodeName === "SELECT" && n.attributes?.["data-change"] === "wake-mode");
+  assert.equal(selects.length, 1, "the open member editor is the one for Ada");
+  const adaSelect = selects.find((n) => n.dataset?.agent === "ada");
+  assert.deepEqual(
+    adaSelect.children.filter((c) => c.nodeName === "OPTION").map((o) => [o.attributes.value, o.textContent]),
+    [["off", "Manual only"], ["pure-code", "Pure code first"], ["skywake", "Pure code + SkyWake window fallback"]],
+  );
+  assert.equal(adaSelect.children.find((c) => c.nodeName === "OPTION" && "selected" in c.attributes)?.attributes.value, "skywake", "the saved mode is selected");
+  const adaForm = page.find((n) => n.nodeName === "FORM" && n.attributes?.["data-submit"] === "save-member" && n.dataset?.name === "ada");
+  const formNodes = walk(adaForm);
+  assert.ok(formNodes.some((n) => n.dataset?.act === "test-wake" && n.dataset?.agent === "ada" && n.textContent === "Test wake"));
+  assert.ok(formNodes.some((n) => n.dataset?.act === "wake" && n.dataset?.agent === "ada" && n.textContent === "Wake now"));
+  assert.ok(formNodes.some((n) => n.attributes?.class === "wake-last" && n.textContent === "Verified awake via SkyWake"));
+
+  // Another member's editor shows its own saved mode.
+  const gracePage = walk(teamPage({ ...ui, editing: "grace" }, v, { ides: [], tools: {} }));
+  const graceSelect = gracePage.find((n) => n.nodeName === "SELECT" && n.attributes?.["data-change"] === "wake-mode");
+  assert.equal(graceSelect.dataset?.agent, "grace");
+  assert.equal(graceSelect.children.find((c) => c.nodeName === "OPTION" && "selected" in c.attributes)?.attributes.value, "pure-code");
+
+  // The chat header keeps the Wake it button for any wakeMode but off, even without legacy m.wake.
+  const uiChat = { section: "chats", chat: "ada", dark: false, task: null };
+  const adaHead = walk(head(uiChat, view({ chat: "ada" })));
+  assert.ok(adaHead.some((n) => n.dataset?.act === "wake" && n.dataset?.agent === "ada"), "wake button shown for consented SkyWake");
+  assert.ok(!walk(head({ ...uiChat, chat: "linus" }, view({ chat: "linus" }))).some((n) => n.dataset?.act === "wake"), "no wake button for manual-only member");
 });

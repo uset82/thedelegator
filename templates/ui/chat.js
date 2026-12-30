@@ -486,7 +486,8 @@ const ACTS = {
   },
   cancel: ({ id }) => act("/api/chat/cancel", { id }),
   withdraw: ({ task, agent }) => act("/api/chat/withdraw", { task, agent }, { done: `${v.people[agent]?.show ?? "It"} no longer has ${task}` }),
-  wake: ({ agent }) => act("/api/chat/wake", { agent }, { done: `${v.people[agent].show} is reading its messages` }),
+  wake: ({ agent }) => act("/api/chat/wake", { agent }, { done: (said) => wakeSaid(agent, said) }),
+  "test-wake": ({ agent }) => act("/api/chat/wake", { agent, dryRun: true }, { done: (said) => wakeSaid(agent, said, true) }),
   "go-on": ({ agent }) => act("/api/chat/release", { agent }),
   reply({ id }) {
     const item = v.items.find((i) => i.id === id);
@@ -570,6 +571,30 @@ const ACTS = {
 
 const teamChange = (change) => act("/api/team", { change }, { at: "team", done: ({ changed }) => changed.join(" ") });
 
+/** How the hub names the tier a wake went through, for the toast. */
+function wakeVia(tier) {
+  const t = String(tier ?? "").trim().toLowerCase();
+  if (!t) return "";
+  if (["skywake", "sky-wake", "skywake-win32", "tier-3", "tier3", "win32", "uia"].includes(t)) return " via SkyWake";
+  if (["pure-code", "purecode", "tier-2", "tier2", "ide-wake"].includes(t)) return " via pure-code";
+  if (["codex-app-server", "codex"].includes(t)) return " via Codex app-server";
+  return ` via ${t}`;
+}
+
+/** What a wake or test-wake answer honestly means: sent is not the same as awake. */
+function wakeSaid(agent, said, dryRun = false) {
+  const show = v?.team.members.find((m) => m.name === agent)?.show ?? v?.people?.[agent]?.show ?? agent;
+  const result = said?.result ?? said ?? {};
+  const state = String(result.state ?? result.status ?? "").toLowerCase();
+  const tier = result.tier ?? said?.tier;
+  if (dryRun || said?.dryRun) return `Test only: ${show} would be woken${wakeVia(tier)}`;
+  if (state === "verified_awake" || state === "verified") return `${show} is awake`;
+  if (state === "sent" || state === "sending") return `Wake sent to ${show}${wakeVia(tier)} (awaiting reply)`;
+  if (state === "failed" || state === "error") return `Couldn't wake ${show}`;
+  if (state === "deferred") return `Wake for ${show} deferred`;
+  return `${show} is reading its messages`;
+}
+
 function setLook(which) {
   look.choose(which);
   again();
@@ -582,6 +607,7 @@ const CHANGES = {
   reviewer: (el) => teamChange({ reviewer: el.value || null }),
   sharedOwner: (el) => teamChange({ sharedOwner: el.value || null }),
   mode: (el) => teamChange({ supervision: { mode: el.value } }),
+  "wake-mode": (el) => act("/api/team/wake-mode", { agent: el.dataset.agent, mode: el.value }, { at: `member:${el.dataset.agent}`, done: "Auto-wake saved" }),
   look: (el) => setLook(el.value),
   activity(el) {
     ui.activity = el.value;
