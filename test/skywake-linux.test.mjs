@@ -188,6 +188,8 @@ test("linux: helper sources exist and never write a fixed true for flew, did, le
   assert.ok(py.includes("override_redirect") && py.includes("stack_mode"), "the pointer is override-redirect and stacked above its own window only");
   assert.ok(py.includes("_front_hyprland") && py.includes("hyprctl") && py.includes("wtype"), "Hyprland front uses hyprctl and wtype");
   assert.ok(py.includes("_front_gnome") && py.includes("portal.py"), "GNOME front uses portal.py");
+  assert.ok(py.includes("_tick_of") && py.includes('"mixed"') && py.includes('"on"') && py.includes('"off"'), "check and radio values are on, off or mixed");
+  assert.ok(py.includes("_exact_text"), "clear:true needs exactly the text afterwards (edges and line endings aside)");
   const portal = readFileSync(join(HERE, "portal.py"), "utf8");
   for (const needle of ["org.freedesktop.portal.RemoteDesktop", "persist_mode", "restore_token", "NotifyKeyboardKeysym", "wake-meta"]) {
     assert.ok(portal.includes(needle), `portal.py is missing ${needle}`);
