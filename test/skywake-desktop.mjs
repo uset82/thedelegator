@@ -21,7 +21,7 @@ export const control = (role, name, more = {}) => ({ n: ++field, id: `c${field}`
  * "sends" (Enter sends it), "stays" (only the Send button does), "deaf" (nothing
  * sends it), "blind" (Enter sends it, but the hands don't see that), "late" (the
  * text is there, but the hands give up before they see it) or "no" (it takes
- * nothing).
+ * nothing). `says` of a window comes with each answer about a step in it.
  */
 export function desktop(windows, { answer = () => null } = {}) {
   const jobs = [];
@@ -34,7 +34,7 @@ export function desktop(windows, { answer = () => null } = {}) {
     if (job.do === "fly") return { ok: true, flew: true, at };
     const way = job.ways.find((w) => (win.ways?.[w] ?? "sends") !== "no");
     if (!way) return bad("no_way");
-    const did = { ok: true, did: true, flew: true, way, at, frontStayed: way !== "front", value: null, left: null };
+    const did = { ok: true, did: true, flew: true, way, at, frontStayed: way !== "front", value: null, left: null, ...win.says };
     if (job.do === "type") {
       c.value = (job.clear ? "" : c.value) + job.text;
       if (job.enter && win.ways?.[way] === "late") return bad("no_way");

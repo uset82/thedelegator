@@ -86,7 +86,7 @@ export function helper({ env = process.env } = {}) {}
 - Every job has `v: 2`, `id` and `mode`. The answer repeats `v` and `id` and always has `ok`, `reason` and `detail`.
 - Something the helper can't understand gets `ok: false, reason: "failed"`. It never crashes and never prints anything else to standard output. Notes for the builder go to standard error.
 - `stop` in a job is the path of a file. If that file exists, stop at once with `stopped`. Look for it between pieces of text and before each press.
-- After `timeoutMs` the core ends the helper. Without waiting for the user, no step takes longer than 10 seconds.
+- After `timeoutMs` the core ends the helper. Without waiting for the user, no step takes longer than 10 seconds, plus what `seeMs` is above 2500.
 - Whatever a step switched on (a pressed key, a window told it is active, a second pointer) is switched off again in every case, also after an error.
 
 ## The jobs
@@ -134,7 +134,7 @@ export function helper({ env = process.env } = {}) {}
 { "v": 2, "id": 3, "mode": "step", "window": "w:132456:4412", "do": "type",
   "control": { "id": "42.132456.4.17", "role": "field", "name": "Email", "place": [24, 120, 300, 32] },
   "text": "a@example.com", "clear": false, "enter": false,
-  "ways": ["direct", "own"], "quietMs": 2000, "waitQuietMs": 0,
+  "ways": ["direct", "own"], "seeMs": 2500, "quietMs": 2000, "waitQuietMs": 0,
   "from": null, "pointer": { "...": "from pointer.mjs" }, "stop": "C:/.../stop", "timeoutMs": 10000 }
 ```
 ```json
@@ -153,7 +153,8 @@ export function helper({ env = process.env } = {}) {}
 - Keys: `enter`, `escape`, `tab`, `shift+tab`, `up`, `down`, `left`, `right`, `pageup`, `pagedown`, `home`, `end`, `backspace`, `delete`, `space`, `mod+a`, `mod+l`. `mod` is Ctrl, on Mac Cmd.
 - **Order of a step:** find the window, find the control and compare `id`, `role`, `name` and `place` (8 pixels are allowed), look whether the user is in this window, fly, act, check, answer.
 - `did` is true only when the result was seen: the text can be read back in the field, the check box changed, the press was taken by the accessibility service. Otherwise the next way is tried.
-- **Reading back takes up to 2.5 seconds**, and goes on as soon as the text is seen. A covered browser tells others late. Giving up early would write the same text twice.
+- **Reading back takes up to `seeMs` milliseconds** (2500 when the job doesn't say it), and goes on as soon as the text is seen. The same goes for waiting until the field says that it has the focus. A covered browser tells others late. Giving up early would write the same text twice.
+- **A covered window is slow when the PC is full.** The system gives its program the lowest priority then. On 30 December one press took 45 seconds. So waking says `seeMs: 15000`, and the two tools 6000.
 - **A covered web window on Windows tells only its last but one state** (measured in ZCode on 30 December): an empty box although the text is in it, a Stop button although the work is done. It stays like that until somebody asks for something. So ask the control to scroll into view before every reading, also before the first look at such a window. That is no key and no click, and about 0.3 seconds later the window tells the truth.
 - An empty field may hold a line break or signs without a width. Only white space counts as empty.
 - `value` is what stands in the field afterwards, never for a password field.
@@ -163,6 +164,7 @@ export function helper({ env = process.env } = {}) {}
 - `press`: a key that changes text did something when the field's text changed. For any other key it is enough that the program took it, and `detail` says "sent, not seen".
 - **With `enter: true` the text is read back first.** Not seen: take out what was typed, no Enter, `did` is false. Seen: `did` is true, then Enter. Otherwise the next way would send the same line twice.
 - `left`: only with `enter: true`. True when that same field was read again within 1.5 seconds and the text isn't in it, else false. A field that can't be found any more is no proof.
+- `entered`: only with `enter: true`. False when the text is in the field, but no Enter was pressed, because the field didn't say that it has the focus. Then the core presses the Send button at once. In every other case it waits first: a Send that comes late could hit the Stop button that has taken its place.
 - `frontStayed`: was the user's front window the same before and after? Some programs jump to the front by themselves when they are touched. Then put the user's window back at once and say false.
 - **The user is in this window** when it is the front window and the last real key or mouse input is younger than `quietMs`. Then wait at most `waitQuietMs`, else `user_active`. If the user is in another window, just go on.
 - With the way `front`: wait for the user's pause anywhere, bring the window to the front and check that it is there (up to three rounds, else `not_in_front`), do the step, give the front back. `frontStayed` is false then, and `gaveBack` says whether the user's window is in front again.
@@ -236,7 +238,8 @@ export function helper({ env = process.env } = {}) {}
 1. Find the IDE's window by its program. None: `window_closed`.
 2. Look, and find the chat box with the words of `targets.mjs`. None: `no_chat_box`, and **nothing is typed**.
 3. A Stop button beside it: the IDE is working already. `busy`, and nothing is typed. After 15 minutes without a sign of life the caller says `evenBusy`, because a window can look busy when the turn has long ended. If it does work, the line waits in its queue. Text in the box that isn't its own hint: `draft_waiting`. Lines of our own don't count as that. The core remembers them before they are typed, because a covered window may show one only later. In doubt it is the user's text.
-4. `type` with `enter: true`, one way after the other. Then the core looks itself, whatever the helper saw: if exactly our line stands there, it presses the Send button. If the line still stays: take our own text out again and try the next way.
+4. Does a line of ours from an earlier try still stand in the box? Then its Send button, and nothing is typed.
+   `type` with `enter: true`, one way after the other. Then the core looks itself, whatever the helper saw: while more letters come it waits, and if exactly our line stands there it presses the Send button. It waits up to 15 seconds until the line has left. If the line still stays: take our own text out again and try the next way.
 5. Reserve: `front`, only when the user pauses.
 
 A wake counts as sent only when the text has left the box. Before the next way is tried, the core looks into the chat itself: if the line stands there now, it went out, whatever the helper says. So it is never written twice.

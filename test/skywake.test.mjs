@@ -414,10 +414,61 @@ describe("waking an IDE", { concurrency: true }, () => {
     const world = desktop([chat()], { answer: (job) => (job.mode === "step" ? { ok: true, way: "direct", flew: true } : null) });
     let r = await wake(team(world));
     assert.deepEqual([r.ok, r.sent, r.reason, world.steps().length], [false, false, "failed", 1]);
-    // It seems to stand there still. It may be out already, so nobody presses Send.
-    world.windows[0].controls[0].value = LINE;
+    // It seems to stand there. It may be out already, so nobody presses Send, and nobody writes again.
+    const [box] = world.windows[0].controls;
+    const typed = desktop([chat()], { answer: (job) => (job.do === "type" ? ((typed.windows[0].controls[0].value = LINE), { ok: true, way: "direct", flew: true }) : null) });
+    r = await wake(team(typed));
+    assert.deepEqual([r.ok, r.reason, typed.steps().map((j) => j.do)], [false, "failed", ["type"]]);
+    box.value = LINE;
+    world.jobs.length = 0;
     r = await wake(team(world));
-    assert.deepEqual([r.ok, r.reason, world.steps().map((j) => j.do)], [false, "failed", ["type", "type"]]);
+    assert.deepEqual([r.ok, r.reason, world.steps().map((j) => j.do)], [false, "failed", ["click"]]);
+  });
+
+  test("a covered window on a full PC gets its time", async () => {
+    // Measured on 30 December: the letters came one after the other, and one press took 45 seconds.
+    const shows = (values) => {
+      const world = desktop([chat()], {
+        answer: (job) => {
+          if (job.do === "type" && job.text) return ((world.typed = true), { ok: false, reason: "no_way", detail: "not seen" });
+          if (job.do === "click") world.pressed = true;
+          if (job.mode === "look" && world.typed && values.length) world.windows[0].controls[0].value = values.shift();
+          return world.pressed && job.do === "click" ? { ok: true, did: true, flew: true, way: "own" } : null;
+        },
+      });
+      world.helper.patient = { seeMs: 15_000, sendMs: 3000 };
+      return world;
+    };
+    const slow = shows([LINE.slice(0, 3), LINE.slice(0, 60), LINE, LINE, ""]);
+    let r = await wake(team(slow));
+    assert.deepEqual([r.ok, r.sent, r.way, slow.steps().map((j) => j.do)], [true, true, "direct", ["type", "click"]]);
+    const [job] = slow.steps("type");
+    assert.deepEqual([job.seeMs, job.timeoutMs], [15_000, 10_000 + 8000 + 12_500], "and the core doesn't end the hands before");
+
+    const stuck = shows([LINE.slice(0, 9), LINE.slice(0, 9), LINE.slice(0, 9)]);
+    stuck.helper.status = { ways: ["own"] };
+    r = await wake(team(stuck));
+    assert.deepEqual([r.ok, r.reason, stuck.steps().map((j) => [j.do, j.text])], [false, "no_way", [["type", LINE], ["type", ""]]], "no more letters come, so it is taken back");
+  });
+
+  test("no Enter was pressed: its Send button comes at once", async () => {
+    const world = desktop([chat({ ways: { direct: "stays" }, says: { entered: false } })]);
+    world.helper.patient = { enterMs: 20_000 };
+    const started = Date.now();
+    const r = await wake(team(world));
+    assert.deepEqual([r.ok, world.sent, Date.now() - started < 5000], [true, [LINE], true]);
+  });
+
+  test("a line of an earlier try that still stands there is sent, not written again", async () => {
+    const world = desktop([chat({ ways: { direct: "no", own: "no", front: "no" } })]);
+    const ctx = team(world);
+    const [box] = world.windows[0].controls;
+    await wake(ctx, { text: "[TheDelegator] SW20-01 waits." });
+    box.value = "[TheDelegator] SW20-01 waits.";
+    delete world.windows[0].ways;
+    world.jobs.length = 0;
+    const r = await wake(ctx, { text: "[TheDelegator] SW20-07 waits." });
+    assert.deepEqual([r.ok, r.sent, world.sent, world.steps().map((j) => j.do)], [true, true, ["[TheDelegator] SW20-01 waits."], ["click"]]);
   });
 
   test("a reason that isn't in the agreement becomes failed", async () => {
@@ -462,7 +513,7 @@ describe("waking an IDE", { concurrency: true }, () => {
       assert.deepEqual([r.reason, box.value], ["draft_waiting", mine]);
     }
     delete world.windows[0].ways;
-    for (const late of [first, `${first}${first}`, `${first}\n${first.slice(0, 40)}`, first.slice(0, 9)]) {
+    for (const late of [`${first}${first}`, `${first}\n${first.slice(0, 40)}`, first.slice(0, 9)]) {
       world.windows[0].ways = { direct: "no", own: "no", front: "no" };
       await wake(ctx, { text: first });
       box.value = late;
