@@ -17,7 +17,7 @@ import { allowedNow } from "../lib/cases.mjs";
 import * as lanes from "../lib/lanes.mjs";
 import { giveBack, markSeen, noteWindow } from "../lib/presence.mjs";
 import { assignmentsNeedingWake as protocolAssignmentsNeedingWake } from "../lib/protocol.mjs";
-import { recordWakeEvent } from "../lib/receipts.mjs";
+import { recordReceipt, recordWakeEvent } from "../lib/receipts.mjs";
 import {
   acknowledgeAssignment,
   assignTask,
@@ -480,6 +480,148 @@ test("UP6-05: one wake row per IDE, and an IDE working another assignment is lef
     acknowledgeAssignment({ ...ctx, agent: "codex", taskId: "P2", state: "started", key: "start-1" });
     due = assignmentsNeedingWake(ctx, { now: at + 1_000 });
     assert.equal(due.length, 0, "an IDE already working another assignment is left alone");
+  } finally {
+    r.cleanup();
+  }
+});
+
+// ── UP61-02: stuck-working wake eligibility ─────────────────────────────────
+
+test("UP61-02: a working assignment silent past stuckWorkingMs is woken as stuck_working", () => {
+  const r = repo();
+  try {
+    const ctx = { repoRoot: r.root, storageDir: r.storageDir, manifest };
+    const a = assignTask({ ...ctx, sender: "claude", receiver: "codex", taskId: "S1", content: "long running task" });
+    acknowledgeAssignment({ ...ctx, agent: "codex", taskId: "S1", state: "started", key: "run-1" });
+    const started = buildAttention(ctx).assignments.find((x) => x.taskId === "S1");
+    assert.equal(started.state, "working");
+    const t0 = Date.parse(started.lastSignal.at);
+
+    // Active working (< stuckWorkingMs) is untouched; at the boundary it is stuck.
+    assert.equal(assignmentsNeedingWake(ctx, { now: t0 + 179_999 }).length, 0, "under 3m a working IDE stays untouched");
+    let due = assignmentsNeedingWake(ctx, { now: t0 + 180_000 });
+    assert.equal(due.length, 1);
+    assert.equal(due[0].taskId, "S1");
+    assert.equal(due[0].wakeReason, "stuck_working");
+    assert.equal(due[0].wakeAttempts, 0);
+    assert.equal(due[0].maxWakeAttempts, 3);
+    assert.equal(due[0].wakeStuckWorkingMs, 180_000);
+    assert.equal(due[0].wakeReferenceAt, new Date(t0).toISOString());
+    assert.equal(due[0].wakeDueAt, new Date(t0 + 180_000).toISOString());
+    assert.equal(protocolAssignmentsNeedingWake(ctx, { now: t0 + 180_000 }).length, 1, "protocol.mjs exports stuck_working too");
+
+    // stuckWorkingMs is configurable.
+    assert.equal(assignmentsNeedingWake(ctx, { now: t0 + 9_999, stuckWorkingMs: 10_000 }).length, 0);
+    const custom = assignmentsNeedingWake(ctx, { now: t0 + 10_000, stuckWorkingMs: 10_000 });
+    assert.equal(custom.length, 1);
+    assert.equal(custom[0].wakeReason, "stuck_working");
+    assert.equal(custom[0].wakeStuckWorkingMs, 10_000);
+    assert.equal(custom[0].wakeDueAt, new Date(t0 + 10_000).toISOString());
+
+    // Fresh presence keeps the IDE active even when lastSignal is old; both must be silent.
+    noteWindow(ctx, { agent: "codex", session: "s1", turn: "working", now: t0 + 180_000 });
+    assert.equal(assignmentsNeedingWake(ctx, { now: t0 + 180_000 }).length, 0, "fresh presence keeps active working untouched");
+    assert.equal(assignmentsNeedingWake(ctx, { now: t0 + 180_000 + 179_999 }).length, 0, "lastSignal is old but presence is still fresh");
+    due = assignmentsNeedingWake(ctx, { now: t0 + 180_000 + 180_000 });
+    assert.equal(due.length, 1, "both presence and lastSignal silent >= stuckWorkingMs");
+    assert.equal(due[0].wakeReason, "stuck_working");
+    assert.equal(due[0].wakeReferenceAt, new Date(t0 + 180_000).toISOString(), "reference is the most recent sign of life");
+    assert.equal(due[0].wakeDueAt, new Date(t0 + 360_000).toISOString());
+
+    // A fresh lastSignal also keeps it active when presence is old.
+    recordReceipt({
+      repoRoot: r.root,
+      storageDir: r.storageDir,
+      assignmentId: a.assignmentId,
+      kind: "started",
+      suffix: "a1-agent-refresh",
+      by: "codex",
+      source: "mcp",
+      at: t0 + 200_000,
+    });
+    assert.equal(assignmentsNeedingWake(ctx, { now: t0 + 200_000 + 179_999 }).length, 0, "fresh lastSignal keeps it active");
+    due = assignmentsNeedingWake(ctx, { now: t0 + 200_000 + 180_000 });
+    assert.equal(due.length, 1);
+    assert.equal(due[0].wakeReason, "stuck_working");
+    assert.equal(due[0].wakeReferenceAt, new Date(t0 + 200_000).toISOString());
+
+    // Cooldown and maxAttempts cap stuck-working nudges like any other wake.
+    const dueAt = t0 + 200_000 + 180_000;
+    recordWakeEvent(ctx, {
+      agent: "codex",
+      taskId: "S1",
+      assignmentId: a.assignmentId,
+      tier: "pure-code",
+      mode: "pure-code",
+      state: "sent",
+      now: dueAt,
+    });
+    assert.equal(assignmentsNeedingWake(ctx, { now: dueAt + 59_999 }).length, 0, "cooldown applies to stuck_working");
+    const afterCooldown = assignmentsNeedingWake(ctx, { now: dueAt + 60_000 });
+    assert.equal(afterCooldown.length, 1);
+    assert.equal(afterCooldown[0].wakeReason, "stuck_working");
+    assert.equal(afterCooldown[0].wakeAttempts, 1);
+    recordWakeEvent(ctx, { agent: "codex", taskId: "S1", assignmentId: a.assignmentId, tier: "pure-code", mode: "pure-code", state: "sent", now: dueAt + 60_000 });
+    recordWakeEvent(ctx, { agent: "codex", taskId: "S1", assignmentId: a.assignmentId, tier: "pure-code", mode: "pure-code", state: "sent", now: dueAt + 120_000 });
+    assert.equal(assignmentsNeedingWake(ctx, { now: dueAt + 180_000 }).length, 0, "maxAttempts caps stuck_working retries");
+    assert.equal(assignmentsNeedingWake(ctx, { now: dueAt + 10_000_000 }).length, 0, "the cap holds without verified_awake");
+    assert.equal(
+      assignmentsNeedingWake(ctx, { now: dueAt + 10_000_000, wakeRecords: { codex: { attempts: 0, lastWakeAt: null } } }).length,
+      1,
+      "explicit wakeRecords can supply a fresh retry budget",
+    );
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("UP61-02: an owner actively working a newer assignment is left alone; a newer assigned task does not hide the stuck one", () => {
+  const r = repo();
+  try {
+    const ctx = { repoRoot: r.root, storageDir: r.storageDir, manifest };
+    const t0 = Date.now() - 5_000;
+    const a = assignTask({ ...ctx, sender: "claude", receiver: "codex", taskId: "S2", content: "older task that stalled" });
+    recordReceipt({
+      repoRoot: r.root,
+      storageDir: r.storageDir,
+      assignmentId: a.assignmentId,
+      kind: "started",
+      suffix: "a1-agent-old",
+      by: "codex",
+      source: "mcp",
+      at: t0,
+    });
+    const b = assignTask({ ...ctx, sender: "claude", receiver: "codex", taskId: "S3", content: "newer task" });
+    assert.ok(Date.parse(b.timestamp) > t0);
+
+    // At +200s S2 is silent past 3m and S3 is only assigned (not working), so S2 is
+    // the oldest eligible row and the owner is not actively working anything newer.
+    let due = assignmentsNeedingWake(ctx, { now: t0 + 200_000 });
+    assert.equal(due.length, 1, "one wake row per IDE");
+    assert.equal(due[0].taskId, "S2");
+    assert.equal(due[0].wakeReason, "stuck_working", "the older working task is the stale one");
+
+    // S3 starts and is actively working (fresh lastSignal): the owner is busy on
+    // the newer assignment, so the older stuck task is not nudged.
+    recordReceipt({
+      repoRoot: r.root,
+      storageDir: r.storageDir,
+      assignmentId: b.assignmentId,
+      kind: "started",
+      suffix: "a1-agent-new",
+      by: "codex",
+      source: "mcp",
+      at: t0 + 200_000,
+    });
+    assert.equal(assignmentsNeedingWake(ctx, { now: t0 + 250_000 }).length, 0, "owner actively working the newer assignment is left alone");
+    assert.equal(assignmentsNeedingWake(ctx, { now: t0 + 200_000 + 179_999 }).length, 0, "still active before stuckWorkingMs");
+
+    // Once S3 is silent too, both working tasks are stuck; one-row-per-agent returns
+    // only the oldest waiting task (S2) so the IDE is never spammed.
+    due = assignmentsNeedingWake(ctx, { now: t0 + 200_000 + 180_000 });
+    assert.equal(due.length, 1, "both working tasks stuck still produce one row per IDE");
+    assert.equal(due[0].taskId, "S2");
+    assert.equal(due[0].wakeReason, "stuck_working");
   } finally {
     r.cleanup();
   }
