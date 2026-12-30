@@ -157,6 +157,8 @@ const SKYWAKE_GUIDES = [GUIDE, ...OTHER_GUIDES];
 test("the guides say SkyWake 2.0, and the details live in the supervisor guide", () => {
   const guide = read(GUIDE);
   assert.match(guide, /SkyWake 2\.0/, GUIDE);
+  assert.match(guide, /on Windows and Linux/, "the guide names the systems this commit has");
+  assert.match(guide, /no Mac hands yet/, "the guide says this copy has no Mac hands");
   assert.match(guide, /\[skywake\.md\]\(skywake\.md\)/, "the guide links the agreement");
   const toolNames = SKYWAKE_TOOLS.map((tool) => tool.name);
   for (const name of toolNames) assert.ok(guide.includes("`" + name + "`"), `${name} in ${GUIDE}`);
@@ -170,6 +172,7 @@ test("the guides say SkyWake 2.0, and the details live in the supervisor guide",
   for (const doc of SKYWAKE_GUIDES) {
     const text = read(doc);
     assert.doesNotMatch(text, /SkyWake 1\.0|opensky-cli|opensky_required|Opensky when it is installed|pure-code\s+first|require(?:s|d)? Opensky|Opensky is the hands/i, doc);
+    assert.doesNotMatch(text, /Windows, Mac and Linux|On Mac and Linux X11|has not been on a real Mac yet|macOS do not fly|Mac hands were tried/i, `${doc} does not claim Mac hands in this commit`);
     assert.doesNotMatch(text, /carlos|PROYECTOS|C:[\\/]Users/i, `${doc} names no path of this PC or person`);
   }
   // The changelog tells somebody who only knows 0.4.0 what SkyWake is now.
@@ -177,6 +180,7 @@ test("the guides say SkyWake 2.0, and the details live in the supervisor guide",
   const unreleased = /## \[Unreleased\]([\s\S]*?)## \[0\.4\.0\]/.exec(log)?.[1] ?? "";
   assert.match(unreleased, /### SkyWake 2\.0/, "CHANGELOG: SkyWake 2.0 is under [Unreleased]");
   assert.doesNotMatch(unreleased, /SkyWake 1\.0|opensky_required|pure-code\s+first/i);
+  assert.match(unreleased, /no Mac hands yet/, "CHANGELOG: no Mac hands in this copy yet");
 });
 
 test("the SkyWake 2.0 guide keeps the numbers of waking as the code has them", () => {
@@ -215,8 +219,6 @@ test("the guide says what you allow once, the limits, and whose code was adapted
   const guide = read(GUIDE);
   for (const phrase of [
     "Nothing extra",
-    "Accessibility",
-    "Screen Recording",
     "AT-SPI",
     "xdotool",
     "hyprctl",
@@ -226,7 +228,7 @@ test("the guide says what you allow once, the limits, and whose code was adapted
     "WorkBuddy",
     "one option",
     "simulated answers only",
-    "real Mac",
+    "no Mac hands",
     "Screen Reader Optimized",
     "AI provider",
     "Opensky",

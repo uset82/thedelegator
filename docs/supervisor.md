@@ -197,7 +197,8 @@ also be started for one turn with `delegator consent grant codex --thread=<id>`.
 
 ## SkyWake 2.0
 
-SkyWake 2.0 is TheDelegator's own pair of hands on Windows, Mac and Linux.
+SkyWake 2.0 is TheDelegator's own pair of hands on Windows and Linux. This copy
+has no Mac hands yet: a Mac hub cannot fly until those hands are in the tree.
 Nothing extra is installed for it on Windows. Every IDE has a pointer of its
 own, with its name and colour, for example "OpenCode → Edge". Several can fly
 at once. Your mouse, keyboard and front window stay yours. Waking is the one
@@ -210,22 +211,21 @@ you use and see.
 
 ### Three ways into a window
 
-- `own`: our own hand. On Windows, messages to that window only. On Mac, events
-  for that one app. On Linux X11, a second pointer and keyboard of our own. The
-  real mouse and keyboard are not used.
-- `direct`: the accessibility service does it. UI Automation on Windows,
-  Accessibility on Mac, AT-SPI on Linux. It presses, fills, scrolls and reads
-  back.
+- `own`: our own hand. On Windows, messages to that window only. On Linux X11,
+  a second pointer and keyboard of our own. The real mouse and keyboard are not
+  used.
+- `direct`: the accessibility service does it. UI Automation on Windows, AT-SPI
+  on Linux. It presses, fills, scrolls and reads back.
 - `front`: only for waking. SkyWake waits until you pause, brings the window to
   the front for one step, and gives the front back. On GNOME it goes through
   the desktop portal.
 
 `delegator skywake status` shows the ways in their order for this PC. On
-Windows it is `own`, `direct`, `front`. On Mac and Linux X11 it is `direct`,
-`own`, `front`. GNOME and Hyprland have no `own`. The helper tries the ways in
-that order, checks the result, and says which one worked. If none does, the
-answer is `no_way`, and nothing was touched. On Windows `direct` also waits for
-your pause, because UI Automation can bring a window to the front for a moment.
+Windows it is `own`, `direct`, `front`. On Linux X11 it is `direct`, `own`,
+`front`. GNOME and Hyprland have no `own`. The helper tries the ways in that
+order, checks the result, and says which one worked. If none does, the answer
+is `no_way`, and nothing was touched. On Windows `direct` also waits for your
+pause, because UI Automation can bring a window to the front for a moment.
 
 ### Waking a sleeping IDE
 
@@ -353,7 +353,7 @@ You allow these once:
 | System | What you allow once |
 | --- | --- |
 | Windows | Nothing extra. PowerShell 5 and UI Automation come with Windows. |
-| macOS | Accessibility for the app that runs the hub: System Settings, Privacy & Security, Accessibility. Pictures also need Screen Recording. |
+| macOS | Nothing yet: this copy has no Mac hands, and a Mac hub cannot fly until they are in the tree. |
 | Linux X11 | The accessibility service (AT-SPI), `python3-xlib`, and `xdotool` for the `front` way. |
 | Linux Hyprland | AT-SPI, `hyprctl` and `wtype`. |
 | Linux GNOME Wayland | AT-SPI, `python3-dbus` and GNOME's desktop portal. GNOME asks you once through the portal to allow keyboard control; the permission is remembered in the project's `.delegator/supervision/wake-meta/`. There is no `own` way. |
@@ -395,22 +395,20 @@ reasons".
 - **GNOME and Hyprland were tried with simulated answers only.** The GNOME
   portal helper has not been run against a real portal yet. Neither GNOME nor
   Hyprland has the `own` way.
-- **The Mac part has not been on a real Mac yet.** It is written and tested
-  with pretend runs.
+- **This copy has no Mac hands yet.** A Mac hub cannot fly until those hands are
+  in the tree.
 - **VS Code and Cursor show "Screen Reader Optimized"** while SkyWake looks at
   them. That is harmless.
 - On Linux the pointer flies even when animations are switched off in the
-  system; Windows and macOS do not fly then and report `flew` false. **Show me**
+  system. On Windows it does not fly then and reports `flew` false. **Show me**
   follows `flew` and `pointerFlown`, so it says what really happened.
 - What an IDE sees through SkyWake goes to that IDE's AI provider. The Team
   page says so, and you can switch SkyWake off for each IDE.
 
-SkyWake adapts parts of open code: Opensky (the numbered controls), cua-driver
-(working in a background window, and the pointer above it), Nimwing/Freefall
-(the flying pointer and the risky words) and OpenSkydive (the pointer's mark on
-Mac). The names and licences are in `lib/skywake/LICENSES.txt`. None of them is
-needed to run SkyWake. Wake receipts from older versions that say Opensky or
-Win32 stay readable and show as SkyWake.
+Parts of SkyWake were adapted from open code named in
+`lib/skywake/LICENSES.txt`: Opensky, cua-driver, Nimwing/Freefall and
+OpenSkydive. None of them is needed to run SkyWake. Wake receipts from older
+versions that say Opensky or Win32 stay readable and show as SkyWake.
 
 The Second Leader watches stuck IDEs on its own track, reports to you and the
 main delegator, and does not take the Main Plan. Each leader closes out only

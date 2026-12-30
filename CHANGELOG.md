@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### SkyWake 2.0
 
-SkyWake 2.0 is TheDelegator's own hands on Windows, Mac and Linux; nothing extra
-is installed for it on Windows. Every IDE flies its own pointer, with its name
-and colour, and your mouse, keyboard and front window stay yours.
+SkyWake 2.0 is TheDelegator's own hands on Windows and Linux; nothing extra is
+installed for it on Windows. Every IDE flies its own pointer, with its name and
+colour, and your mouse, keyboard and front window stay yours.
 
 - **Waking** goes through SkyWake first, for every IDE; code is only the reserve
   for a closed IDE window. Tries come after 1, 2, 5 and 10 minutes, then every
@@ -24,8 +24,9 @@ and colour, and your mouse, keyboard and front window stay yours.
 - **Each IDE's own hands:** look at a window, act by numbered controls; risky
   steps ask you first and some are never done. `delegator skywake look`, `act`,
   `stop` and `status` do the same for an IDE without tools.
-- **Limits:** the Mac hands and GNOME/Hyprland were tried with simulated
-  answers only; WorkBuddy shows its chat box only when started with one option.
+- **Limits:** this copy has no Mac hands yet, so a Mac hub cannot fly until they
+  are in the tree; GNOME and Hyprland were tried with simulated answers only;
+  WorkBuddy shows its chat box only when started with one option.
 
 ## [0.4.0] — 2026-12-25
 
