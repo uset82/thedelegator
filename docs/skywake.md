@@ -122,6 +122,7 @@ export function helper({ env = process.env } = {}) {}
 - `role` is one of `field`, `button`, `link`, `check`, `radio`, `combo`, `list`, `item`, `tab`, `menu`, `slider`, `text`, `picture`, `document`, `group`. A `field` is anything one can write in.
 - `name` is what a screen reader would say, `hint` the grey text of an empty field, `key` the program's own id for it (AutomationId, DOM id) or `""`.
 - `place` is relative to the window. `on` is false for a switched-off control. `can` holds `press`, `fill`, `scroll`.
+- `value` is what a field holds. For a `check` and a `radio` it is `"on"`, `"off"` or `"mixed"`, because a press on a ticked box takes the tick away. The same goes for the `value` of a step.
 - `secret: true` for a password field. Then `value` is `null`, always.
 - Only what is visible in the window. At most `most` controls: fields, buttons, links and check boxes first. `more` says how many were left out.
 - **A minimised window** shows nothing to others. Open it behind all other windows without giving it the front, do the job, and minimise it again when the helper ends. If the system can only do that by taking the front: `not_allowed`, and `detail` says so.
@@ -160,7 +161,8 @@ export function helper({ env = process.env } = {}) {}
 - `value` is what stands in the field afterwards, never for a password field.
 - **Keys only go where the text belongs.** Before the first key the field itself must say that it has the focus, read again after the click. If it doesn't: no key at all, `did` is false. With `front`, look before every piece of text, before Enter and before taking something back whether that window is still in front. If it isn't: no key, `user_active`. Otherwise a line lands in the file that is open in an editor, or an Enter in the user's own window.
 - **Take back only our own letters**, and only when the field shows them. Never select everything to "clean up": in an editor that empties the user's file. What can't be taken back stays there, and `detail` says so.
-- `clear: true` replaces what is in the field. With `text: ""` it empties it, and empty afterwards is `did: true`. A field that isn't empty and can't be selected gets nothing written, and `did` is false: two texts in a row are worse than none.
+- `clear: true` replaces what is in the field. With `text: ""` it empties it, and empty afterwards is `did: true`. A field that isn't empty and can't be selected gets nothing written, and `did` is false: two texts in a row are worse than none. So read the selection back before the first letter, too.
+- **With `clear: true` the field holds exactly that text afterwards**, else `did` is false. Only white space and signs without a width at its two ends don't count. That it contains the text is not enough: the old one may still stand before it. Without `clear` the text is in the field, and the field looks different than before.
 - `press`: a key that changes text did something when the field's text changed. For any other key it is enough that the program took it, and `detail` says "sent, not seen".
 - **With `enter: true` the text is read back first.** Not seen: take out what was typed, no Enter, `did` is false. Seen: `did` is true, then Enter. Otherwise the next way would send the same line twice.
 - `left`: only with `enter: true`. True when that same field was read again within 1.5 seconds and the text isn't in it, else false. A field that can't be found any more is no proof.

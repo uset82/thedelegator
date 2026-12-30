@@ -250,6 +250,12 @@ describe("looking", { concurrency: true }, () => {
     assert.ok(kept.includes("Email") && !kept.includes("a@example.com") && !kept.includes("hunter2"), "what stands in the fields isn't kept");
   });
 
+  test("a tick box says whether it is ticked", async () => {
+    const box = (role, name, value) => control(role, name, { value });
+    const { first } = await flying([windowWith("msedge", "Test form - Edge", [box("check", "I was here", "on"), box("check", "Newsletter", "off"), box("check", "All files", "mixed"), box("radio", "Blue", "on"), box("check", "Old hands", null)])]);
+    assert.deepEqual(first.controls, ["1 check “I was here”, ticked", "2 check “Newsletter”, not ticked", "3 check “All files”, partly ticked", "4 radio “Blue”, ticked", "5 check “Old hands”"]);
+  });
+
   test("a closed window isn't even looked at, and its number leads nowhere", async () => {
     const ide = windowWith("Cursor", "shop - Cursor", [control("button", "Run")]);
     const { world, ctx, first } = await flying([ide]);
