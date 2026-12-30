@@ -44,6 +44,7 @@ import { initDevice, pairDevice } from "../lib/device-transport.mjs";
 import { recordReceipt } from "../lib/receipts.mjs";
 import {
   DEFERRED_RETRY_MS,
+  EVEN_BUSY_MS,
   REASONS,
   SILENT_AFTER_AWAKE_MS,
   TOOL_RUNNING_STUCK_MS,
@@ -1771,6 +1772,41 @@ test("SW20-04: sentAt is when the flight reports the line sent, so nothing befor
   markSeen(ctx, { agent: "ada", ids: [rec.dutyKey], now: flightAt + 5_000 });
   assert.equal(verifyPendingWakes(ctx, { now: flightAt + 10_000 }).length, 1, "seeing the duty after the reported sent time verifies it");
   assert.equal(readWakeRecord(ctx, "ada").state, "verified_awake");
+});
+
+test("SW20-04: wake asks for evenBusy after 15 minutes without a sign of life (pulse, page and command alike)", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+  const ctx = { ...p.now() };
+  const t0 = Date.now() + 60_000;
+  const calls = [];
+  const engine = pretendEngine({
+    skywakeFly: async (_c, opts) => {
+      if (opts.mode === "wake") calls.push(opts);
+      return { ok: true, sent: true, flew: true, pointerFlown: true, reason: null, detail: "Wake line left the box", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
+    },
+  });
+  // A sign of life 20 minutes ago: its window may only look busy.
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "working", now: t0 - 20 * 60_000 });
+  const old = await wake(ctx, "ada", { engine, now: t0, dutyKey: "d:old", taskId: "W1" });
+  assert.equal(old.state, "sent");
+  assert.equal(calls.at(-1).evenBusy, true, "20 minutes without a sign passes evenBusy");
+
+  // Exactly 15 minutes old is old enough.
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "working", now: t0 + 10 * 60_000 });
+  await wake(ctx, "ada", { engine, now: t0 + 10 * 60_000 + EVEN_BUSY_MS, dutyKey: "d:edge", taskId: "W1" });
+  assert.equal(calls.at(-1).evenBusy, true, "exactly 15 minutes without a sign passes evenBusy");
+
+  // A recent sign of life: evenBusy is false, the IDE is left in peace.
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "working", now: t0 + 30 * 60_000 });
+  await wake(ctx, "ada", { engine, now: t0 + 30 * 60_000 + EVEN_BUSY_MS - 1, dutyKey: "d:new", taskId: "W1" });
+  assert.equal(calls.at(-1).evenBusy, false, "a recent sign of life keeps evenBusy off");
+
+  // The Pulse Watchdog goes through the same wake(): its engine call gets evenBusy too.
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W2", content: "Old sign of life" });
+  const pulseAt = t0 + 30 * 60_000 + EVEN_BUSY_MS; // 15 minutes after the last noteWindow
+  const run = await pulseIdleAgents({ ...p.now(), now: pulseAt, graceMs: 15_000, engine });
+  assert.equal(run.woken.length, 1);
+  assert.equal(calls.at(-1).evenBusy, true, "the pulse passes evenBusy through wake()");
 });
 
 test("SW20-04: delegator_next showing the woken duty reads it, even when the task was seen before the wake", async (t) => {
