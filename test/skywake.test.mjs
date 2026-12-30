@@ -334,6 +334,28 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.deepEqual([r.ok, r.sent, r.way, world.sent, world.steps("click").length], [true, true, "direct", [LINE], 1]);
   });
 
+  test("the hands gave up, but the line stands there: Send is pressed, unless the user wrote beside it", async () => {
+    // Measured on 30 December: a covered window showed the line seconds after both ways had given up.
+    const world = desktop([chat({ ways: { direct: "late" } })]);
+    let r = await wake(team(world));
+    assert.deepEqual([r.ok, r.sent, r.reason, r.way, world.sent, world.steps().map((j) => j.do)], [true, true, null, "direct", [LINE], ["type", "click"]]);
+
+    const typing = desktop([chat()], {
+      answer: (job) => {
+        if (job.do !== "type") return null;
+        typing.windows[0].controls[0].value = `${LINE} and the logo`;
+        return { ok: false, reason: "no_way", detail: "not seen" };
+      },
+    });
+    typing.helper.status = { ways: ["own"] };
+    r = await wake(team(typing));
+    assert.deepEqual([r.reason, typing.sent, typing.steps().length, typing.windows[0].controls[0].value], ["no_way", [], 1, `${LINE} and the logo`]);
+
+    const noButton = desktop([windowWith("OpenCode", "OpenCode", [control("field", "Ask anything...")], { ways: { direct: "late" } })]);
+    r = await wake(team(noButton));
+    assert.deepEqual([r.ok, r.way, noButton.sent, noButton.steps("type").map((j) => j.text === "")], [true, "own", [LINE], [false, true, false]], "without a button it is taken back, and the next way tries");
+  });
+
   test("when a program keeps the line, it is taken back before the next way, and it was never sent", async () => {
     const world = desktop([chat({ ways: { direct: "deaf", own: "deaf", front: "deaf" } })]);
     const r = await wake(team(world));
@@ -362,6 +384,10 @@ describe("waking an IDE", { concurrency: true }, () => {
       const r = await wake(team(world));
       assert.deepEqual([r.reason, r.windowOpen, world.steps().length], [reason, true, 1], reason);
     }
+    // The line is in already when the user comes: nobody presses Send under their hands.
+    const world = desktop([chat()], { answer: (job) => (job.do === "type" && job.text ? ((world.windows[0].controls[0].value = LINE), { ok: false, reason: "user_active", detail: "the user is there" }) : null) });
+    const r = await wake(team(world));
+    assert.deepEqual([r.reason, world.steps("click").length, world.sent, world.windows[0].controls[0].value], ["user_active", 0, [], ""]);
   });
 
   test("a control that changed is looked for again, once", async () => {
@@ -386,8 +412,12 @@ describe("waking an IDE", { concurrency: true }, () => {
 
   test("a yes without a measured result is no yes, and the line never goes out twice", async () => {
     const world = desktop([chat()], { answer: (job) => (job.mode === "step" ? { ok: true, way: "direct", flew: true } : null) });
-    const r = await wake(team(world));
+    let r = await wake(team(world));
     assert.deepEqual([r.ok, r.sent, r.reason, world.steps().length], [false, false, "failed", 1]);
+    // It seems to stand there still. It may be out already, so nobody presses Send.
+    world.windows[0].controls[0].value = LINE;
+    r = await wake(team(world));
+    assert.deepEqual([r.ok, r.reason, world.steps().map((j) => j.do)], [false, "failed", ["type", "type"]]);
   });
 
   test("a reason that isn't in the agreement becomes failed", async () => {
@@ -447,7 +477,7 @@ describe("waking an IDE", { concurrency: true }, () => {
   });
 
   test("an older line of ours that shows up beside the new one is taken back with it", async () => {
-    const world = desktop([chat()], {
+    const world = desktop([windowWith("OpenCode", "OpenCode", [control("field", "Ask anything...")])], {
       answer: (job) => {
         if (job.do !== "type" || !job.text) return null;
         world.windows[0].controls[0].value += job.text;

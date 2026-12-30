@@ -236,7 +236,7 @@ export function helper({ env = process.env } = {}) {}
 1. Find the IDE's window by its program. None: `window_closed`.
 2. Look, and find the chat box with the words of `targets.mjs`. None: `no_chat_box`, and **nothing is typed**.
 3. A Stop button beside it: the IDE is working already. `busy`, and nothing is typed. After 15 minutes without a sign of life the caller says `evenBusy`, because a window can look busy when the turn has long ended. If it does work, the line waits in its queue. Text in the box that isn't its own hint: `draft_waiting`. Lines of our own don't count as that. The core remembers them before they are typed, because a covered window may show one only later. In doubt it is the user's text.
-4. `type` with `enter: true`, one way after the other. If the text stays: press its Send button. If it still stays: take our own text out again and try the next way.
+4. `type` with `enter: true`, one way after the other. Then the core looks itself, whatever the helper saw: if exactly our line stands there, it presses the Send button. If the line still stays: take our own text out again and try the next way.
 5. Reserve: `front`, only when the user pauses.
 
 A wake counts as sent only when the text has left the box. Before the next way is tried, the core looks into the chat itself: if the line stands there now, it went out, whatever the helper says. So it is never written twice.
