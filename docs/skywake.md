@@ -233,7 +233,7 @@ export function helper({ env = process.env } = {}) {}
 - A field that a helper doesn't know or doesn't find never stops a step.
 - `from` in the job is where it was last. Null: it comes in from the nearest edge of the window.
 
-**It belongs to its window.** It is drawn just above the window it works in, not above everything. If the user's window covers that one, the pointer is covered too. Clicks pass through it, it never takes the focus, stays out of the task bar and can be seen in recordings. If the user has switched off animations in the system, it doesn't fly and `flew` is false. On Linux nobody asks for that switch yet, so the pointer always flies there.
+**It belongs to its window.** It is drawn just above the window it works in, not above everything. If the user's window covers that one, the pointer is covered too. Clicks pass through it, it never takes the focus, stays out of the task bar and can be seen in recordings. If the user has switched off animations in the system, it doesn't fly and `flew` is false. The hands ask for that switch once, when they start. On Linux that is GNOME's `enable-animations`, else GTK's `gtk-enable-animations`; if neither answers, it flies.
 
 ## Waking with the same hands
 
