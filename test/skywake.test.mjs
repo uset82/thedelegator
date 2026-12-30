@@ -498,6 +498,16 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.deepEqual([r.ok, world.sent], [true, ["[TheDelegator] SW20-01 waits."]], "our own rest isn't a draft of the user");
   });
 
+  test("on a first wake the beginning of our line is the user's own text", async () => {
+    for (const mine of [5, 6, 9, 14, 20, LINE.length - 1].map((n) => LINE.slice(0, n))) {
+      const world = desktop([chat()]);
+      const [box] = world.windows[0].controls;
+      box.value = mine;
+      const r = await wake(team(world));
+      assert.deepEqual([r.reason, box.value, world.steps()], ["draft_waiting", mine, []]);
+    }
+  });
+
   test("a line that a covered window shows only later is still ours, and the user's words beside it are not", async () => {
     // Measured on 30 December: the hands saw an empty box, and minutes later the line stood in it.
     const world = desktop([chat({ ways: { direct: "no", own: "no", front: "no" } })]);
