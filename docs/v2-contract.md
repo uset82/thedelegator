@@ -112,7 +112,7 @@ the owner (`delegator consent …`), never by an agent.
 ```json
 { "agents": { "codex": {
   "autoStart": true, "connector": "codex-app-server",
-  "project": "C:/Users/carlos/PROYECTOS/thedelegator",
+  "project": "C:/work/demo",
   "threadId": "019…", "grantedAt": "…", "pausedAt": null, "revokedAt": null } } }
 ```
 
@@ -247,47 +247,13 @@ WorkBuddy hooks are written to `.codebuddy/settings.local.json` and
 `.workbuddy/settings.local.json`, and to `.workbuddy-ai/settings.local.json`
 when that folder exists.
 
-## SkyWake 1.0
+## SkyWake 2.0
 
-SkyWake 1.0 is the cross-platform wake contract for Windows, Mac, and Linux.
-TheDelegator stays the planner. [Opensky](https://github.com/saadkamal/opensky)
-is the hands: overlay pointer, screen, click, and type. Wake uses Opensky when it is installed.
-It is not vendored into this repository. Wake uses the installed Opensky app and
-its OS helpers. `opensky-cli` is not a wake path. Drive types the wake line, then
-presses Enter so the composer is submitted.
-
-Auto-Wake defaults on (`skywake`). Escalation is pure-code first, then
-Opensky, then the built-in Win32 SkyWake connector on Windows. Mac and Linux
-require Opensky and fail honestly with `opensky_required` when it is absent.
-A working IDE silent for 3 minutes is stuck and is woken. Explicit
-**Manual only** (`wakeMode` `off`), pause, revoke, and an unreadable consent
-file stay off.
-
-Privileges are granted once by the owner:
-
-- Windows: UI Automation and screen capture
-- macOS: Accessibility and Screen Recording for Opensky.app, not Terminal or Cursor
-- Linux X11 or Hyprland: `xdotool` / AT-SPI or the Hyprland tools Opensky documents
-- Linux GNOME Wayland: desktop portal share with remote interaction
-
-When a privilege is off, wake stays dry-run and **#team** shows the missing
-grant. TheDelegator never grants itself access.
-
-Safety invariants:
-
-- allowlisted IDE process names only; title-only matches are refused
-- `sameTarget` re-checks window id or HWND plus PID before typing
-- User mouse or key takeover abort
-- Zero approval, permission, or Allow clicks
-- Cooldown and max attempts
-- Honest `sent` then `verified_awake`
-
-**#team** shows the original SkyWake logo from `templates/ui/logos/skywake.svg`
-on the SkyWake card and next to last-wake chips for Opensky or SkyWake.
-Win32 SkyWake and the Opensky Windows overlay fly a click-through original
-pointer. The overlay hides when drive ends or the user moves the mouse.
-Wake receipts store `pointerFlown` and the wake tier. Dry-run, abort, and
-failed wakes keep `pointerFlown` false.
+SkyWake 2.0 is TheDelegator's own hands on Windows, Mac and Linux: every IDE
+has its own pointer, your mouse, keyboard and front window stay yours, and
+waking tries SkyWake first with code only as the reserve for a closed window.
+The user guide is [supervisor.md](supervisor.md#skywake-20); the agreement is
+[skywake.md](skywake.md).
 
 The Second Leader watches its own track, reports stuck IDEs, and leaves the
 Main Plan with the main delegator.

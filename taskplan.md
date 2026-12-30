@@ -50,34 +50,16 @@ WorkBuddy continues from a Stop hook that answers `decision: "block"`.
 OpenCode stays awake through `.opencode/plugins/thedelegator.mjs`: on
 `session.idle` the plugin watches the team mailbox and wakes that session.
 
-## SkyWake 1.0
+## SkyWake 2.0
 
-SkyWake 1.0 wakes a sleeping or stuck IDE on Windows, Mac, and Linux.
-[Opensky](https://github.com/saadkamal/opensky) is the hands. TheDelegator
-stays the planner. Wake uses Opensky when it is installed. It is not vendored.
-Drive types the wake line, then presses Enter so the composer is submitted.
-`opensky-cli` is not used for wake.
+SkyWake 2.0 is TheDelegator's own hands on Windows, Mac and Linux. Every IDE
+has its own pointer, and your mouse, keyboard and front window stay yours.
+Waking tries SkyWake first and keeps code only for a closed window; **Manual
+only** on **#team** stops waking. What you allow once on each system, and what
+the reasons mean, is in [docs/supervisor.md](docs/supervisor.md#skywake-20);
+the agreement is [docs/skywake.md](docs/skywake.md).
 
-Auto-Wake is on by default. Escalation is pure-code first, then Opensky, then
-Windows SkyWake on `win32`. Mac and Linux require Opensky. A working IDE
-silent for 3 minutes is stuck and is woken. **Manual only** on **#team** is
-the explicit opt-out.
-
-The owner grants OS privileges once: Windows UI Automation and screen
-capture; macOS Accessibility and Screen Recording for Opensky.app; Linux
-X11/Hyprland `xdotool` / AT-SPI or Hyprland tools; Linux GNOME Wayland
-desktop portal share with remote interaction. A missing privilege keeps wake
-in dry-run and **#team** shows what is missing.
-
-Wake targets allowlisted IDE process names only, re-checks `sameTarget`
-window id or HWND plus PID, abort when the user moves the mouse or types, and
-never clicks approval buttons. **#team** shows the original SkyWake logo from
-`templates/ui/logos/skywake.svg` on the SkyWake card and next to last-wake
-chips for Opensky or SkyWake. Win32 SkyWake and the Opensky Windows overlay
-fly a click-through original pointer. The overlay hides when drive ends or
-you move the mouse. Wake receipts store `pointerFlown` and the wake tier.
-Dry-run, abort, and failed wakes keep `pointerFlown` false. The Second Leader
-watches its own track and leaves the Main Plan with the main delegator.
+The Second Leader watches its own track and leaves the Main Plan with the main delegator.
 
 ## Parallel tracks
 

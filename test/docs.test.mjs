@@ -10,6 +10,17 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SUPERVISION_TOOLS } from "../lib/supervision-tools.mjs";
 import { CONTROL_MODES, SUPERVISION_DEFAULTS } from "../lib/team.mjs";
+import { REASONS } from "../lib/skywake/flights.mjs";
+import { SKYWAKE_TOOLS } from "../lib/skywake/tools.mjs";
+import {
+  BLOCKED_REASON_WARN_MS,
+  DEFERRED_RETRY_MS,
+  EVEN_BUSY_MS,
+  FAILED_TRIES_BEFORE_WARNING,
+  SILENT_AFTER_AWAKE_MS,
+  TOOL_RUNNING_STUCK_MS,
+  WAKE_SCHEDULE_MS,
+} from "../lib/wake.mjs";
 import { cli, makeProject } from "./team-helpers.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -137,52 +148,99 @@ test("operating docs describe Second Leader appointment, parallel tracks, and id
   }
 });
 
-test("operating docs describe SkyWake 1.0 Opensky hands, privileges, escalation, and safety", () => {
-  for (const doc of ["docs/supervisor.md", "docs/v2-contract.md", "taskplan.md", "HANDOFF.md"]) {
+// ── SkyWake 2.0 ──────────────────────────────────────────────────────────────
+
+const GUIDE = "docs/supervisor.md";
+const OTHER_GUIDES = ["docs/v2-contract.md", "taskplan.md", "HANDOFF.md"];
+const SKYWAKE_GUIDES = [GUIDE, ...OTHER_GUIDES];
+
+test("the guides say SkyWake 2.0, and the details live in the supervisor guide", () => {
+  const guide = read(GUIDE);
+  assert.match(guide, /SkyWake 2\.0/, GUIDE);
+  assert.match(guide, /\[skywake\.md\]\(skywake\.md\)/, "the guide links the agreement");
+  const toolNames = SKYWAKE_TOOLS.map((tool) => tool.name);
+  for (const name of toolNames) assert.ok(guide.includes("`" + name + "`"), `${name} in ${GUIDE}`);
+  for (const doc of OTHER_GUIDES) {
     const text = read(doc);
-    assert.match(text, /SkyWake 1\.0/, doc);
-    assert.match(text, /Opensky/, doc);
-    assert.match(text, /github\.com\/saadkamal\/opensky/, doc);
-    assert.match(text, /planner/, doc);
-    assert.match(text, /opensky-cli/, doc);
-    assert.match(text, /when it is\s+installed/, doc);
-    assert.match(text, /presses Enter/, doc);
-    assert.match(text, /pure-code\s+first/i, doc);
-    assert.match(text, /Manual only/, doc);
-    assert.match(text, /allowlisted IDE process\s+names/i, doc);
-    assert.match(text, /UI Automation/, doc);
-    assert.match(text, /screen\s+capture/, doc);
-    assert.match(text, /Accessibility/, doc);
-    assert.match(text, /Screen Recording/, doc);
-    assert.match(text, /Opensky\.app/, doc);
-    assert.match(text, /xdotool/, doc);
-    assert.match(text, /AT-SPI/, doc);
-    assert.match(text, /Hyprland/, doc);
-    assert.match(text, /desktop portal/, doc);
-    assert.match(text, /remote interaction/, doc);
-    assert.match(text, /dry-run/, doc);
-    assert.match(text, /#team/, doc);
-    assert.match(text, /sameTarget/, doc);
-    assert.match(text, /HWND/, doc);
-    assert.match(text, /PID/, doc);
-    assert.match(text, /approval/, doc);
-    assert.match(text, /Second Leader/, doc);
-    assert.match(text, /3 minutes/, doc);
+    assert.match(text, /SkyWake 2\.0/, doc);
+    assert.match(text, /\]\((?:docs\/)?supervisor\.md#skywake-20\)/, `${doc} links the guide`);
+    for (const name of toolNames) assert.ok(!text.includes(name), `${doc} leaves ${name} to the guide`);
+    assert.ok(!text.includes("Tries come after"), `${doc} leaves the waking numbers to the guide`);
+  }
+  for (const doc of SKYWAKE_GUIDES) {
+    const text = read(doc);
+    assert.doesNotMatch(text, /SkyWake 1\.0|opensky-cli|opensky_required|Opensky when it is installed|pure-code\s+first|require(?:s|d)? Opensky|Opensky is the hands/i, doc);
+    assert.doesNotMatch(text, /carlos|PROYECTOS|C:[\\/]Users/i, `${doc} names no path of this PC or person`);
+  }
+  // The changelog tells somebody who only knows 0.4.0 what SkyWake is now.
+  const log = read("CHANGELOG.md");
+  const unreleased = /## \[Unreleased\]([\s\S]*?)## \[0\.4\.0\]/.exec(log)?.[1] ?? "";
+  assert.match(unreleased, /### SkyWake 2\.0/, "CHANGELOG: SkyWake 2.0 is under [Unreleased]");
+  assert.doesNotMatch(unreleased, /SkyWake 1\.0|opensky_required|pure-code\s+first/i);
+});
+
+test("the SkyWake 2.0 guide keeps the numbers of waking as the code has them", () => {
+  const guide = read(GUIDE);
+  const one = guide.replace(/\s+/g, " ");
+  const minutes = WAKE_SCHEDULE_MS.map((ms) => Math.round(ms / 60000));
+  const first = minutes.slice(0, 4).join(", ").replace(/, (\d+)$/, " and $1");
+  assert.ok(one.includes(`${first} minutes`), `the retry schedule from lib/wake.mjs (${first} minutes)`);
+  assert.ok(one.includes(`every ${minutes[4]} minutes`), "then the same delay for every later try");
+  assert.match(one, new RegExp(`after ${FAILED_TRIES_BEFORE_WARNING} failed tries`, "i"), "one warning after failed tries in a row");
+  assert.ok(one.includes(`silent again for ${SILENT_AFTER_AWAKE_MS / 60000} minutes`), "awake, then silent again");
+  assert.ok(one.includes(`for ${BLOCKED_REASON_WARN_MS / 60000} minutes`), "a non-counting reason that holds a task warns once");
+  assert.ok(one.includes(`\`screen_locked\` after ${DEFERRED_RETRY_MS.screen_locked / 60000} minutes`), "locked screen retry");
+  assert.ok(one.includes(`\`user_active\` after ${DEFERRED_RETRY_MS.user_active / 60000} minute`), "user-active retry");
+  assert.ok(one.includes(`\`busy\` and \`draft_waiting\` after ${DEFERRED_RETRY_MS.busy / 60000} minutes`), "busy and draft retry");
+  assert.ok(one.includes(`A running tool gets ${TOOL_RUNNING_STUCK_MS / 60000} minutes first`), "a running tool is not stuck at once");
+  assert.ok(one.includes(`${EVEN_BUSY_MS / 60000} minutes without a sign of life`), "a window that still looks busy");
+  const stuck = /DEFAULT_STUCK_WORKING_MS\s*=\s*(\d+)\s*\*\s*MINUTE/.exec(read("lib/supervisor.mjs"));
+  assert.ok(stuck, "DEFAULT_STUCK_WORKING_MS is a number in lib/supervisor.mjs");
+  assert.ok(one.includes(`silent for ${stuck[1]} minutes`), "the stuck-working threshold");
+  for (const way of ["own", "direct", "front"]) assert.ok(one.includes("`" + way + "`"), `the ${way} way`);
+  for (const mode of ["SkyWake", "Code only", "Manual only"]) assert.ok(one.includes(mode), mode);
+  assert.match(one, /SkyWake is tried first/);
+});
+
+test("the guide gives every reason its meaning and what helps, as the code words them", () => {
+  const guide = read(GUIDE);
+  for (const [reason, entry] of Object.entries(REASONS)) {
+    assert.ok(guide.includes("`" + reason + "`"), `reason ${reason} in the guide`);
+    assert.ok(guide.includes(entry.say), `${reason}: its meaning from lib/skywake/flights.mjs`);
+    assert.ok(guide.includes(entry.help), `${reason}: what helps, from lib/skywake/flights.mjs`);
   }
 });
 
-test("operating docs describe original SkyWake logo, flying mouse, and pointerFlown receipts", () => {
-  for (const doc of ["docs/supervisor.md", "docs/v2-contract.md", "taskplan.md", "HANDOFF.md"]) {
-    const text = read(doc);
-    assert.match(text, /original SkyWake logo/i, doc);
-    assert.match(text, /templates\/ui\/logos\/skywake\.svg/, doc);
-    assert.match(text, /last-wake/, doc);
-    assert.match(text, /click-through/, doc);
-    assert.match(text, /Win32 SkyWake/, doc);
-    assert.match(text, /Opensky Windows overlay/, doc);
-    assert.match(text, /pointerFlown/, doc);
-    assert.match(text, /wake\s+tier/, doc);
+test("the guide says what you allow once, the limits, and whose code was adapted", () => {
+  const guide = read(GUIDE);
+  for (const phrase of [
+    "Nothing extra",
+    "Accessibility",
+    "Screen Recording",
+    "AT-SPI",
+    "xdotool",
+    "hyprctl",
+    "wtype",
+    "desktop portal",
+    "Hyprland",
+    "WorkBuddy",
+    "one option",
+    "simulated answers only",
+    "real Mac",
+    "Screen Reader Optimized",
+    "AI provider",
+    "Opensky",
+    "cua-driver",
+    "Nimwing",
+    "OpenSkydive",
+    "lib/skywake/LICENSES.txt",
+    "templates/ui/logos/skywake.svg",
+    "pointerFlown",
+    "`delegator skywake stop`",
+  ]) {
+    assert.ok(guide.includes(phrase), phrase);
   }
+  assert.match(guide, /receipts[^.]*Opensky[^.]*stay readable/i);
 });
 
 test("no document names a boss for you", () => {

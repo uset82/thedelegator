@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SkyWake 2.0
+
+SkyWake 2.0 is TheDelegator's own hands on Windows, Mac and Linux; nothing extra
+is installed for it on Windows. Every IDE flies its own pointer, with its name
+and colour, and your mouse, keyboard and front window stay yours.
+
+- **Waking** goes through SkyWake first, for every IDE; code is only the reserve
+  for a closed IDE window. Tries come after 1, 2, 5 and 10 minutes, then every
+  15 minutes while the task is open; after three failed tries you get one plain
+  warning. Awake only when the IDE read or answered.
+- **The Team page** shows whether SkyWake can fly here, who is flying and why,
+  Stop and Stop all, each IDE's own SkyWake switch, wake-up choice, last wake
+  and last flight, Wake now and Show me. "Manual only" stops waking; old wake
+  receipts stay readable and show as SkyWake.
+- **Each IDE's own hands:** look at a window, act by numbered controls; risky
+  steps ask you first and some are never done. `delegator skywake look`, `act`,
+  `stop` and `status` do the same for an IDE without tools.
+- **Limits:** the Mac hands and GNOME/Hyprland were tried with simulated
+  answers only; WorkBuddy shows its chat box only when started with one option.
+
 ## [0.4.0] — 2026-12-25
 
 The first version on npm with the team chat: one page where you write to your IDEs

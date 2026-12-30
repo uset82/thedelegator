@@ -1415,6 +1415,7 @@ if (!cmd || cmd === "help" || (cmd !== "team" && [cmd, ...argv].some((a) => a ==
   ${C.cyan("delegator plans")}      the main plan and each personal plan (${C.dim("[--for=]")})
   ${C.cyan("delegator pause")}      the off switch, for one IDE or for everybody; ${C.cyan("resume")} ends it (${C.dim("only you")})
   ${C.cyan("delegator supervise")}  look for late answers and wrong edits now (${C.dim("--watch")})
+  ${C.cyan("delegator skywake")}    your own pointer for work outside your window (${C.dim("look | act | stop | status")})
 
   ${C.bold("tracked work")} ${C.dim("(receipts — docs/v2-contract.md)")}
   ${C.cyan("delegator assign")}     give one task to one agent, with receipts (${C.dim("--to= --task= --text=")})
@@ -1459,4 +1460,3 @@ process.once("exit", () => {
   if (root) keepOutOfGit(stateDir({ repoRoot: root }));
 });
 commands[cmd](argv);
-

@@ -10,7 +10,7 @@ an AI of its own, so it costs no tokens.
 - [Start a project](#start-a-project)
 - [The chat](#the-chat)
 - [What an IDE notices](#what-an-ide-notices)
-- [SkyWake 1.0](#skywake-10)
+- [SkyWake 2.0](#skywake-20)
 - [Control](#control)
 - [Checking with real tools](#checking-with-real-tools)
 - [Each IDE](#each-ide)
@@ -195,68 +195,222 @@ on by default, so a sleeping or stuck IDE is woken and put back on the task it
 still owes. **Manual only** on **#team** is the explicit opt-out. Codex can
 also be started for one turn with `delegator consent grant codex --thread=<id>`.
 
-## SkyWake 1.0
+## SkyWake 2.0
 
-TheDelegator is an engine for Windows, Mac, and Linux. SkyWake 1.0 wakes a
-sleeping or stuck IDE with real OS privileges on all three systems.
+SkyWake 2.0 is TheDelegator's own pair of hands on Windows, Mac and Linux.
+Nothing extra is installed for it on Windows. Every IDE has a pointer of its
+own, with its name and colour, for example "OpenCode → Edge". Several can fly
+at once. Your mouse, keyboard and front window stay yours. Waking is the one
+exception: the `front` way brings the sleeping IDE's window to the front for one
+step and gives the front back. The mouse never moves. If you work in the same
+window, SkyWake stops there and answers `user_active`.
 
-[Opensky](https://github.com/saadkamal/opensky) is the SkyWake 1.0 hands: it
-sees the screen, flies the overlay pointer, and types into an allowlisted IDE
-window. TheDelegator remains the planner. Wake uses Opensky when it is installed.
-It is not copied into this repository. Wake uses the installed Opensky app and
-the OS helpers Opensky already uses. `opensky-cli` stays unused for wake: that
-CLI is a model-driven agent with its own approval prompt. Drive types the wake
-line, then presses Enter so the composer is submitted.
+The agreement between all parts is [skywake.md](skywake.md). This page is what
+you use and see.
 
-Wake is not optional when an IDE sticks and falls asleep. TheDelegator sniffs
-which IDEs are asleep, closed, idle, or silent, then wakes them:
+### Three ways into a window
 
-1. pure-code first: in-IDE hooks, plugins, and CLI resume.
-2. Then Opensky, when Auto-Wake is on and the OS privileges are granted.
-3. On Windows, if Opensky is missing, the built-in Win32 SkyWake connector is
-   the fallback.
-4. On Mac and Linux, Opensky is required. If it is missing, wake fails honestly
-   with `opensky_required`.
+- `own`: our own hand. On Windows, messages to that window only. On Mac, events
+  for that one app. On Linux X11, a second pointer and keyboard of our own. The
+  real mouse and keyboard are not used.
+- `direct`: the accessibility service does it. UI Automation on Windows,
+  Accessibility on Mac, AT-SPI on Linux. It presses, fills, scrolls and reads
+  back.
+- `front`: only for waking. SkyWake waits until you pause, brings the window to
+  the front for one step, and gives the front back. On GNOME it goes through
+  the desktop portal.
 
-A working IDE that stays silent for 3 minutes is treated as stuck and is woken
-the same way. Wake stays two-phase: `sent`, then `verified_awake` only after
-the IDE actually comes back.
+`delegator skywake status` shows the ways in their order for this PC. On
+Windows it is `own`, `direct`, `front`. On Mac and Linux X11 it is `direct`,
+`own`, `front`. GNOME and Hyprland have no `own`. The helper tries the ways in
+that order, checks the result, and says which one worked. If none does, the
+answer is `no_way`, and nothing was touched. On Windows `direct` also waits for
+your pause, because UI Automation can bring a window to the front for a moment.
 
-### Privileges you grant once
+### Waking a sleeping IDE
 
-TheDelegator never draws a fake system dialog and never grants itself access.
-You grant these once:
+An IDE that is listening reads its messages by itself and is not woken. An IDE
+that is idle or stuck with work still open is woken, unless you chose **Manual
+only**. A working IDE that has been silent for 3 minutes counts as stuck. A
+running tool gets 15 minutes first, because hooks speak only at the edges of a
+tool. After 15 minutes without a sign of life, SkyWake writes the wake line
+even if the window still shows a Stop button; if the IDE is really working, the
+line waits in its queue.
 
-| System | What you allow |
+On the Team page each IDE has a **Wake-up** choice:
+
+- **SkyWake** (the default): SkyWake is tried first; code is the reserve for a
+  closed window.
+- **Code only**: never touches a window. The IDE's own hooks or command line
+  start the turn.
+- **Manual only**: nobody wakes it. **Show me** stays; **Wake now** is hidden.
+
+SkyWake is tried first for every IDE except Codex, which keeps its own way, the
+Codex app-server. For every other IDE, code is only the reserve: when the IDE's
+window is not there (closed, or no screen at all), or when you chose **Code
+only**. If its window is there but SkyWake can't work in it, no hidden copy is
+started. OpenCode's own local server can take the line directly, because it
+reaches the visible window.
+
+The wake line is one fixed text: ASCII, at most 260 characters, never a secret.
+`[TheDelegator] Wake up <name>: resume <task>. Call delegator_next with agent
+"<name>" and handle your next step.` Before typing, SkyWake looks at the IDE's
+chat box:
+
+- Text in the box that is not its own grey hint, and is not a line of ours, is
+  your half-written text. Nothing is typed: `draft_waiting`. Send it or clear
+  the box.
+- A line of ours from an earlier try stands in the box? Its Send button is
+  pressed, and nothing is typed again.
+- A Stop button beside the box means the IDE is working: `busy`, and nothing is
+  typed. The line waits in its queue.
+
+A wake counts as sent only when the line has left the chat box. It counts as
+`verified_awake` only when the IDE read that task (`delegator_next` showed it),
+confirmed it with a receipt, or answered it after the wake. Coming online, or
+any other sign of life, does not count.
+
+Tries come after 1, 2, 5 and 10 minutes, then every 15 minutes while the task
+is open. The schedule lives in the wake record, so a restart of the hub goes on
+where it stopped. A reason that does not count as a failed try has its own
+wait: `screen_locked` after 5 minutes, `user_active` after 1 minute, `busy` and
+`draft_waiting` after 2 minutes; the other non-counting reasons after 2 minutes
+too. After 3 failed tries in a row you get one warning in the chat for that
+task, not one for every try. When a non-counting reason has held one task for
+30 minutes, you get one plain warning with what helps. An IDE that was awake
+and is silent again for 10 minutes while the task is open is woken again, with
+a fresh sequence.
+
+### Your IDE's own SkyWake
+
+Every IDE can use the same hands for work outside its own window. It looks at a
+window, then acts by the numbers of the last look. There are two tools for the
+Delegator's IDE connection, `delegator_skywake_look` and
+`delegator_skywake_act`, and one command for an IDE without tools:
+
+```text
+delegator skywake look [window]
+delegator skywake act click 3 --why="save the form"
+delegator skywake act type 1 "a@example.com" --why="fill in the form" [--clear] [--enter]
+delegator skywake act press tab --why="move on"      act scroll down --why="show more"
+delegator skywake act open msedge https://example.com/form --why="open the form"
+delegator skywake stop
+delegator skywake status
+```
+
+`look` lists the open windows. With a window it numbers its controls: the
+page's own controls first, then the browser's. Each line says when a control
+asks you first or is never touched. A box without a name is not listed. `act`
+does up to five steps and stops at the first surprise. It looks again before
+every further step, and gives a fresh look with what is new in the window.
+`open` is a call of its own, and a browser opens a page in its own window.
+
+**Go, ask, never.** Everything else goes. **Ask** waits for your click on the
+question card in the chat (Allow once, Allow for this task, Deny): delete,
+send, publish, buy, install, sign in, and every control without a name. Also
+"OK" in a window that is about one of those, fields for money or identity, the
+settings of the computer, files outside the project and files that run.
+**Never**: TheDelegator's own page (the ports 4141 to 4160 are closed as a
+whole), permission prompts and every Allow button, windows of IDEs (except
+waking), terminals and every other place where commands are typed, password
+managers, password fields, and texts with a password or key in them.
+
+Nothing is done before you answer, not even the harmless steps of that call.
+Only one risky step fits into a call. "Allow once" holds for the same steps with
+the same texts in a window with the same title. When the IDE's SkyWake is
+switched off, the answer is `denied`.
+
+**Stop.** On the Team page every flight has a Stop button, and Stop all when
+two or more are in the air. `delegator skywake stop` stops the IDE's own flight.
+A flight ends by itself after a minute and a half without a step. One IDE has
+one flight, and two IDEs never fly in the same window.
+
+**The switch for each IDE.** On the Team page, under each IDE, **Own SkyWake**
+is on by default. On: "May work in other programs on its own. Risky steps ask
+you first." Off: "Stays inside its own window." It is separate from the wake-up
+choice: **Manual only** stops waking; this switch stops the IDE's own flights.
+What an IDE sees through SkyWake goes to that IDE's AI provider. The Team page
+says so.
+
+**The Team page.** The SkyWake 2.0 card says whether SkyWake can fly on this PC,
+or what is missing and what to run. "In the air now" lists each flight with its
+pointer colour, where it flies, why, since when, and Stop. Each IDE shows its
+wake-up choice, the Own SkyWake switch, its last wake and its last flight.
+**Wake now** wakes it. **Show me** only flies the pointer; it touches nothing.
+While either runs, its button says "Flying..." and can't be pressed again. The
+toast after Show me follows the answer: it says "is flying its pointer" only
+when `flew` or `pointerFlown` is true; otherwise it shows the hub's detail (for
+example that animations are off), or that it got there without a pointer. The
+original SkyWake mark, `templates/ui/logos/skywake.svg`, stands on the card and
+beside a last wake only when the pointer really flew (`pointerFlown` in the wake
+receipt). Old wake receipts stay readable and show as SkyWake.
+
+### What you allow once on each system
+
+SkyWake never grants itself access, draws a system dialog or installs anything.
+You allow these once:
+
+| System | What you allow once |
 | --- | --- |
-| Windows | UI Automation and screen capture |
-| macOS | Accessibility and Screen Recording for Opensky.app, not for Terminal or Cursor |
-| Linux X11 or Hyprland | `xdotool` / AT-SPI, or the Hyprland tools Opensky documents |
-| Linux GNOME Wayland | The desktop portal share, including remote interaction |
+| Windows | Nothing extra. PowerShell 5 and UI Automation come with Windows. |
+| macOS | Accessibility for the app that runs the hub: System Settings, Privacy & Security, Accessibility. Pictures also need Screen Recording. |
+| Linux X11 | The accessibility service (AT-SPI), `python3-xlib`, and `xdotool` for the `front` way. |
+| Linux Hyprland | AT-SPI, `hyprctl` and `wtype`. |
+| Linux GNOME Wayland | AT-SPI, `python3-dbus` and GNOME's desktop portal. GNOME asks you once through the portal to allow keyboard control; the permission is remembered in the project's `.delegator/supervision/wake-meta/`. There is no `own` way. |
+| Other Wayland | AT-SPI only, for the `direct` way. |
 
-When a privilege is off, wake stays dry-run and **#team** shows what is
-missing.
+When something is off, `delegator skywake status` and the Team page name it and
+say what helps. A locked screen is no failed try: SkyWake tries again when the
+screen is unlocked.
 
-### Safety that stays
+### Reasons, and what helps
 
-Full OS privileges let the pointer fly. They do not let a wake do anything
-else.
+These are the words in an answer, on a last-wake line and on the Team page.
+Which reasons count as a failed try is in [skywake.md](skywake.md), "The
+reasons".
 
-- Only allowlisted IDE process names are targeted. A title-only match is refused.
-- The same window id or HWND plus PID is checked again before typing (`sameTarget`).
-- If you move the mouse or type, SkyWake stops. Your mouse and keyboard win.
-- SkyWake never clicks approval, permission, or Allow buttons.
-- Cooldown and max attempts stay in force.
-- Wake text stays the existing safe one-line prompt.
+| Reason | What it means | What helps |
+| --- | --- | --- |
+| `window_closed` | Its window isn't open. | Open its window. |
+| `screen_locked` | The screen is locked. | Unlock the screen. It goes on by itself then. |
+| `not_allowed` | This computer doesn't let SkyWake do that. | Run “delegator skywake status”: it names the switch or the program that is missing. |
+| `user_active` | You are working in that window. | Nothing. It waits until you pause there. |
+| `changed` | The window changed in the middle of it. | Nothing. It looks again and tries again. |
+| `no_way` | This program takes no presses from outside. | Write one word in its chat yourself. |
+| `not_in_front` | The system kept its window in the background. | Click its window once. |
+| `no_chat_box` | Its chat box wasn't found. | Open its chat, so the box to write in can be seen. |
+| `draft_waiting` | Your half-written text is in its chat box. | Send that text or clear the box. |
+| `not_sent` | The line stayed in its chat box. | Look at its chat: it may be busy or ask you something. |
+| `busy` | It is busy right now. | Nothing. It tries again soon. |
+| `asks` | It waits for your click. | Answer the question card in the chat. |
+| `denied` | You said no. | Write to the IDE if you changed your mind. |
+| `forbidden` | SkyWake never does that. | Do that step yourself. |
+| `stopped` | It was stopped. | Nothing. |
+| `failed` | Something went wrong. | Run “delegator skywake status”. |
 
-### Original logo, flying mouse, and receipts
+### Limits, said openly
 
-**#team** shows the original SkyWake logo from `templates/ui/logos/skywake.svg`
-on the SkyWake card and next to last-wake chips for Opensky or SkyWake.
-Win32 SkyWake and the Opensky Windows overlay fly a click-through original
-pointer. The overlay hides when drive ends or you move the mouse. Wake
-receipts store `pointerFlown` and the wake tier. Dry-run, abort, and failed
-wakes keep `pointerFlown` false.
+- **WorkBuddy** shows its chat box only when it is started with one option.
+  Without it SkyWake finds no chat box and types nothing. It never types blind.
+- **GNOME and Hyprland were tried with simulated answers only.** The GNOME
+  portal helper has not been run against a real portal yet. Neither GNOME nor
+  Hyprland has the `own` way.
+- **The Mac part has not been on a real Mac yet.** It is written and tested
+  with pretend runs.
+- **VS Code and Cursor show "Screen Reader Optimized"** while SkyWake looks at
+  them. That is harmless.
+- On Linux the pointer flies even when animations are switched off in the
+  system; Windows and macOS do not fly then and report `flew` false. **Show me**
+  follows `flew` and `pointerFlown`, so it says what really happened.
+- What an IDE sees through SkyWake goes to that IDE's AI provider. The Team
+  page says so, and you can switch SkyWake off for each IDE.
+
+SkyWake adapts parts of open code: Opensky (the numbered controls), cua-driver
+(working in a background window, and the pointer above it), Nimwing/Freefall
+(the flying pointer and the risky words) and OpenSkydive (the pointer's mark on
+Mac). The names and licences are in `lib/skywake/LICENSES.txt`. None of them is
+needed to run SkyWake. Wake receipts from older versions that say Opensky or
+Win32 stay readable and show as SkyWake.
 
 The Second Leader watches stuck IDEs on its own track, reports to you and the
 main delegator, and does not take the Main Plan. Each leader closes out only
@@ -523,10 +677,10 @@ never updates `main`, never force-pushes, and never writes a tag. If the push
 drops, read the remote before trying again. If the remote moved, stop.
 
 Each IDE's connection has three tiers: files on disk, a live session, and
-whether that IDE can wake. Auto-Wake defaults to SkyWake: pure-code first,
-then Opensky, then Windows SkyWake on Windows. `delegator doctor` and the
-Team screen say which tier is missing, which OS privilege is off, and the
-fallback: poll with `delegator inbox` or `delegator wait`. Manual only stays
-available on **#team**.
+whether that IDE can wake. Auto-Wake is on by default with **SkyWake**; each IDE
+can be set to SkyWake, Code only or Manual only on **#team**. `delegator doctor`,
+`delegator skywake status` and the Team screen say what is missing and what
+helps. Manual only stays available on **#team**. Where waking isn't possible,
+polling with `delegator inbox` or `delegator wait` still works.
 
 Tracked tasks, step by step: [v2-contract.md](v2-contract.md).

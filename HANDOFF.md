@@ -63,28 +63,13 @@ being built. Its own files stay in `.delegator/`.
 - WorkBuddy's end hook uses `decision: "block"` so a remaining step continues
   the session. OpenCode loads `.opencode/plugins/thedelegator.mjs`, which
   watches mail on `session.idle` and wakes that session in process.
-- SkyWake 1.0 wakes a sleeping or stuck IDE on Windows, Mac, and Linux.
-  [Opensky](https://github.com/saadkamal/opensky) is the hands. TheDelegator
-  stays the planner. Wake uses Opensky when it is installed. It is not vendored.
-  Drive types the wake line, then presses Enter so the composer is submitted.
-  `opensky-cli` is not a wake path. Auto-Wake is on by default: pure-code
-  first, then Opensky, then Windows SkyWake on `win32`. Mac and Linux require
-  Opensky. A working IDE silent for 3 minutes is stuck and is woken.
-  **Manual only** on **#team** is the explicit opt-out. The owner grants OS
-  privileges once: Windows UI Automation and screen capture; macOS
-  Accessibility and Screen Recording for Opensky.app; Linux X11/Hyprland
-  `xdotool` / AT-SPI or Hyprland tools; Linux GNOME Wayland desktop portal
-  share with remote interaction. A missing privilege keeps wake in dry-run
-  and **#team** shows what is missing. Wake uses allowlisted IDE process names,
-  `sameTarget` window id or HWND plus PID, user mouse or key abort,
-  and zero approval clicks. **#team** shows the original SkyWake logo from
-  `templates/ui/logos/skywake.svg` on the SkyWake card and next to last-wake
-  chips for Opensky or SkyWake. Win32 SkyWake and the Opensky Windows overlay
-  fly a click-through original pointer. The overlay hides when drive ends or
-  you move the mouse. Wake receipts store `pointerFlown` and the wake tier.
-  Dry-run, abort, and failed wakes keep `pointerFlown` false. The Second
-  Leader watches its own track and leaves the Main Plan with the main
-  delegator.
+- SkyWake 2.0 is TheDelegator's own hands on Windows, Mac and Linux. Every IDE
+  has its own pointer, and your mouse, keyboard and front window stay yours.
+  Waking tries SkyWake first and keeps code only for a closed window; **Manual
+  only** on **#team** stops waking. The user guide is
+  [docs/supervisor.md](docs/supervisor.md#skywake-20), the agreement
+  [docs/skywake.md](docs/skywake.md). The Second Leader watches its own track
+  and leaves the Main Plan with the main delegator.
 
 ## Storage
 
