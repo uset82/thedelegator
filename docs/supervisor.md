@@ -247,10 +247,12 @@ On the Team page each IDE has a **Wake-up** choice:
   start the turn.
 - **Manual only**: nobody wakes it. **Show me** stays; **Wake now** is hidden.
 
-SkyWake is tried first for every IDE, including Codex. Codex is woken through
-its window like the others; its own connection is only the reserve, used when its
-window is closed or you chose **Code only**. For every IDE, if its window is
-there but SkyWake can't work in it, no hidden copy is started. OpenCode's own
+SkyWake normally wakes Codex through its window like the other IDEs. If the
+window is closed or you chose **Code only**, Codex can use its own connection
+as a fallback only if you granted permission to start it for this project.
+Without that permission, nothing starts and the result is `window_closed`.
+For every IDE, if its window is there but SkyWake can't work in it, no hidden
+copy is started. OpenCode's own
 local server can take the line directly, because it reaches the visible window.
 
 The wake line is one fixed text: ASCII, at most 260 characters, never a secret.
@@ -276,9 +278,17 @@ is open. The schedule lives in the wake record, so a restart of the hub goes on
 where it stopped. A reason that does not count as a failed try has its own
 wait: `screen_locked` after 5 minutes, `user_active` after 1 minute, `busy` and
 `draft_waiting` after 2 minutes; the other non-counting reasons after 2 minutes
-too. After 3 failed tries in a row a question or a review goes to the delegator,
-and that IDE isn't called for it any more. When a non-counting reason has held one task for
-30 minutes, you get one plain warning with what helps. An IDE that was awake
+too.
+
+After 3 failed tries in a row, the delegator takes over a public question or
+review once. SkyWake stops calling that IDE for it. A private question stays
+in its private chat. Assigned work stays with the IDE. You get one warning
+in the chat for that task. An already answered step waits for a new sign of
+life without warning you.
+
+If an IDE is waiting for you to answer a question in its window (`asks`),
+you get a warning after 5 minutes. For other reasons that don't count as
+failed tries, the warning comes after 30 minutes. An IDE that was awake
 and is silent again for 10 minutes while the task is open is woken again, with
 a fresh sequence.
 
@@ -391,6 +401,7 @@ reasons".
 | `failed` | Something went wrong. | Run “delegator skywake status”. |
 
 An IDE that is out is left in peace until the day that its window names.
+If the window gives no reset time, SkyWake checks again after 6 hours.
 
 ### Limits, said openly
 
