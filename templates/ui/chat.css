@@ -1600,7 +1600,7 @@ option {
   font: var(--note);
   color: var(--muted);
 }
-.wake-answer {
+.member-name .wake-answer {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -1613,7 +1613,7 @@ option {
 .wake-control-answer.is-needs-you {
   color: var(--needs-you);
 }
-.wake-answer-help {
+.member-name .wake-answer-help {
   overflow: visible;
   text-overflow: clip;
   white-space: normal;
@@ -2598,6 +2598,12 @@ a.home-ide:hover {
   }
   .member .turns {
     grid-column: 4;
+  }
+  .member .badge:has(+ .availability-badge) {
+    align-self: start;
+  }
+  .member .badge + .availability-badge {
+    align-self: end;
   }
   .member-state {
     grid-column: 2;

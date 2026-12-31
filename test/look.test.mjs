@@ -224,13 +224,21 @@ test("ticking a phase on a parallel track sends its track id", () => {
 
 test("the wake line wraps in a narrow window, while the job line stays as it is", () => {
   const src = css("chat.css");
-  const block = (name) => new RegExp(`\\.${name} \\{([^}]*)\\}`).exec(src)?.[1] ?? "";
-  for (const name of ["wake-answer", "wake-answer-help"]) {
-    const rule = block(name);
-    assert.match(rule, /white-space: normal;/, `.${name} wraps onto a second line`);
-    assert.match(rule, /overflow: visible;/, `.${name} is not clipped`);
-    assert.match(rule, /text-overflow: clip;/, `.${name} has no ellipsis`);
+  const block = (selector) => new RegExp(`${selector.replaceAll(".", "\\.")} \\{([^}]*)\\}`).exec(src)?.[1] ?? "";
+  for (const selector of [".member-name .wake-answer", ".member-name .wake-answer-help"]) {
+    const rule = block(selector);
+    assert.match(rule, /white-space: normal;/, `${selector} wraps onto a second line`);
+    assert.match(rule, /overflow: visible;/, `${selector} is not clipped`);
+    assert.match(rule, /text-overflow: clip;/, `${selector} has no ellipsis`);
   }
+  assert.doesNotMatch(src, /^\.wake-answer(?:-help)? \{/m, "the selectors beat .member-name small");
   const job = /\.member-name small,\s*\.member-state \{([^}]*)\}/.exec(src)?.[1] ?? "";
   assert.match(job, /white-space: nowrap;/, "the job line above stays as it is");
+});
+
+test("on a narrow window the role badge and the availability badge do not overlap", () => {
+  const src = css("chat.css");
+  const media = /@media \(max-width: 560px\) \{([\s\S]*?)\n\}/.exec(src)?.[1] ?? "";
+  assert.match(media, /\.member \.badge:has\(\+ \.availability-badge\) \{\s*align-self: start;/);
+  assert.match(media, /\.member \.badge \+ \.availability-badge \{\s*align-self: end;/);
 });
