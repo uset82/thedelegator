@@ -33,6 +33,10 @@ test("every IDE resolves on three systems, only installed Windows files beat nam
   }
   const code = install("Programs", "Microsoft VS Code", "Code.exe");
   assert.equal(programFor("vscode", "win32", env), code);
+  install("Programs", "Kavun CLI", "Kavun CLI.exe");
+  assert.equal(programFor("kavun", "win32", env), "Kavun Code");
+  const kavun = install("Programs", "Kavun Code", "Kavun Code.exe");
+  assert.equal(programFor("kavun", "win32", env), kavun);
   const version = v => install("Programs", "WorkBuddyAI", "versions", v, "WorkBuddyAI-app.exe");
   const newest = version("5.10");
   version("5.9");
