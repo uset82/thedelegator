@@ -401,11 +401,11 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.equal(r.ok, true, "a Stop button somewhere else means something else");
   });
 
-  /** As if the last line had left the box so many minutes ago. */
-  const sentAgo = (ctx, minutes) => {
+  /** As if the last line had left the box so many minutes ago, or the last look (`looked`) had been then. */
+  const sentAgo = (ctx, minutes, what = "at") => {
     const file = lineFile(ctx, "opencode");
     const { sent } = JSON.parse(readFileSync(file, "utf8"));
-    writeFileSync(file, JSON.stringify({ sent: { ...sent, at: new Date(Date.now() - minutes * 60_000).toISOString() } }));
+    writeFileSync(file, JSON.stringify({ sent: { ...sent, [what]: new Date(Date.now() - minutes * 60_000).toISOString() } }));
   };
   const OTHER = "[TheDelegator] Wake up opencode: another task waits.";
 
@@ -474,6 +474,16 @@ describe("waking an IDE", { concurrency: true }, () => {
     button.name = "Stop";
     r = await again(OTHER);
     assert.deepEqual([r.ok, world.sent], [true, [LINE, OTHER, OTHER]]);
+    // The hub looks every 15 minutes at the latest. When nobody looked for longer, the IDE may have been idle meanwhile.
+    sentAgo(ctx, 29, "looked");
+    r = await again(OTHER);
+    assert.deepEqual([r.reason, world.sent.length], ["busy", 3]);
+    assert.ok(Date.now() - Date.parse(JSON.parse(readFileSync(lineFile(ctx, "opencode"), "utf8")).sent.looked) < 60_000, "every look counts anew");
+    sentAgo(ctx, 31, "looked");
+    r = await wake(ctx, { text: OTHER });
+    assert.equal(r.reason, "busy", "it isn't silent for long, so nothing is typed");
+    r = await again(OTHER);
+    assert.deepEqual([r.ok, world.sent.length], [true, 4]);
   });
 
   test("a line that an idle IDE took isn't written again while it works on it", async () => {
