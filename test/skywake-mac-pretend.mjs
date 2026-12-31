@@ -36,12 +36,21 @@
 //     flag; a minimised window is brought back without the front unless the app needs the front.
 //   * Password AXValue holds dots; AXTitle is empty for AXStaticText, whose words are AXValue.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import zlib from "node:zlib";
 
 export const HELPER_PATH = fileURLToPath(new URL("../lib/skywake/mac/skywake.js", import.meta.url));
+// SW20-18: the repaired Mac hands live in .delegator/skywake-test/mac-ready (git ignored) until they
+// are put in. SW20_MAC_HELPER names the helper to run; with no variable, mac-ready is used when it is there.
+export const MAC_READY_HELPER = fileURLToPath(new URL("../.delegator/skywake-test/mac-ready/skywake.js", import.meta.url));
+export function resolvedHelperPath(options = {}) {
+  if (options.helperPath) return options.helperPath;
+  if (process.env.SW20_MAC_HELPER) return process.env.SW20_MAC_HELPER;
+  if (existsSync(MAC_READY_HELPER)) return MAC_READY_HELPER;
+  return HELPER_PATH;
+}
 export function readHelper(path = HELPER_PATH) {
   return readFileSync(path, "utf8");
 }
@@ -2918,6 +2927,6 @@ export function runScript(world, source, jobs = [], options = {}) {
 }
 
 export function runHelper(world, jobs = [], options = {}) {
-  const source = options.source ?? readHelper(options.helperPath ?? HELPER_PATH);
+  const source = options.source ?? readHelper(resolvedHelperPath(options));
   return runScript(world, source, jobs, { ...options, filename: options.filename ?? "skywake-mac-helper.js" });
 }

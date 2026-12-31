@@ -226,7 +226,7 @@ test("linux: helper sources exist and never write a fixed true for flew, did, le
   assert.ok(py.includes("_tick_of") && py.includes('"mixed"') && py.includes('"on"') && py.includes('"off"'), "check and radio values are on, off or mixed");
   assert.ok(py.includes("_exact_text"), "clear:true needs exactly the text afterwards (edges and line endings aside)");
   assert.ok(py.includes("def _hint_of") && py.includes('"hint": _hint_of(o)'), "the look's hint and the text-equals-hint rule use the same text");
-  assert.ok(py.includes("hint and text == hint"), "a text that is exactly the field's hint counts as empty");
+  assert.ok(py.includes("bool(hint and _hint_ends(text) == hint)"), "a text that is exactly the field's hint counts as empty");
   assert.ok(py.includes("def _raw_text_of") && py.includes("def _type_before"), "did, before and clear read the raw field text");
   assert.equal(py.includes("The pointer isn't drawn on Linux yet."), false, "no sentence says the pointer isn't drawn on Linux");
   assert.equal(py.includes("pointer overlay is not drawn yet"), false, "the header no longer says the pointer isn't drawn");
@@ -264,6 +264,59 @@ print(json.dumps(out))
   assert.equal(got.gtk_off, false, "with no gsettings answer, GTK off means off");
   assert.equal(got.gtk_on, true, "with no gsettings answer, GTK on means on");
   assert.equal(got.nobody, true, "nobody answers: animations stay on");
+});
+
+test("linux: when the field names no hint, control.hint of the step is its hint, and its ends don't count", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed to check the hint rule");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+class Node:
+    def __init__(self, own=""):
+        self._own = own
+    def get_attributes(self):
+        return {}
+    def get_description(self):
+        return self._own
+mod._is_hint_field = lambda o: True
+bare = Node(own="")
+mod._raw_text_of = lambda o: "\\ufeff\\nGrey words\\n"
+mod._handle_step = lambda job: {
+    "hint": mod._hint_of(bare),
+    "equal_bom": mod._hint_equal(bare, "\\ufeff\\nGrey words\\n"),
+    "equal_plain": mod._hint_equal(bare, "Grey words"),
+    "equal_other": mod._hint_equal(bare, "Grey words more"),
+    "before": mod._type_before(bare),
+    "text": mod._text_of(bare),
+    "empty": mod._field_empty(bare, "\\ufeff\\nGrey words\\n"),
+}
+out = {"in_step": mod.handle_step({"control": {"hint": " \\ufeffGrey words\\u200b "}})}
+out["after_step_hint"] = mod._hint_of(bare)
+out["after_step_equal"] = mod._hint_equal(bare, "Grey words")
+own = Node(own="Own hint")
+mod._raw_text_of = lambda o: "Own hint"
+mod._handle_step = lambda job: {"hint": mod._hint_of(own), "equal": mod._hint_equal(own, "Own hint"), "step_not_used": mod._hint_equal(own, "Grey words")}
+out["own"] = mod.handle_step({"control": {"hint": "Grey words"}})
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 8000 });
+  assert.equal(r.status, 0, `hint rule: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.in_step.hint, "Grey words", "the step's control.hint counts, ends stripped");
+  assert.equal(got.in_step.equal_bom, true, "a value with U+FEFF and line breaks at its ends is the hint");
+  assert.equal(got.in_step.equal_plain, true);
+  assert.equal(got.in_step.equal_other, false, "only the hint counts");
+  assert.equal(got.in_step.before, "", "before typing, a field showing only its hint is empty");
+  assert.equal(got.in_step.text, "", "the look/read-back value is empty");
+  assert.equal(got.in_step.empty, true, "after clearing, the hint showing again counts as empty");
+  assert.equal(got.after_step_hint, "", "the step's hint is gone outside that step");
+  assert.equal(got.after_step_equal, false);
+  assert.equal(got.own.hint, "Own hint", "a field that names its own hint keeps it");
+  assert.equal(got.own.equal, true);
+  assert.equal(got.own.step_not_used, false);
 });
 
 test("linux: a pretend program that never answers is named at once, in look and step, with no pointer or key", () => {

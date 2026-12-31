@@ -626,10 +626,22 @@ def _attrs(o):
         return {}
 
 
+_STEP_HINT = [""]
+_HINT_ENDS = " \t\r\n\u200b\u200c\u200d\u2060\ufeff"
+
+
+def _hint_ends(text):
+    """White space and signs without a width at the two ends don't count (docs/skywake.md)."""
+    return str(text or "").strip(_HINT_ENDS)
+
+
 def _hint_of(o):
-    """A field's grey hint: the same text the look reports as `hint`."""
+    """A field's grey hint: its own; when the field names none, control.hint of the step in progress."""
     attrs = _attrs(o)
-    return attrs.get("placeholder-text", "") or attrs.get("placeholder", "") or (str(o.get_description()) if o.get_description() else "")
+    own = attrs.get("placeholder-text", "") or attrs.get("placeholder", "") or (str(o.get_description()) if o.get_description() else "")
+    if _hint_ends(own):
+        return own
+    return _STEP_HINT[0]
 
 
 def _raw_text_of(o):
@@ -655,8 +667,8 @@ def _hint_equal(o, text):
     """True when the field's own hint is showing as its text. Only the hint counts."""
     if o is None or not _is_hint_field(o):
         return False
-    hint = _hint_of(o)
-    return bool(hint and text == hint)
+    hint = _hint_ends(_hint_of(o))
+    return bool(hint and _hint_ends(text) == hint)
 
 
 def _text_of(o):
@@ -2922,6 +2934,17 @@ def handle(job):
 
 
 def handle_step(job):
+    """Run one step with the step's control.hint as the hint for a field that names none."""
+    control = job.get("control") if isinstance(job, dict) else None
+    previous = _STEP_HINT[0]
+    _STEP_HINT[0] = _hint_ends(control.get("hint", "")) if isinstance(control, dict) and control.get("hint") else ""
+    try:
+        return _handle_step(job)
+    finally:
+        _STEP_HINT[0] = previous
+
+
+def _handle_step(job):
     base = {"v": 2, "id": job.get("id"), "ok": False, "reason": None, "detail": "", "way": None, "did": False, "flew": False, "at": None, "ms": 0}
     win = next((w for w in list_windows() if w["window"] == job.get("window")), None)
     if win is None:

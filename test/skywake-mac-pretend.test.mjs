@@ -7,6 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMac, el, runHelper, runScript, readHelper } from "./skywake-mac-pretend.mjs";
 
+// SW20-18: with the repaired hands in .delegator/skywake-test/mac-ready (or SW20_MAC_HELPER set to a
+// helper) every rule must pass; without them the rules that wait for SW20-03 are todo, so an archive
+// of the commit stays green while the hands are not landed yet.
+const macReadyHere = Boolean(process.env.SW20_MAC_HELPER
+  ? existsSync(process.env.SW20_MAC_HELPER)
+  : existsSync(new URL("../.delegator/skywake-test/mac-ready/skywake.js", import.meta.url)));
+const waitFor = macReadyHere ? false : "SW20-03: waits for the Mac hands in .delegator/skywake-test/mac-ready";
+
 const CODE = 4412;
 const COVER = 4413;
 const HUNG_TEXT = "This program doesn't respond. Close it and open it again.";
@@ -76,7 +84,7 @@ function arrowWidth(layer) {
 // ---------------------------------------------------------------------------
 // 1. The frame: the helper runs whole, one ASCII line per job, ends on EOF.
 // ---------------------------------------------------------------------------
-test("the whole helper runs in Node: one line per job, in order, ASCII, ends on EOF", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("the whole helper runs in Node: one line per job, in order, ASCII, ends on EOF", { todo: waitFor }, () => {
   const { world, win, cover, id } = desk();
   const res = run(world, [
     { mode: "windows" },
@@ -93,7 +101,7 @@ test("the whole helper runs in Node: one line per job, in order, ASCII, ends on 
   assert.equal(res.raw.some((line) => line.startsWith("SkyWake")), false);
 });
 
-test("an accent and an emoji in a name come back as \\uXXXX on the wire and parse equal", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("an accent and an emoji in a name come back as \\uXXXX on the wire and parse equal", { todo: waitFor }, () => {
   const { world, id } = desk({ kids: [el("static", { name: "café 😀", place: [40, 40, 300, 24] })] });
   const res = run(world, [{ mode: "look", window: id, most: 10 }]);
   assert.equal(res.ascii, true);
@@ -183,7 +191,7 @@ test("without Screen Recording a window still has its title (from Accessibility)
   assert.equal(window.title, "Notes");
 });
 
-test("look names the exact window, never one with the same title", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("look names the exact window, never one with the same title", { todo: waitFor }, () => {
   const world = createMac();
   const a = world.addApp({ name: "Chat", pid: CODE });
   const b = world.addApp({ name: "Other", pid: COVER });
@@ -203,7 +211,7 @@ test("look names the exact window, never one with the same title", { todo: "SW20
 // ---------------------------------------------------------------------------
 // 3. Look.
 // ---------------------------------------------------------------------------
-test("look: fields and buttons before text, most/more, hint-as-value is empty, disabled is on:false, key, secret has value null", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("look: fields and buttons before text, most/more, hint-as-value is empty, disabled is on:false, key, secret has value null", { todo: waitFor }, () => {
   const world = createMac();
   const code = world.addApp({ name: "Code", pid: CODE });
   const win = world.window({ app: code, title: "Form", at: [100, 80], size: [1000, 700], children: [
@@ -238,7 +246,7 @@ test("look: fields and buttons before text, most/more, hint-as-value is empty, d
   assert.equal(res.raw.join("\n").includes("hunter2"), false, "a password value must never leave the helper");
 });
 
-test("look: a long name is cut at 200 and kept; a heading and its words are listed once", { todo: "SW20-03: a heading's words are listed once (AXHeading)" }, () => {
+test("look: a long name is cut at 200 and kept; a heading and its words are listed once", { todo: waitFor }, () => {
   const long = "L".repeat(240);
   const { world, id } = desk({ kids: [
     el("static", { name: long, place: [40, 160, 600, 24] }),
@@ -251,7 +259,7 @@ test("look: a long name is cut at 200 and kept; a heading and its words are list
   assert.equal(texts.filter((t) => t === "Big title").length, 1, "a heading's words are listed once");
 });
 
-test("look: a window picture is a real PNG of the window even when covered", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("look: a window picture is a real PNG of the window even when covered", { todo: waitFor }, () => {
   const dir = mkdtempSync(join(tmpdir(), "sw20pic-"));
   try {
     const { world, id } = desk();
@@ -286,7 +294,7 @@ test("look: a missing Screen Recording permission gives picture:null with a reas
   }
 });
 
-test("look: a minimised window is opened behind the front and minimised again; one that would take the front is not_allowed", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("look: a minimised window is opened behind the front and minimised again; one that would take the front is not_allowed", { todo: waitFor }, () => {
   const { world, win, cover, id } = desk();
   win.minimised = true;
   world.setFront(cover.pid);
@@ -325,7 +333,7 @@ test("windows answers while the screen is locked; look answers screen_locked", (
   assert.equal(res.answers[1].reason, "screen_locked");
 });
 
-test("an Electron page appears only after AXManualAccessibility is switched on", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("an Electron page appears only after AXManualAccessibility is switched on", { todo: waitFor }, () => {
   const world = createMac();
   const code = world.addApp({ name: "Code", pid: CODE, electron: true, needsManualAccessibility: true });
   const win = world.window({ app: code, title: "Workbench", at: [100, 80], size: [1200, 800], children: [
@@ -343,7 +351,7 @@ test("an Electron page appears only after AXManualAccessibility is switched on",
 // ---------------------------------------------------------------------------
 // 4. Step: order, identity, user activity.
 // ---------------------------------------------------------------------------
-test("a user in the window stops the step before the pointer flies or anything is touched", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("a user in the window stops the step before the pointer flies or anything is touched", { todo: waitFor }, () => {
   const { world, win, controls } = desk();
   world.setFront(CODE, win);
   world.userActs(CODE);
@@ -354,7 +362,7 @@ test("a user in the window stops the step before the pointer flies or anything i
   assert.equal(world.state.panels.length, 0, "the pointer must not fly before the user check");
 });
 
-test("the helper waits for the user's pause (waitQuietMs) and then does the step", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("the helper waits for the user's pause (waitQuietMs) and then does the step", { todo: waitFor }, () => {
   const { world, win, controls } = desk();
   world.setFront(CODE, win);
   world.userActs(CODE);
@@ -384,7 +392,7 @@ test("window_closed: a closed window gives window_closed and touches nothing", (
   assert.equal(res.answers[0].reason, "window_closed");
 });
 
-test("click behind a cover: direct presses once, front stays; a program that jumps forward is put back and frontStayed is false", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("click behind a cover: direct presses once, front stays; a program that jumps forward is put back and frontStayed is false", { todo: waitFor }, () => {
   const { world, win, cover, controls } = desk();
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "click", control: controls.save, ways: ["direct"], seeMs: 2500 }]);
   assert.equal(res.answers[0].ok, true);
@@ -405,7 +413,7 @@ test("click behind a cover: direct presses once, front stays; a program that jum
 // ---------------------------------------------------------------------------
 // 5. Tick boxes and radio buttons.
 // ---------------------------------------------------------------------------
-test("tick box: the new state shows after 400 ms; pressed once; reads on then off in two steps", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("tick box: the new state shows after 400 ms; pressed once; reads on then off in two steps", { todo: waitFor }, () => {
   const { world, win, controls } = desk();
   const id = `w:${win.number}:${win.pid}`;
   const res = run(world, [{ mode: "step", window: id, do: "click", control: controls.check, ways: ["direct", "own", "front"], seeMs: 2500 }]);
@@ -421,7 +429,7 @@ test("tick box: the new state shows after 400 ms; pressed once; reads on then of
   assert.equal(win.children[2].checked, 0);
 });
 
-test("tick box: unchanged at the seeMs deadline is failed, pressed once, no second way", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("tick box: unchanged at the seeMs deadline is failed, pressed once, no second way", { todo: waitFor }, () => {
   const { world, win, controls } = desk({ kids: [
     el("check", { name: "Send copy", place: [40, 130, 220, 24], changeDelayMs: 60000 }),
     el("field", { name: "Note", place: [40, 80, 320, 32] }),
@@ -433,7 +441,7 @@ test("tick box: unchanged at the seeMs deadline is failed, pressed once, no seco
   assert.equal(win.children[0].checked, 0);
 });
 
-test("seeMs is respected for a tick box: 150 ms gives up before the 400 ms tick", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("seeMs is respected for a tick box: 150 ms gives up before the 400 ms tick", { todo: waitFor }, () => {
   const { world, win } = desk({ kids: [el("check", { name: "Send copy", place: [40, 130, 220, 24] })] });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "click", control: { id: `${win.number}.${win.pid}.0.check`, role: "check", name: "Send copy", place: [40, 130, 220, 24] }, ways: ["direct"], seeMs: 150 }]);
   assert.equal(res.answers[0].ok, false);
@@ -441,7 +449,7 @@ test("seeMs is respected for a tick box: 150 ms gives up before the 400 ms tick"
   assert.equal(win.children[0].checked, 0);
 });
 
-test("a radio button already on needs no press", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("a radio button already on needs no press", { todo: waitFor }, () => {
   const { world, win } = desk({ kids: [el("radio", { name: "Choice", place: [40, 130, 220, 24], value: 1 })] });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "click", control: { id: `${win.number}.${win.pid}.0.radio`, role: "radio", name: "Choice", place: [40, 130, 220, 24] }, ways: ["direct", "own"], seeMs: 400 }]);
   assert.equal(res.answers[0].value, "on");
@@ -452,7 +460,7 @@ test("a radio button already on needs no press", { todo: "SW20-03: helper being 
 // ---------------------------------------------------------------------------
 // 6. Typing.
 // ---------------------------------------------------------------------------
-test("type direct: clear replaces, no clear appends, behind a cover, frontStayed true", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("type direct: clear replaces, no clear appends, behind a cover, frontStayed true", { todo: waitFor }, () => {
   const { world, win, cover, controls } = desk({ field: { text: "old" } });
   const id = `w:${win.number}:${win.pid}`;
   const res = run(world, [
@@ -468,7 +476,7 @@ test("type direct: clear replaces, no clear appends, behind a cover, frontStayed
   assert.equal(world.frontPid(), cover.pid);
 });
 
-test("type by own keys: unicode, focus first, readback waits up to seeMs", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("type by own keys: unicode, focus first, readback waits up to seeMs", { todo: waitFor }, () => {
   const { world, win, controls } = desk({ field: { showDelayMs: 600 } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "café 😀", clear: true, enter: false, ways: ["own"], seeMs: 2500 }]);
   assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
@@ -489,7 +497,7 @@ test("type: a field that refuses focus gets no key at all (did false, nothing ty
   assert.equal(win.children[0].text, "");
 });
 
-test("never twice: a slow field is waited for, not typed a second time", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("never twice: a slow field is waited for, not typed a second time", { todo: waitFor }, () => {
   const { world, win, controls } = desk({ field: { showDelayMs: 1200 } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "hello", clear: false, enter: false, ways: ["own", "front"], seeMs: 2500 }]);
   assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
@@ -506,7 +514,7 @@ test("clear true in a field that cannot be selected writes nothing (no second te
   assert.equal(world.state.events.filter((e) => e.kind === "type").length, 0, "no letter may be typed");
 });
 
-test("enter: left is true when the same field loses the text within 1.5 s; entered is true", { todo: "SW20-03: enter answer value must be what stands in the field afterwards" }, () => {
+test("enter: left is true when the same field loses the text within 1.5 s; entered is true", { todo: waitFor }, () => {
   const { world, win, controls } = desk();
   const entered = [];
   win.children[0].props.onEnter = (node, text) => entered.push(text);
@@ -520,7 +528,7 @@ test("enter: left is true when the same field loses the text within 1.5 s; enter
   assert.equal(win.children[0].text, "");
 });
 
-test("enter: text that stays in the box gives left:false; a late leave (>1.5 s) is not proof either", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("enter: text that stays in the box gives left:false; a late leave (>1.5 s) is not proof either", { todo: waitFor }, () => {
   const stays = desk({ field: { enterLeaves: false } });
   const r1 = run(stays.world, [{ mode: "step", window: `w:${stays.win.number}:${stays.win.pid}`, do: "type", control: stays.controls.field, text: "hello", clear: true, enter: true, ways: ["own"], seeMs: 2500 }]);
   assert.equal(r1.answers[0].ok, true);
@@ -535,7 +543,7 @@ test("enter: text that stays in the box gives left:false; a late leave (>1.5 s) 
   assert.equal(r2.answers[0].left, false);
 });
 
-test("entered is false when the text is in the field but Enter was never pressed for lack of focus", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("entered is false when the text is in the field but Enter was never pressed for lack of focus", { todo: waitFor }, () => {
   const { world, win, controls } = desk({ field: { focusRefused: true } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "hi", clear: true, enter: true, ways: ["direct"], seeMs: 2500 }]);
   assert.equal(res.answers[0].did, true, JSON.stringify(res.answers[0]));
@@ -545,7 +553,7 @@ test("entered is false when the text is in the field but Enter was never pressed
   assert.equal(world.state.enters.length, 0, "no Enter may be sent");
 });
 
-test("web editor: AXValue shows the text but the page does not see it; Enter sends nothing; keys work", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("web editor: AXValue shows the text but the page does not see it; Enter sends nothing; keys work", { todo: waitFor }, () => {
   const direct = desk({ field: { webEditor: true } });
   const r1 = run(direct.world, [{ mode: "step", window: `w:${direct.win.number}:${direct.win.pid}`, do: "type", control: direct.controls.field, text: "wrong", clear: true, enter: true, ways: ["direct"], seeMs: 400 }]);
   assert.equal(direct.world.state.enters.length, 1);
@@ -567,7 +575,7 @@ test("web editor: AXValue shows the text but the page does not see it; Enter sen
 // ---------------------------------------------------------------------------
 // 7. Press and scroll.
 // ---------------------------------------------------------------------------
-test("press: a text-changing key must change the text; other keys say sent, not seen", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("press: a text-changing key must change the text; other keys say sent, not seen", { todo: waitFor }, () => {
   const { world, win, controls } = desk({ field: { text: "ab" } });
   const id = `w:${win.number}:${win.pid}`;
   const res = run(world, [
@@ -582,7 +590,7 @@ test("press: a text-changing key must change the text; other keys say sent, not 
   assert.equal(res.answers[1].detail, "sent, not seen");
 });
 
-test("scroll: moves the biggest scrollable thing; nothing at the end is ok with did:false and a reason", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("scroll: moves the biggest scrollable thing; nothing at the end is ok with did:false and a reason", { todo: waitFor }, () => {
   const world = createMac();
   const code = world.addApp({ name: "Code", pid: CODE });
   const win = world.window({ app: code, title: "Long page", at: [100, 80], size: [1000, 700], children: [
@@ -623,7 +631,7 @@ function openWorld(appOptions = {}) {
   const app = world.addApp({ name: "Notes", pid: 4420, running: false, ...appOptions });
   return { world, app, cover };
 }
-test("open: a fresh program with args and target; window is w:number:pid; started true; front stays", { todo: "SW20-03: open — +runningApplicationsWithBundleIdentifier (plural) and args" }, () => {
+test("open: a fresh program with args and target; window is w:number:pid; started true; front stays", { todo: waitFor }, () => {
   const { world, app, cover } = openWorld();
   const res = run(world, [{ mode: "open", program: "Notes", args: ["--new-window"], target: "note.txt", waitMs: 2000 }]);
   const answer = res.answers[0];
@@ -639,7 +647,7 @@ test("open: a fresh program with args and target; window is w:number:pid; starte
   assert.equal(world.frontPid(), cover.pid);
 });
 
-test("open: an already-running browser hands off to the old process 800 ms later; --args are ignored; started false", { todo: "SW20-03: open — already-running handoff and selector" }, () => {
+test("open: an already-running browser hands off to the old process 800 ms later; its switches and target reach the new window; started false", { todo: waitFor }, () => {
   const { world } = openWorld({ running: true, name: "Chrome", pid: 4500, window: { size: [900, 700], title: "Old tab" } });
   const chrome = world.app("Chrome");
   world.window({ app: chrome, title: "Old tab", at: [160, 120], size: [900, 700], front: false });
@@ -655,10 +663,11 @@ test("open: an already-running browser hands off to the old process 800 ms later
   assert.ok(fresh, "the new window is named, not the old one");
   assert.equal(answer.window, `w:${fresh.number}:${fresh.pid}`);
   assert.equal(fresh.pid, 4500, "the new window belongs to the old process");
-  assert.equal((fresh.openArgs ?? []).includes("--new-window"), false, "--args are ignored for a running program");
+  assert.equal(fresh.openTarget, "https://example.com/", "the target reaches the running browser");
+  assert.ok((fresh.openArgs ?? []).includes("--new-window"), "the browser receives its switches before the target");
 });
 
-test("open: a program that is not installed is failed with a detail; a program that takes the front is put back", { todo: "SW20-03: open — selector and failed detail" }, () => {
+test("open: a program that is not installed is failed with a detail; a program that takes the front is put back", { todo: waitFor }, () => {
   const missing = openWorld();
   const r1 = run(missing.world, [{ mode: "open", program: "NoSuchApp", waitMs: 500 }]);
   assert.equal(r1.answers[0].ok, false);
@@ -672,7 +681,7 @@ test("open: a program that is not installed is failed with a detail; a program t
   assert.equal(takes.world.frontPid(), COVER, "the user's front is given back");
 });
 
-test("open: program names compare without case, spaces or dashes", { todo: "SW20-03: open — program name compare without case/spaces/dashes" }, () => {
+test("open: program names compare without case, spaces or dashes", { todo: waitFor }, () => {
   const { world } = openWorld({ name: "Visual Studio Code", pid: 4421 });
   const res = run(world, [{ mode: "open", program: "visualstudiocode", waitMs: 2000 }]);
   assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
@@ -681,7 +690,7 @@ test("open: program names compare without case, spaces or dashes", { todo: "SW20
 // ---------------------------------------------------------------------------
 // 9. Front way, hung program, safety.
 // ---------------------------------------------------------------------------
-test("front way: borrows the front for one step, gives it back, frontStayed false and gaveBack true", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("front way: borrows the front for one step, gives it back, frontStayed false and gaveBack true", { todo: waitFor }, () => {
   const { world, win, cover, controls } = desk();
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "hey", clear: true, enter: false, ways: ["front"], seeMs: 2500 }]);
   assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
@@ -693,7 +702,7 @@ test("front way: borrows the front for one step, gives it back, frontStayed fals
   assert.equal(world.frontPid(), cover.pid);
 });
 
-test("front way: a program the system keeps in the background gives not_in_front and sends no key", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("front way: a program the system keeps in the background gives not_in_front and sends no key", { todo: waitFor }, () => {
   const { world, win, cover, controls } = desk({ code: { refusesFront: true } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "hey", clear: true, enter: false, ways: ["front"], seeMs: 2500 }]);
   assert.equal(res.answers[0].ok, false);
@@ -728,7 +737,7 @@ test("hung program: look and step name it at once; windows still answers", () =>
   assert.equal(world.frontPid(), cover.pid);
 });
 
-test("a stop file in the middle of typing gives stopped, before the whole text", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("a stop file in the middle of typing gives stopped, before the whole text", { todo: waitFor }, () => {
   const { world, win, controls } = desk();
   const stop = "/tmp/sw20-mac-stop";
   world.after(12, () => world.touch(stop));
@@ -740,7 +749,7 @@ test("a stop file in the middle of typing gives stopped, before the whole text",
   assert.ok(win.children[0].text.length < 120);
 });
 
-test("a window that closes mid-text gives window_closed and no more letters", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("a window that closes mid-text gives window_closed and no more letters", { todo: waitFor }, () => {
   const { world, win, controls } = desk();
   world.after(8, () => world.closeWindow(win));
   const text = "b".repeat(120);
@@ -750,7 +759,7 @@ test("a window that closes mid-text gives window_closed and no more letters", { 
   assert.ok(win.children[0].text.length < 120);
 });
 
-test("the user comes into the window mid-text: user_active and not the whole text", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("the user comes into the window mid-text: user_active and not the whole text", { todo: waitFor }, () => {
   const { world, win, controls } = desk();
   world.after(8, () => world.userActs(CODE));
   const text = "c".repeat(120);
@@ -761,7 +770,7 @@ test("the user comes into the window mid-text: user_active and not the whole tex
   assert.ok(win.children[0].text.length < 120);
 });
 
-test("keys land in the control that has focus there: another window's draft stays untouched", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("keys land in the control that has focus there: another window's draft stays untouched", { todo: waitFor }, () => {
   const { world, win, cover, controls } = desk({ coverKids: [el("field", { name: "Chat", place: [60, 60, 320, 32], text: "draft" })] });
   world.focus(cover.children[0]);
   world.setFront(COVER);
@@ -782,7 +791,7 @@ test("never a letter or an Enter where the field refused focus: no keys anywhere
   assert.equal(win.children[0].text, "");
 });
 
-test("never the password: look and step expose nothing of it and type/click refuse it; no key is sent", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("never the password: look and step expose nothing of it and type/click refuse it; no key is sent", { todo: waitFor }, () => {
   const { world, win, controls } = desk();
   const id = `w:${win.number}:${win.pid}`;
   const res = run(world, [
@@ -801,7 +810,7 @@ test("never the password: look and step expose nothing of it and type/click refu
   assert.equal(world.state.keys.length, 0);
 });
 
-test("no_way: a field that rejects filling and allows no other way gives no_way", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("no_way: a field that rejects filling and allows no other way gives no_way", { todo: waitFor }, () => {
   const { world, win, controls } = desk({ field: { rejectSet: true } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "abc", clear: true, enter: false, ways: ["direct"], seeMs: 800 }]);
   assert.equal(res.answers[0].ok, false);
@@ -812,7 +821,7 @@ test("no_way: a field that rejects filling and allows no other way gives no_way"
 // ---------------------------------------------------------------------------
 // 10. The pointer's path.
 // ---------------------------------------------------------------------------
-test("fly: the pointer lands at the control centre; it belongs to the target window; reduced motion does not fly", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("fly: the pointer lands at the control centre; it belongs to the target window; reduced motion does not fly", { todo: waitFor }, () => {
   const { world, win, controls } = desk();
   const id = `w:${win.number}:${win.pid}`;
   const res = run(world, [{ mode: "step", window: id, do: "fly", control: controls.field, pointer: POINTER, ways: ["direct"], seeMs: 2500 }]);
@@ -831,7 +840,7 @@ test("fly: the pointer lands at the control centre; it belongs to the target win
   assert.deepEqual(res2.answers[0].at, [300, 176]);
 });
 
-test("pointer path: from [x,y] is the starting point, tail.width is used, press shrinks, ripple reaches radius, rest hides the tail, fade hides all", { todo: "SW20-03: helper being repaired (faults reported in the room)" }, () => {
+test("pointer path: from [x,y] is the starting point, tail.width is used, press shrinks, ripple reaches radius, rest hides the tail, fade hides all", { todo: waitFor }, () => {
   const snaps = [];
   const { world, win, controls } = desk();
   const snap = (name) => {
@@ -877,4 +886,33 @@ test("pointer path: from [x,y] is the starting point, tail.width is used, press 
   const ripple = snaps.map((s) => s.ripple).filter(Boolean);
   const widest = Math.max(0, ...ripple.map((r) => r.width));
   assert.ok(widest >= 60, `ripple grows towards radius 40 (diameter 80); widest ${widest}`);
+});
+
+test("hint rule: control.hint of the step is the field's hint when the field names none; ends don't count; a hint is never written", { todo: waitFor }, () => {
+  function hintDesk() {
+    const world = createMac();
+    const code = world.addApp({ name: "Code", pid: CODE });
+    const win = world.window({ app: code, title: "Editor", at: [100, 80], size: [900, 600], children: [
+      el("field", { name: "Box", hint: "", text: "\uFEFF\nGrey words\n", place: [40, 80, 320, 32] }),
+    ] });
+    const id = `w:${win.number}:${win.pid}`;
+    const control = { id: `${win.number}.${win.pid}.0.field`, role: "field", name: "Box", hint: " \uFEFFGrey words\u200b ", place: [40, 80, 320, 32] };
+    return { world, win, id, control };
+  }
+  const direct = hintDesk();
+  const r1 = run(direct.world, [{ mode: "step", window: direct.id, do: "type", control: direct.control, text: "hello", clear: false, enter: false, ways: ["direct"], seeMs: 2500 }]);
+  assert.equal(r1.answers[0].ok, true, JSON.stringify(r1.answers[0]));
+  assert.equal(r1.answers[0].value, "hello", "the grey text is empty; only the typed words come back");
+  assert.equal(direct.win.children[0].text, "hello", "the hint is never kept as text");
+  assert.equal(direct.world.state.enters.length, 0);
+  const keys = hintDesk();
+  const r2 = run(keys.world, [{ mode: "step", window: keys.id, do: "type", control: keys.control, text: "hi", clear: false, enter: false, ways: ["own"], seeMs: 2500 }]);
+  assert.equal(r2.answers[0].ok, true, JSON.stringify(r2.answers[0]));
+  assert.equal(r2.answers[0].value, "hi");
+  assert.equal(keys.win.children[0].text, "hi", "keys never go in after the grey hint");
+  const empty = hintDesk();
+  const r3 = run(empty.world, [{ mode: "step", window: empty.id, do: "type", control: empty.control, text: "", clear: true, enter: false, ways: ["direct"], seeMs: 2500 }]);
+  assert.equal(r3.answers[0].ok, true, JSON.stringify(r3.answers[0]));
+  assert.equal(r3.answers[0].value, "");
+  assert.equal(empty.win.children[0].text, "", "clearing a hint-only field empties it; the hint is not put back");
 });
