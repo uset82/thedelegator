@@ -3850,3 +3850,253 @@ print(json.dumps(out))
   assert.match(got.blind.detail, /frontStayed is unknown/, "blind: the detail says in one sentence that it could not be measured");
   assert.equal((got.blind.detail.match(/\./g) || []).length, 1, "blind: exactly one sentence");
 });
+
+test("linux: Hyprland mid-text Stop and the user leaving name the reason and how many letters went out", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend Hyprland");
+  const script = `
+import importlib.util, json, os, sys, tempfile, types
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+gi_mod = types.ModuleType("gi")
+gi_mod.require_version = lambda *a: None
+repo_mod = types.ModuleType("gi.repository")
+atspi_mod = types.ModuleType("gi.repository.Atspi")
+class FakeText:
+    @staticmethod
+    def get_text(o, start, end):
+        return "hi"
+atspi_mod.Text = FakeText
+atspi_mod.EditableText = types.ModuleType("EditableText")
+atspi_mod.EditableText.set_text_contents = lambda obj, text: None
+atspi_mod.EditableText.insert_text = lambda obj, pos, text, length: None
+atspi_mod.Component = types.ModuleType("Component")
+atspi_mod.Component.grab_focus = lambda obj: None
+repo_mod.Atspi = atspi_mod
+gi_mod.repository = repo_mod
+sys.modules["gi"] = gi_mod
+sys.modules["gi.repository"] = repo_mod
+sys.modules["gi.repository.Atspi"] = atspi_mod
+
+class Node:
+    def __init__(self, role="entry", name="", states=None):
+        self.role = role; self.name = name; self.states = set(states or {"SHOWING", "VISIBLE", "ENABLED", "EDITABLE", "FOCUSED"})
+    def get_attributes(self): return {}
+    def get_description(self): return ""
+    def get_state_set(self): return self.states
+
+mod._is_hint_field = lambda o: True
+mod._hint_of = lambda o: ""
+mod._attrs = lambda o: {}
+mod._control = lambda obj, pid, path, frame: {"id": "w:1:2:1", "role": "field", "secret": False, "name": "Note", "place": [0, 0, 100, 20]}
+mod._fit = lambda control, cur: True
+mod._resolve = lambda i: Node("field", "Note")
+mod._state = lambda o, s: True
+
+win = {"window": "w:1:2", "program": "pretend", "title": "Pretend", "place": [0, 0, 100, 100], "inFront": True, "minimised": False, "admin": False}
+mod.list_windows = lambda: [win]
+mod.status = lambda: {"display": "hyprland", "ready": True, "missing": [], "ways": []}
+mod._in_front = lambda: 5
+
+state = {"field": "hi", "typed": [], "active": "0x1", "leave_at": None, "stop_at": None}
+mod._raw_text_of = lambda o: state["field"]
+mod._hypr_active = lambda: {"address": state["active"]}
+
+stop_path = os.path.join(tempfile.gettempdir(), "sw31-stop-%d" % os.getpid())
+
+def wtype(args):
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if a in ("-M", "-m", "-P", "-p", "-k", "-s", "-d") and i + 1 < len(args):
+            i += 2
+            continue
+        return 1
+    rest = args[i:]
+    if len(rest) != 1:
+        return 1
+    state["typed"].append(rest[0])
+    state["field"] = state["field"] + rest[0]
+    if state["leave_at"] is not None and len(state["typed"]) >= state["leave_at"]:
+        state["active"] = "0x9"
+    if state["stop_at"] is not None and len(state["typed"]) >= state["stop_at"]:
+        with open(stop_path, "w") as fh:
+            fh.write("stop")
+    return 0
+
+calls = []
+class R:
+    def __init__(self, rc=0, out=""):
+        self.returncode, self.stdout, self.stderr = rc, out, ""
+def fake_run(args, **kw):
+    calls.append(list(args))
+    if args[0] == "wtype":
+        return R(wtype(args[1:]))
+    if args[0] == "hyprctl" and "focuswindow" in args:
+        state["active"] = args[-1].replace("address:", "")
+        return R(0)
+    return R(0)
+mod.subprocess.run = fake_run
+
+ctl = {"id": "w:1:2:1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]}
+base = {"id": 1, "mode": "step", "window": "w:1:2", "control": ctl, "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None, "timeoutMs": 15000, "seeMs": 300, "ways": ["front"], "do": "type", "text": "abcd", "clear": False, "enter": True}
+
+def run_case(kind):
+    calls[:] = []
+    state.update({"field": "hi", "typed": [], "active": "0x1", "leave_at": None, "stop_at": None})
+    if os.path.exists(stop_path):
+        os.remove(stop_path)
+    job = dict(base)
+    if kind == "leave":
+        state["leave_at"] = 1
+    else:
+        state["stop_at"] = 1
+        job["stop"] = stop_path
+    out = mod.handle_step(job)
+    if os.path.exists(stop_path):
+        os.remove(stop_path)
+    return {"out": out, "typed": list(state["typed"]), "wtype": [c for c in calls if c[0] == "wtype"],
+            "return_sent": any("Return" in c for c in calls), "field": state["field"]}
+
+out = {"leave": run_case("leave"), "stop": run_case("stop")}
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 30000 });
+  assert.equal(r.status, 0, `hyprland mid-text: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.leave.out.ok, false);
+  assert.equal(got.leave.out.reason, "user_active", "the user leaving mid-text is user_active: " + JSON.stringify(got.leave.out));
+  assert.equal(got.leave.out.detail, "The user came into that window. 1 of 4 letters went out.");
+  assert.equal(got.leave.out.did, false);
+  assert.equal(got.leave.out.entered, false, "no Enter after the user left");
+  assert.equal(got.leave.out.value, "hia", "the answer says what stands in the field now");
+  assert.deepEqual(got.leave.typed, ["a"], "only the first letter went out");
+  assert.deepEqual(got.leave.wtype, [["wtype", "--", "a"]]);
+  assert.equal(got.leave.return_sent, false, "no Return was sent");
+  assert.equal(got.leave.field, "hia");
+  assert.equal(got.stop.out.ok, false);
+  assert.equal(got.stop.out.reason, "stopped", "Stop mid-text is stopped: " + JSON.stringify(got.stop.out));
+  assert.equal(got.stop.out.detail, "It was stopped. 1 of 4 letters went out.");
+  assert.equal(got.stop.out.did, false);
+  assert.equal(got.stop.out.entered, false, "no Enter after Stop");
+  assert.equal(got.stop.out.value, "hia");
+  assert.deepEqual(got.stop.typed, ["a"], "only the first letter went out");
+  assert.equal(got.stop.return_sent, false, "no Return after Stop");
+});
+
+test("linux: GNOME mid-text Stop and the user leaving name the reason and how many letters went out", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend GNOME");
+  const script = `
+import importlib.util, json, os, sys, tempfile, types
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+gi_mod = types.ModuleType("gi")
+gi_mod.require_version = lambda *a: None
+repo_mod = types.ModuleType("gi.repository")
+atspi_mod = types.ModuleType("gi.repository.Atspi")
+atspi_mod.Component = types.ModuleType("Component")
+atspi_mod.Component.grab_focus = lambda obj: None
+repo_mod.Atspi = atspi_mod
+gi_mod.repository = repo_mod
+sys.modules["gi"] = gi_mod
+sys.modules["gi.repository"] = repo_mod
+sys.modules["gi.repository.Atspi"] = atspi_mod
+
+class Node:
+    def __init__(self, role="entry", name=""):
+        self.role = role; self.name = name
+    def get_attributes(self): return {}
+    def get_description(self): return ""
+
+wnode = Node("frame", "Pretend")
+obj = Node("field", "Note")
+old = {"id": "1:2:1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]}
+win = {"window": "a:1:0", "program": "pretend", "title": "Pretend", "place": [0, 0, 100, 100], "inFront": True, "minimised": False, "admin": False}
+
+state = {"field": "hi", "typed": [], "target_active": True, "leave_at": None, "stop_at": None, "enter_sent": False}
+mod._is_hint_field = lambda o: True
+mod._hint_of = lambda o: ""
+mod._attrs = lambda o: {}
+mod._raw_text_of = lambda o: state["field"]
+mod._resolve = lambda i: obj
+mod._app_for_window = lambda w: (wnode, wnode)
+def fake_state(o, s):
+    if o is wnode and s == "ACTIVE":
+        return bool(state["target_active"])
+    return True
+mod._state = fake_state
+
+stop_path = os.path.join(tempfile.gettempdir(), "sw31-gnome-stop-%d" % os.getpid())
+
+portal_calls = []
+def portal_ask(j):
+    portal_calls.append(dict(j))
+    if j.get("do") == "text":
+        ch = j.get("text")
+        state["typed"].append(ch)
+        state["field"] += ch
+        if state["leave_at"] is not None and len(state["typed"]) >= state["leave_at"]:
+            state["target_active"] = False
+        if state["stop_at"] is not None and len(state["typed"]) >= state["stop_at"]:
+            with open(stop_path, "w") as fh:
+                fh.write("stop")
+        return {"ok": True}
+    if j.get("do") == "key" and j.get("key") == "enter":
+        state["enter_sent"] = True
+    return {"ok": True}
+mod._portal_ask = portal_ask
+
+base = {"id": 2, "mode": "step", "window": "a:1:0", "do": "type", "control": old, "text": "abcd", "clear": False, "enter": True, "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None, "timeoutMs": 15000, "seeMs": 300, "ways": ["front"]}
+
+def run_case(kind):
+    portal_calls[:] = []
+    state.update({"field": "hi", "typed": [], "target_active": True, "leave_at": None, "stop_at": None, "enter_sent": False})
+    if os.path.exists(stop_path):
+        os.remove(stop_path)
+    job = dict(base)
+    if kind == "leave":
+        state["leave_at"] = 1
+    else:
+        state["stop_at"] = 1
+        job["stop"] = stop_path
+    out = mod._front_gnome(job, win, old, obj)
+    if os.path.exists(stop_path):
+        os.remove(stop_path)
+    return {"out": out, "typed": list(state["typed"]),
+            "portal": [str(p.get("do")) + ":" + str(p.get("text") or p.get("key") or "") for p in portal_calls],
+            "enter_sent": state["enter_sent"], "field": state["field"]}
+
+out = {"leave": run_case("leave"), "stop": run_case("stop")}
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 30000 });
+  assert.equal(r.status, 0, `gnome mid-text: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.leave.out.ok, false);
+  assert.equal(got.leave.out.reason, "user_active", "the user leaving mid-text is user_active: " + JSON.stringify(got.leave.out));
+  assert.equal(got.leave.out.detail, "The user came into that window. 1 of 4 letters went out.");
+  assert.equal(got.leave.out.did, false);
+  assert.equal(got.leave.out.entered, false, "no Enter after the user left");
+  assert.equal(got.leave.out.value, "hia", "the answer says what stands in the field now");
+  assert.equal(got.leave.enter_sent, false, "no Return was sent");
+  assert.deepEqual(got.leave.typed, ["a"], "only the first letter went out");
+  assert.deepEqual(got.leave.portal, ["text:a"], "the portal was asked for one letter only");
+  assert.equal(got.leave.field, "hia");
+  assert.equal(got.stop.out.ok, false);
+  assert.equal(got.stop.out.reason, "stopped", "Stop mid-text is stopped: " + JSON.stringify(got.stop.out));
+  assert.equal(got.stop.out.detail, "It was stopped. 1 of 4 letters went out.");
+  assert.equal(got.stop.out.did, false);
+  assert.equal(got.stop.out.entered, false, "no Enter after Stop");
+  assert.equal(got.stop.out.value, "hia");
+  assert.equal(got.stop.enter_sent, false, "no Return after Stop");
+  assert.deepEqual(got.stop.typed, ["a"], "only the first letter went out");
+  assert.deepEqual(got.stop.portal, ["text:a"]);
+});

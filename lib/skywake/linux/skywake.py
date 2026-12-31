@@ -3834,8 +3834,19 @@ def _front_hyprland(job, win, old, obj):
                         if i % 5 == 0 and not focused_now():
                             ok = False
                             break
-                        if _stop(job) or not front():
-                            ok = False
+                        if _stop(job):
+                            ans = {"ok": False, "reason": "stopped", "did": False,
+                                   "detail": "It was stopped. %d of %d letters went out." % (i, len(text)),
+                                   "value": _shown_of(obj)}
+                            if job.get("enter"):
+                                ans["entered"] = False
+                            break
+                        if not front():
+                            ans = {"ok": False, "reason": "user_active", "did": False,
+                                   "detail": "The user came into that window. %d of %d letters went out." % (i, len(text)),
+                                   "value": _shown_of(obj)}
+                            if job.get("enter"):
+                                ans["entered"] = False
                             break
                         if _abandoned(job):
                             return given_up_out()
@@ -3846,51 +3857,52 @@ def _front_hyprland(job, win, old, obj):
                         if r.returncode != 0:
                             ok = False
                             break
-                    end = time.monotonic() + see / 1000.0
-                    seen = None
-                    while time.monotonic() < end:
-                        if _abandoned(job):
-                            return given_up_out()
-                        cur = _resolve(old["id"])
-                        seen = _raw_text_of(cur) if cur is not None else None
-                        if clear:
-                            good = _exact_text(seen, text)
-                        else:
-                            good = seen is not None and text in seen and (seen != before or not text)
-                        if good:
-                            break
-                        time.sleep(0.08)
-                    did = _exact_text(seen, text) if clear else (seen is not None and text in seen and (seen != before or not text))
-                    left = None
-                    entered = None
-                    if job.get("enter") and did and not _stop(job):
-                        if _abandoned(job):
-                            return given_up_out()
-                        if not focused_now() or not front():
-                            ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The window or the field lost the focus; no Enter was sent."}
-                        else:
-                            _may_have_sent(job)
-                            r = subprocess.run(["wtype", "-k", "Return"], capture_output=True, text=True, timeout=5)
-                            if r.returncode != 0:
-                                ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": _shown_of(cur, seen), "left": False, "entered": False}
-                            else:
-                                entered = True
-                                lend = time.monotonic() + 1.5
-                                left, now_text = False, None
-                                while time.monotonic() < lend:
-                                    if _abandoned(job):
-                                        break
-                                    cur = _resolve(old["id"])
-                                    now_text = _raw_text_of(cur) if cur is not None else None
-                                    if now_text is not None and text not in now_text:
-                                        left = True
-                                        break
-                                    time.sleep(0.08)
-                                seen = now_text
                     if ans is None:
-                        ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": left, "detail": "" if did else "The text didn't read back from the field."}
-                        if job.get("enter"):
-                            ans["entered"] = bool(entered)
+                        end = time.monotonic() + see / 1000.0
+                        seen = None
+                        while time.monotonic() < end:
+                            if _abandoned(job):
+                                return given_up_out()
+                            cur = _resolve(old["id"])
+                            seen = _raw_text_of(cur) if cur is not None else None
+                            if clear:
+                                good = _exact_text(seen, text)
+                            else:
+                                good = seen is not None and text in seen and (seen != before or not text)
+                            if good:
+                                break
+                            time.sleep(0.08)
+                        did = _exact_text(seen, text) if clear else (seen is not None and text in seen and (seen != before or not text))
+                        left = None
+                        entered = None
+                        if job.get("enter") and did and not _stop(job):
+                            if _abandoned(job):
+                                return given_up_out()
+                            if not focused_now() or not front():
+                                ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The window or the field lost the focus; no Enter was sent."}
+                            else:
+                                _may_have_sent(job)
+                                r = subprocess.run(["wtype", "-k", "Return"], capture_output=True, text=True, timeout=5)
+                                if r.returncode != 0:
+                                    ans = {"ok": False, "reason": "failed", "did": True, "detail": "Enter wasn't sent.", "value": _shown_of(cur, seen), "left": False, "entered": False}
+                                else:
+                                    entered = True
+                                    lend = time.monotonic() + 1.5
+                                    left, now_text = False, None
+                                    while time.monotonic() < lend:
+                                        if _abandoned(job):
+                                            break
+                                        cur = _resolve(old["id"])
+                                        now_text = _raw_text_of(cur) if cur is not None else None
+                                        if now_text is not None and text not in now_text:
+                                            left = True
+                                            break
+                                        time.sleep(0.08)
+                                    seen = now_text
+                        if ans is None:
+                            ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": left, "detail": "" if did else "The text didn't read back from the field."}
+                            if job.get("enter"):
+                                ans["entered"] = bool(entered)
         elif do == "press":
             key = clean(job.get("key"))
             is_field = obj is not None and old is not None and old.get("role") == "field"
@@ -4043,8 +4055,19 @@ def _front_gnome(job, win, old, obj):
                             if i % 5 == 0 and not focused_now():
                                 ok = False
                                 break
-                            if _stop(job) or not active():
-                                ok = False
+                            if _stop(job):
+                                ans = {"ok": False, "reason": "stopped", "did": False,
+                                       "detail": "It was stopped. %d of %d letters went out." % (i, len(text)),
+                                       "value": _shown_of(obj)}
+                                if job.get("enter"):
+                                    ans["entered"] = False
+                                break
+                            if not active():
+                                ans = {"ok": False, "reason": "user_active", "did": False,
+                                       "detail": "The user came into that window. %d of %d letters went out." % (i, len(text)),
+                                       "value": _shown_of(obj)}
+                                if job.get("enter"):
+                                    ans["entered"] = False
                                 break
                             if _abandoned(job):
                                 return given_up_out()
