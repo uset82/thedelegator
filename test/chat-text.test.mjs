@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mentionsIn, partName, whoGets } from "../lib/mentions.mjs";
 import { read, readLine, shorten, wakeSaid } from "../templates/ui/chat-text.js";
-import { WAKE_HELP, WAKE_MARK_SRC, WAKE_TIER_SAY, lastFlightLine, lastWakeLine, wakeHelp } from "../templates/ui/chat-screens.js";
+import { WAKE_HELP, WAKE_MARK_SRC, WAKE_TIER_SAY, lastFlightLine, lastWakeLine } from "../templates/ui/chat-screens.js";
 
 const kinds = (text) => read(text).map((b) => b.kind);
 
@@ -156,8 +156,8 @@ test("the SkyWake mark points at the bundled logo", () => {
 
 // ── what the page says about a wake ──────────────────────────────────────────
 
-/** The toast text for one wake answer; `helpFor` is the page's reason help. */
-const wakeSaidTo = (answer, options = {}) => wakeSaid("Ada", answer, { helpFor: wakeHelp, ...options });
+/** The toast text for one wake answer; help comes from the hub, never from a second copy on the page. */
+const wakeSaidTo = (answer, options = {}) => wakeSaid("Ada", answer, options);
 
 test("Show me claims a flight only when the hub says the pointer flew", () => {
   const demo = { ok: true, demo: true, state: "demo" };
@@ -165,7 +165,7 @@ test("Show me claims a flight only when the hub says the pointer flew", () => {
   assert.equal(wakeSaidTo({ ...demo, flew: true }), "Ada is flying its pointer");
   assert.equal(wakeSaidTo({ ...demo, pointerFlown: true }), "Ada is flying its pointer", "one true flag is enough");
   assert.equal(wakeSaidTo({ ...demo, flew: false, pointerFlown: true }), "Ada is flying its pointer");
-  assert.equal(wakeSaid("Ada", { result: { ...demo, pointerFlown: true } }, { helpFor: wakeHelp }), "Ada is flying its pointer", "a nested result is read");
+  assert.equal(wakeSaid("Ada", { result: { ...demo, pointerFlown: true } }), "Ada is flying its pointer", "a nested result is read");
   assert.equal(wakeSaidTo({ ...demo, flew: true, pointerFlown: true, detail: "It got there without a pointer." }), "Ada is flying its pointer", "a detail is not shown over a real flight");
 });
 
@@ -193,14 +193,15 @@ test("Show me without a pointer shows the hub's detail, or says plainly that non
   }
 });
 
-test("Show me that did not finish says what went wrong and what helps", () => {
-  const failed = wakeSaidTo({ ok: false, demo: true, state: "failed", reason: "no_chat_box", reasonSay: "Its chat box wasn't found" });
-  assert.equal(failed, "Show me didn't finish for Ada: its chat box wasn't found. Open its chat box so SkyWake can find it.");
+test("Show me that did not finish says what went wrong and the hub's help", () => {
+  const help = "Open its chat once.";
+  const failed = wakeSaidTo({ ok: false, demo: true, state: "failed", reason: "no_chat_box", reasonSay: "Its chat box wasn't found", help });
+  assert.equal(failed, `Show me didn't finish for Ada: its chat box wasn't found. ${help}`);
   assert.doesNotMatch(failed, /flying/i);
   const deferred = wakeSaidTo({ ok: false, demo: true, state: "deferred", reason: "user_active", reasonSay: "You are in that window" });
-  assert.equal(deferred, "Show me didn't finish for Ada: you are in that window. It will try again when you are not working in that window.");
+  assert.equal(deferred, "Show me didn't finish for Ada: you are in that window", "no help when the hub sends none");
   assert.doesNotMatch(deferred, /flying/i);
-  assert.equal(wakeSaidTo({ ok: false, demo: true, state: "failed", reason: "no_chat_box" }), "Show me didn't finish for Ada. Open its chat box so SkyWake can find it.");
+  assert.equal(wakeSaidTo({ ok: false, demo: true, state: "failed", reason: "no_chat_box", help: `  ${help}  ` }), `Show me didn't finish for Ada. ${help}`);
   assert.equal(wakeSaidTo({ ok: false, demo: true, state: "failed" }), "Show me didn't finish for Ada");
 });
 
@@ -219,18 +220,25 @@ test("Wake now keeps its words, and never claims a flight", () => {
   assert.equal(wakeSaidTo({ ok: true, dryRun: true, state: "look", tier: "skywake" }), "Test only: Ada would be woken via SkyWake");
   assert.equal(wakeSaidTo({ ok: true, state: "look", tier: "skywake" }, { dryRun: true }), "Test only: Ada would be woken via SkyWake");
   assert.equal(
-    wakeSaidTo({ ok: false, state: "failed", reason: "no_chat_box", reasonSay: "Its chat box wasn't found", flew: false, pointerFlown: false }),
-    "Couldn't wake Ada: its chat box wasn't found. Open its chat box so SkyWake can find it.",
+    wakeSaidTo({ ok: false, state: "failed", reason: "no_chat_box", reasonSay: "Its chat box wasn't found", flew: false, pointerFlown: false, help: "Open its chat once." }),
+    "Couldn't wake Ada: its chat box wasn't found. Open its chat once.",
   );
   assert.equal(
     wakeSaidTo({ ok: false, state: "deferred", reason: "user_active", reasonSay: "You are in that window" }),
-    "Wake for Ada is waiting: you are in that window. It will try again when you are not working in that window.",
+    "Wake for Ada is waiting: you are in that window",
+    "no help sentence is invented on the page",
+  );
+  assert.equal(
+    wakeSaid("Ada", { result: { ok: false, state: "failed", reason: "no_chat_box", reasonSay: "Its chat box wasn't found", help: "Open its chat once." } }),
+    "Couldn't wake Ada: its chat box wasn't found. Open its chat once.",
+    "a nested result carries the hub's help",
   );
 });
 
 test("the wake toast words live in chat-text.js, not in the page script", () => {
   const chat = readFileSync(new URL("../templates/ui/chat.js", import.meta.url), "utf8");
   assert.match(chat, /import \{[^}]*\bwakeSaid\b[^}]*\} from "\.\/chat-text\.js"/, "chat.js imports wakeSaid");
-  assert.match(chat, /wakeSaid\(wakeShow\(agent\), said, \{ dryRun: Boolean\(body\.dryRun\), demo: Boolean\(body\.demo\), helpFor: wakeHelp \}\)/, "Show me and Wake now both ask the pure function");
+  assert.match(chat, /wakeSaid\(wakeShow\(agent\), said, \{ dryRun: Boolean\(body\.dryRun\), demo: Boolean\(body\.demo\) \}\)/, "Show me and Wake now both ask the pure function");
+  assert.doesNotMatch(chat, /\bwakeHelp\b/, "the page keeps no second copy of the help sentences");
   assert.doesNotMatch(chat, /function wakeSaid|function wakeVia|\bis flying its pointer\b|Show me didn't finish|got there, but no pointer was drawn/);
 });

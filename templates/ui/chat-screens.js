@@ -899,9 +899,6 @@ export const WAKE_TIER_SAY = Object.freeze({ "pure-code": "Code only", skywake: 
 export const WAKE_MARK_SRC = "/ui/logos/skywake.svg";
 const wakeMark = (cls = "") => h("img", { class: `wake-mark ${cls}`.trim(), src: WAKE_MARK_SRC, alt: "" });
 
-/** Help sentences live in lib/chat-view.mjs; the page uses what the hub sends. */
-export const wakeHelp = (reason, given = null) => (typeof given === "string" ? given.trim() : "");
-
 const lowerFirst = (s) => {
   const t = String(s ?? "").trim();
   return t ? t[0].toLowerCase() + t.slice(1) : "";

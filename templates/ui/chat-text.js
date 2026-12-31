@@ -173,14 +173,14 @@ function wakeVia(tier) {
  *
  * @param {string} show  the member's name as the page shows it
  * @param {object} said  the answer of POST /api/chat/wake
- * @param {{ dryRun?: boolean, demo?: boolean, helpFor?: (reason: string) => string }} [options]
+ * @param {{ dryRun?: boolean, demo?: boolean }} [options]
  */
-export function wakeSaid(show, said, { dryRun = false, demo = false, helpFor = () => "" } = {}) {
+export function wakeSaid(show, said, { dryRun = false, demo = false } = {}) {
   const result = said?.result ?? said ?? {};
   const state = String(result.state ?? result.status ?? "").toLowerCase();
   const tier = result.tier ?? said?.tier;
   const reasonSay = typeof result.reasonSay === "string" ? result.reasonSay : "";
-  const help = result.reason ? String(helpFor(result.reason) ?? "") : "";
+  const help = [result.help, said?.help].find((h) => typeof h === "string" && h.trim())?.trim() ?? "";
   const why = reasonSay ? `: ${reasonSay[0].toLowerCase()}${reasonSay.slice(1)}` : "";
   if (dryRun || said?.dryRun) return `Test only: ${show} would be woken${wakeVia(tier)}`;
   if (demo || result.demo || state === "demo") {

@@ -6,7 +6,7 @@
  */
 
 import { $, doneBurst, face, fill, fillPart, h, icon } from "./chat-dom.js";
-import { askCard, chatList, chips, head, planTalk, settingsPage, sidePanel, strip, talk, taskList, teamPage, toLine, wakeHelp } from "./chat-screens.js";
+import { askCard, chatList, chips, head, planTalk, settingsPage, sidePanel, strip, talk, taskList, teamPage, toLine } from "./chat-screens.js";
 import { homePage } from "./home.js";
 import { copy, hub, kept, listen, look, menu, toast } from "./common.js";
 import { YOU, mentionsIn, partName, whoGets } from "./mentions.mjs";
@@ -588,7 +588,7 @@ async function flyWake(agent, body) {
       at: `member:${agent}`,
       done: (said) => {
         ui.flying = null;
-        return wakeSaid(wakeShow(agent), said, { dryRun: Boolean(body.dryRun), demo: Boolean(body.demo), helpFor: wakeHelp });
+        return wakeSaid(wakeShow(agent), said, { dryRun: Boolean(body.dryRun), demo: Boolean(body.demo) });
       },
     });
   } finally {
