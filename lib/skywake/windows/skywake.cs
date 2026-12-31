@@ -2178,6 +2178,7 @@ namespace SkyWake
             Thread.Sleep(120);
             if (!WbFocusOk(hwnd, control, Math.Min(seeMs, 1500)))
             {
+              if (guard.UserIn || (way == "front" && guard.UserMoved)) { lastFail = Fail(id, "user_active", guard.UserIn ? UserHere : UserAway); lastFail["way"] = way; return lastFail; }
               lastFail = Fail(id, "no_way", "the box didn't take the focus; no key was sent");
               lastFail["way"] = way; lastFail["did"] = false; lastFail["value"] = null;
               continue;
@@ -3001,11 +3002,13 @@ namespace SkyWake
             {
               KickControl(hwnd, wanted, 300);
               if (FieldFocused(hwnd, wanted)) { focusedNow = true; break; }
+              if (UserCame(hwnd)) return ForUser(res, UserHere);
               if (DateTime.UtcNow >= focusUntil) break;
               Thread.Sleep(100);
             }
             if (!focusedNow)
             {
+              if (UserCame(hwnd)) return ForUser(res, UserHere);
               res.did = false;
               res.detail = "the box didn't take the focus";
               return res;
@@ -3431,11 +3434,13 @@ namespace SkyWake
             if (StopNow) return Halted(res, "");
             KickControl(hwnd, ctrlId, 300);
             if (FieldFocused(hwnd, ctrlId)) { focusedNow = true; break; }
+            if (FrontOver(target)) return ForUser(res, guard.UserIn ? UserHere : UserAway);
             if (DateTime.UtcNow >= focusUntil) break;
             Thread.Sleep(100);
           }
           if (!focusedNow)
           {
+            if (FrontOver(target)) return ForUser(res, guard.UserIn ? UserHere : UserAway);
             res.did = false;
             res.detail = "the box didn't take the focus";
             return res;
@@ -3688,7 +3693,7 @@ namespace SkyWake
       if (StopHit(stopPath)) return Fail(id, "stopped", "Stopped by stop file");
       List<object> ways = Arr(job.ContainsKey("ways") ? job["ways"] : null);
       if (ways.Count == 0) { ways.Add("direct"); ways.Add("own"); }
-      StepResult chosen = null;
+      StepResult chosen = null, lastAtt = null;
       string lastDetail = "";
       foreach (object wObj in ways)
       {
@@ -3724,6 +3729,7 @@ namespace SkyWake
           att = FrontStep(hwnd, control, doWhat, text, clear, enterKey, quietMs, waitQuietMs, stopPath, seeMs);
         }
         else { lastDetail = "Unknown way: " + way; continue; }
+        lastAtt = att;
         if (att.did)
         {
           if (att.reason == null) { chosen = att; break; }
@@ -3733,6 +3739,16 @@ namespace SkyWake
       }
       guard.WatchOn(stepDeadline);
       guard.GiveBack();
+      // The user came in or left while a way was still proving the focus: that wins over no_way.
+      if (chosen == null)
+      {
+        guard.Round();
+        if (guard.UserIn || guard.UserMoved)
+        {
+          chosen = ForUser(lastAtt ?? new StepResult(), guard.UserIn ? UserHere : UserAway);
+          if (chosen.way == null) chosen.way = guard.UserMoved ? "front" : chosen.way;
+        }
+      }
       if (chosen == null)
       {
         Dictionary<string, object> a = Fail(id, "no_way", lastDetail.Length > 0 ? lastDetail : "No allowed way worked.");

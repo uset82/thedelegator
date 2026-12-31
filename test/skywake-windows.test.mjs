@@ -357,6 +357,28 @@ test("SW20-30 windows: Store apps start by AppsFolder id, no window is window_cl
   assert.match(cs, /ok\["started"\] = newWindow;/);
 });
 
+test("SW20-38 windows: the user in or away from the step window wins over a failed focus", () => {
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const part = (from, to) => {
+    const a = cs.indexOf(from), b = cs.indexOf(to, a);
+    assert.ok(a > 0 && b > a, `${from} is there`);
+    return cs.slice(a, b);
+  };
+  const own = part("StepResult OwnStep(", "void SendEmptyMouse()");
+  const front = part("StepResult FrontStep(", "Dictionary<string, object> Step(");
+  const step = part("Dictionary<string, object> Step(", "void StepOver(");
+  const wb = part("Dictionary<string, object> WorkBuddyStep(", "AutomationElement UiaRoot(");
+  // The GitHub run waited seeMs for the focus, then said no_way, although the user had already left.
+  const ownWait = own.slice(own.indexOf("DateTime focusUntil"), own.indexOf("if (RawOf(curRow ?? row) == null) return Unread(res);"));
+  const frontWait = front.slice(front.indexOf("DateTime focusUntil"), front.indexOf("if (ctrlId.Length > 0 && RawOf(curRow ?? frontTemplate) == null) return Unread(res);"));
+  assert.match(ownWait, /if \(UserCame\(hwnd\)\) return ForUser\(res, UserHere\);[\s\S]*the box didn't take the focus/);
+  assert.ok(ownWait.indexOf("UserCame(hwnd)") < ownWait.lastIndexOf("the box didn't take the focus"), "own asks whether the user came before it gives up on the focus");
+  assert.match(frontWait, /if \(FrontOver\(target\)\) return ForUser\(res, guard\.UserIn \? UserHere : UserAway\);[\s\S]*the box didn't take the focus/);
+  assert.ok(frontWait.indexOf("FrontOver(target)") < frontWait.lastIndexOf("the box didn't take the focus"), "front asks whether the user left or came in before it gives up on the focus");
+  assert.match(wb, /if \(!WbFocusOk\(hwnd, control, Math\.Min\(seeMs, 1500\)\)\)\n\s*\{\n\s*if \(guard\.UserIn \|\| \(way == "front" && guard\.UserMoved\)\)/);
+  assert.match(step, /if \(guard\.UserIn \|\| guard\.UserMoved\)\n\s*\{\n\s*chosen = ForUser\(lastAtt \?\? new StepResult\(\), guard\.UserIn \? UserHere : UserAway\);/);
+});
+
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";
 
 if (!LIVE) {
@@ -908,12 +930,20 @@ $timer.Start()
     assert.equal(bad.ok, false);
     assert.equal(bad.reason, "failed");
 
-    const look = await h.call({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
-    assert.equal(look.ok, true);
-    const controls = look.controls ?? [];
-    const field = controls.find((c) => c.role === "field" && c.name === "Ask anything");
-    const pass = controls.find((c) => c.role === "field" && c.secret);
-    const send = controls.find((c) => c.role === "button" && /send/i.test(c.name ?? ""));
+    // The window can be listed before its buttons stand in the look. The core looks a second time
+    // after 600 ms; here the look is tried again for up to 10 seconds, and Send still has to be there.
+    let look = null, controls = [], field = null, pass = null, send = null;
+    const lookUntil = Date.now() + 10000;
+    for (;;) {
+      look = await h.call({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
+      assert.equal(look.ok, true);
+      controls = look.controls ?? [];
+      field = controls.find((c) => c.role === "field" && c.name === "Ask anything");
+      pass = controls.find((c) => c.role === "field" && c.secret);
+      send = controls.find((c) => c.role === "button" && /send/i.test(c.name ?? ""));
+      if ((field && send && pass) || Date.now() >= lookUntil) break;
+      await sleep(600);
+    }
     assert.ok(field, "Ask anything field found");
     assert.ok(send, "Send button found");
     assert.ok(pass, "password field found");
