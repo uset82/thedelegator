@@ -27,6 +27,8 @@ after(cleanUp);
 const node = process.execPath;
 
 const LINE = buildSafeWakeText("opencode");
+/** Of which lines a beginning counts as ours in the box of that IDE, and up to which letter. */
+const stillOurs = (ctx, agent) => (existsSync(lineFile(ctx, agent)) ? JSON.parse(readFileSync(lineFile(ctx, agent), "utf8")).typed ?? [] : []).filter((t) => t.letters).map((t) => t.letters);
 /** WorkBuddy's box has no name, no hint and no id, and hands out this grey text as if somebody had typed it (measured on 31 December). */
 const GREY = "Ask anything. Use @ to add context and / for skills and commands.";
 
@@ -794,7 +796,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     // Its editor keeps the text itself, so only keys go in. A button may still be pressed directly.
     assert.deepEqual(deaf.world.steps("type").map((j) => [j.text === "" ? "back" : "line", ...j.ways]), [["line", "own"], ["back", "own"], ["line", "front"], ["back", "own"]]);
     assert.deepEqual(deaf.world.steps("click").map((j) => j.ways), [["direct", "own"], ["direct", "own"]]);
-    assert.deepEqual(JSON.parse(readFileSync(lineFile(deaf.ctx, "workbuddy"), "utf8")).rests, []);
+    assert.deepEqual(stillOurs(deaf.ctx, "workbuddy"), [], "and once it is taken back, no beginning of it counts as ours");
     const blunt = buddy({}, { blunt: true });
     r = await blunt.fly();
     assert.deepEqual([r.ok, r.sent, blunt.world.sent, blunt.box.value], [false, false, [], GREY], "hands that can't replace it send nothing at all");
@@ -948,7 +950,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     const shows = (values) => {
       const world = desktop([chat()], {
         answer: (job) => {
-          if (job.do === "type" && job.text) return ((world.typed = true), { ok: false, reason: "no_way", detail: "not seen" });
+          if (job.do === "type" && job.text) return ((world.typed = true), { ok: false, reason: "no_way", detail: "not seen", letters: job.text.length });
           if (job.do === "click") world.pressed = true;
           if (job.mode === "look" && world.typed && values.length) world.windows[0].controls[0].value = values.shift();
           return world.pressed && job.do === "click" ? { ok: true, did: true, flew: true, way: "own" } : null;
@@ -979,12 +981,13 @@ describe("waking an IDE", { concurrency: true }, () => {
   });
 
   test("a line of an earlier try that still stands there is sent, not written again", async () => {
-    const world = desktop([chat({ ways: { direct: "no", own: "no", front: "no" } })]);
+    let covered = true;
+    const world = desktop([chat()], { answer: (job) => (covered && job.do === "type" ? { ok: false, reason: "no_way", detail: "not seen", letters: job.text.length } : null) });
     const ctx = team(world);
     const [box] = world.windows[0].controls;
     await wake(ctx, { text: "[TheDelegator] SW20-01 waits." });
     box.value = "[TheDelegator] SW20-01 waits.";
-    delete world.windows[0].ways;
+    covered = false;
     world.jobs.length = 0;
     const r = await wake(ctx, { text: "[TheDelegator] SW20-07 waits." });
     assert.deepEqual([r.ok, r.sent, world.sent, world.steps().map((j) => j.do)], [true, true, ["[TheDelegator] SW20-01 waits."], ["click"]]);
@@ -1005,7 +1008,7 @@ describe("waking an IDE", { concurrency: true }, () => {
         assert.deepEqual([now.label, now.program, now.agent], ["Delegator → OpenCode", "OpenCode", "opencode"]);
         assert.deepEqual(stopFlight(ctx, { flight: now.flight }), { stopped: 1 });
         world.windows[0].controls[0].value = LINE.slice(0, 3);
-        return { ok: false, reason: "stopped", detail: "in the middle" };
+        return { ok: false, reason: "stopped", detail: "in the middle", letters: 3 };
       },
     });
     const ctx = team(world);
@@ -1029,7 +1032,8 @@ describe("waking an IDE", { concurrency: true }, () => {
 
   test("a line that a covered window shows only later is still ours, and the user's words beside it are not", async () => {
     // Measured on 30 December: the hands saw an empty box, and minutes later the line stood in it.
-    const world = desktop([chat({ ways: { direct: "no", own: "no", front: "no" } })]);
+    let covered = true;
+    const world = desktop([chat()], { answer: (job) => (covered && job.do === "type" && job.text ? { ok: false, reason: "no_way", detail: "Text not seen in field", letters: job.text.length } : null) });
     const ctx = team(world);
     const [box] = world.windows[0].controls;
     const first = "[TheDelegator] Wake up opencode: resume SW20-01. Call delegator_next with agent \"opencode\" and handle your next step.";
@@ -1041,12 +1045,12 @@ describe("waking an IDE", { concurrency: true }, () => {
       const r = await wake(ctx, { text: second });
       assert.deepEqual([r.reason, box.value], ["draft_waiting", mine]);
     }
-    delete world.windows[0].ways;
     for (const late of [`${first}${first}`, `${first}\n${first.slice(0, 40)}`, first.slice(0, 9)]) {
-      world.windows[0].ways = { direct: "no", own: "no", front: "no" };
+      box.value = "";
+      covered = true;
       await wake(ctx, { text: first });
       box.value = late;
-      delete world.windows[0].ways;
+      covered = false;
       world.sent.length = 0;
       const r = await wake(ctx, { text: second });
       assert.deepEqual([r.ok, world.sent, box.value], [true, [second], ""], late);
@@ -1101,7 +1105,7 @@ describe("waking an IDE", { concurrency: true }, () => {
       answer: (job) => {
         if (job.do !== "type" || !job.text) return null;
         world.windows[0].controls[0].value += job.text;
-        return { ok: false, reason: "no_way", detail: "not seen" };
+        return { ok: false, reason: "no_way", detail: "not seen", letters: job.text.length };
       },
     });
     const ctx = team(world);
@@ -1355,47 +1359,76 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
       for (const begun of ["[", buildSafeWakeText("codex").slice(0, 40), buildSafeWakeText("codex")]) {
         const { r, world, typed, box } = await during(reason, (doc, field) => ((doc.name = private_), (field.value = begun)));
         assert.deepEqual([r.reason, typed, box.value, world.steps("type").length, world.steps("click").length], [says, 1, begun, 1, 0], `${reason}: “${begun}” stays`);
-        const kept = JSON.parse(readFileSync(lineFile(world.ctx, "codex"), "utf8"));
-        assert.deepEqual(kept.rests, [], `${reason}: and nobody remembers it as ours`);
-      }
-      // In this chat a letter or four may be the user's too. Only "[TheD" is written by nobody else.
-      for (const begun of ["[", "[T", "[The"]) {
-        const { r, world, typed, box } = await during(reason, (doc, field) => (field.value = begun));
-        const end = says === "no_chat_box" ? "draft_waiting" : says;
-        assert.deepEqual([r.reason, typed, box.value, world.steps("type").length], [end, 1, begun, 1], `${reason}: “${begun}” stays in this chat too`);
-        assert.deepEqual(JSON.parse(readFileSync(lineFile(world.ctx, "codex"), "utf8")).rests, [], reason);
+        assert.deepEqual(stillOurs(world.ctx, "codex"), [], `${reason}: and nobody remembers it as ours`);
       }
     }
   });
 
-  test("a line that was cut off is ours, also at the next wake. One that the hands refused never was", async () => {
+  test("a beginning of our line is ours only as far as the hands say that it went out, now and at the next wake", async () => {
     const line = buildSafeWakeText("codex");
-    for (const begun of ["[TheD", line.slice(0, 40), line.slice(0, -1)]) {
-      for (const [says, next] of [
-        [{ reason: "user_active", way: "own" }, "sent"], // they came while it was typed
-        [{ reason: "user_active", way: "front", gaveBack: true }, "sent"],
-        [{ reason: "stopped", way: "own" }, "sent"],
-        [{ reason: "user_active" }, "draft_waiting"], // they were there already
-        [{ reason: "user_active", way: "front" }, "draft_waiting"], // no pause, so its window never came to the front
-        [{ reason: "changed" }, "draft_waiting"],
-        [{ reason: "not_in_front", way: "front" }, "draft_waiting"],
-      ]) {
-        const win = codexWith("Repair the shop log");
-        const box = win.controls.at(-1);
-        const about = `${JSON.stringify(says)}: “${begun}”`;
-        let here = true;
-        // While the user is in that window, the hands take nothing back either.
-        const world = desktop([win], { answer: (job) => (here && job.do === "type" ? ((box.value = begun), { ok: false, did: false, frontStayed: true, detail: "The user is there.", ...says }) : null) });
-        world.helper.status = { ways: [says.way ?? "own"] };
-        await flyCodex(world, ["Repair the shop log"]);
-        assert.deepEqual([box.value, world.steps("type").filter((j) => j.text).length], [begun, 1], about);
-        const kept = JSON.parse(readFileSync(lineFile(world.ctx, "codex"), "utf8"));
-        if (next === "draft_waiting") assert.deepEqual([kept.lines, kept.rests, world.steps("type").length], [[], [], 1], `${about}: nothing of it is remembered`);
-        here = false;
-        const r = await skywakeFly(world.ctx, { agent: "codex", ide: "codex" });
-        assert.deepEqual([r.reason ?? "sent", box.value, world.sent], next === "sent" ? ["sent", "", [line]] : [next, begun, []], `${about}: at the next wake`);
+    /** The first try ends with what the hands say, and `stands` is in the box then. While `here`, the user is there and the hands take nothing back either. */
+    const tried = async (stands, says, ways = [says.way ?? "own"]) => {
+      const win = codexWith("Repair the shop log");
+      const box = win.controls.at(-1);
+      let here = true, tries = 0;
+      const world = desktop([win], { answer: (job) => (here && job.do === "type" ? (tries++ === 0 && (box.value = stands), { ok: false, did: false, frontStayed: true, detail: "It didn't work.", ...says }) : null) });
+      world.helper.status = { ways };
+      const first = await flyCodex(world, ["Repair the shop log"]);
+      return { world, box, first, lines: world.steps("type").filter((j) => j.text).length, next: () => ((here = false), skywakeFly(world.ctx, { agent: "codex", ide: "codex" })) };
+    };
+    // They were refused before the first letter, whatever way they name and whether the front came or not. Hands that say no number prove nothing either.
+    const before = [
+      { reason: "no_way", way: null },
+      { reason: "changed", way: null },
+      { reason: "not_in_front", way: "front" },
+      { reason: "user_active" },
+      { reason: "user_active", way: "own" },
+      { reason: "user_active", way: "direct" },
+      { reason: "user_active", way: "front" },
+      { reason: "user_active", way: "front", gaveBack: true, entered: false }, // they took over the front
+      { reason: "stopped", way: "own" },
+      { reason: "failed", way: "own" },
+    ];
+    for (const says of before.flatMap((b) => [b, { ...b, letters: 0 }])) {
+      for (const theirs of ["[", "[TheD", line.slice(0, 40), line.slice(0, -1)]) {
+        const about = `${JSON.stringify(says)}: “${theirs}”`;
+        for (const ways of [undefined, ["own", "direct", "front"]]) {
+          const { world, box, lines, next } = await tried(theirs, says, ways);
+          assert.deepEqual([box.value, lines, world.steps("type").length, stillOurs(world.ctx, "codex")], [theirs, 1, 1, []], `${about}: it stays, and nobody types a second time`);
+          const r = await next();
+          assert.deepEqual([r.reason, box.value, world.sent], ["draft_waiting", theirs, []], `${about}: at the next wake too`);
+        }
       }
     }
+    // They were cut off in the middle. On Windows fewer letters can stand there than went out.
+    for (const says of [{ reason: "user_active", way: "own" }, { reason: "user_active", way: "front", gaveBack: true }, { reason: "stopped", way: "own" }]) {
+      for (const [stands, letters, ours] of [["[", 1, true], ["[Th", 3, true], ["[TheD", 5, true], [line.slice(0, 40), 40, true], [line.slice(0, 38), 40, true], [line.slice(0, 41), 40, false], ["[Th", 40, false], ["[TheD", 4, false], [`${line.slice(0, 40)} and the logo`, 40, false]]) {
+        const about = `${JSON.stringify(says)}: “${stands}” after ${letters} letters`;
+        const { world, box, first, lines, next } = await tried(stands, { ...says, letters });
+        assert.deepEqual([first.reason, box.value, lines], [says.reason, stands, 1], about);
+        const r = await next();
+        assert.deepEqual([r.reason ?? "sent", box.value, world.sent], ours ? ["sent", "", [line]] : ["draft_waiting", stands, []], `${about}: at the next wake`);
+      }
+    }
+  });
+
+  test("once its box was seen empty, what begins like our line is the user's", async () => {
+    const world = desktop([chat()], { answer: (job) => (job.do === "type" && job.text ? { ok: false, reason: "user_active", way: "own", detail: "They came.", letters: 40 } : null) });
+    const ctx = team(world);
+    const [box, send] = world.windows[0].controls;
+    const fly = () => skywakeFly(ctx, { agent: "opencode", ide: "opencode" });
+    await fly();
+    assert.deepEqual(stillOurs(ctx, "opencode"), [40]);
+    // They deleted our rest, and the IDE went to work.
+    send.name = "Stop";
+    assert.equal((await fly()).reason, "busy");
+    assert.deepEqual(stillOurs(ctx, "opencode"), []);
+    send.name = "Send";
+    box.value = "[TheD";
+    assert.deepEqual([(await fly()).reason, box.value, world.steps("type").length], ["draft_waiting", "[TheD", 1]);
+    // A whole line is ours all the same: a covered window may show it only now.
+    box.value = LINE;
+    assert.deepEqual([(await fly()).sent, world.sent], [true, [LINE]]);
   });
 
   test("its line went in, and then the user opened another chat: nobody says that it was sent", async () => {

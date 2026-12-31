@@ -58,6 +58,8 @@ export function desktop(windows, { answer = () => null } = {}) {
     return false;
   }
   function step(job, win) {
+    let letters = 0; // how many went into its box: every answer about a text says it
+    const bad = (reason, detail = reason) => ({ ok: false, reason, detail, ...(job.do === "type" ? { letters } : {}) });
     const c = job.control && win.controls.find((x) => x.id === job.control.id && x.name === job.control.name);
     if (job.control && !c) return bad("changed");
     const at = [win.place[0] + 9, win.place[1] + 9];
@@ -69,6 +71,7 @@ export function desktop(windows, { answer = () => null } = {}) {
     if (job.do === "type" && !c) return bad("no_way", "Text not seen in field");
     if (job.do === "type") {
       c.value = (job.clear ? "" : c.value) + job.text;
+      letters = did.letters = job.text.length;
       if (job.enter && win.ways?.[way] === "late") return bad("no_way");
       if (job.enter && win.ways?.[way] === "blind") {
         win.controls.push(control("text", c.value, { place: [40, 300, 700, 40] }));
