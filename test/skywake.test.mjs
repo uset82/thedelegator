@@ -136,6 +136,9 @@ describe("which IDE, which chat box", () => {
       assert.equal(isElsewhere(seen, TARGETS[id], "thedelegator"), true, id);
       for (const name of ["thedelegator", "TheDelegator", "~\\PROYECTOS\\thedelegator", "/home/ana/thedelegator"]) assert.equal(isElsewhere([...seen, control("text", name)], TARGETS[id], "thedelegator"), false, name);
     }
+    // Claude names it in a button below its box, and its branch and its environment beside it.
+    const claude = (...names) => isElsewhere(names.map((name) => control("button", name)), TARGETS.claude_code, "thedelegator");
+    assert.deepEqual([claude("Folder: thedelegator", "Branch: main"), claude("Folder: shop", "Branch: thedelegator"), claude("New chat")], [false, true, true]);
     for (const id of ["opencode", "dsh", "vscode"]) assert.equal(isElsewhere(seen, TARGETS[id], "thedelegator"), false, id);
     assert.equal(isElsewhere(undefined, null, "x"), false);
   });
@@ -174,6 +177,9 @@ describe("which IDE, which chat box", () => {
       const r = findChatBox([...others, box, button], TARGETS[id].box);
       assert.deepEqual([r.box?.id, r.send, r.stop?.id], [box.id, null, button.id], id);
     }
+    // Claude, measured on 31 December in the middle of its work.
+    const claude = [control("field", "Prompt", { hint: "Ctrl+Enter to queue", value: "\n", place: [64, 1001, 524, 22] }), control("button", "Talk to Claude", { place: [488, 998, 28, 28] }), control("button", "Stop", { place: [560, 998, 28, 28] })];
+    assert.deepEqual([findChatBox([...others, ...claude], TARGETS.claude_code.box)].map((r) => [r.box?.id, r.by, r.stop?.id]), [[claude[0].id, "words", claude[2].id]]);
     const combo = control("combo", "Message input", { can: ["fill"] });
     assert.equal(findChatBox([...others, combo], TARGETS.antigravity.box).box.id, combo.id);
   });
