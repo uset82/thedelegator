@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
 import { after, describe, test } from "node:test";
+import { evenName } from "../lib/skywake/chats.mjs";
 import { REASONS, buildSafeWakeText, openHands, skywakeFlights, skywakeFly, stopFlight } from "../lib/skywake/engine.mjs";
 import { lineFile } from "../lib/skywake/flights.mjs";
 import { COLOURS, colourOf, flightMs, pointAt, pointerFor } from "../lib/skywake/pointer.mjs";
@@ -1234,6 +1235,45 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
     world.windows.push(zcodeWith(ctx));
     const r = await flyZcode(ctx);
     assert.deepEqual([r.reason, world.steps("click").length, world.steps("type").length], ["user_active", 1, 0]);
+  });
+
+  /** The window that Codex shares with the user's own chats. Its document is named like the chat that is open. */
+  const codexWith = (open, { value = "" } = {}) => {
+    const doc = control("document", open, { place: [0, 0, 1359, 858] });
+    const rows = ["My holiday in May", "Repair the shop log"].map((name, i) => control("button", name, { place: [16, 200 + 30 * i, 260, 28], clicked: () => (doc.name = name) }));
+    return windowWith("ChatGPT", "ChatGPT", [doc, ...rows, control("field", "Work with Codex", { value, place: [323, 758, 713, 40] })]);
+  };
+  const flyCodex = (world, chats) => {
+    world.helper.chats = chats.map(evenName);
+    return skywakeFly(team(world), { agent: "codex", ide: "codex" });
+  };
+
+  test("Codex: its line goes only into a chat that Codex's own records give to this project", async () => {
+    const line = buildSafeWakeText("codex");
+    let world = desktop([codexWith("Repair the shop log")]);
+    assert.deepEqual([(await flyCodex(world, ["Repair the shop log"])).ok, world.sent, world.steps("click").length], [true, [line], 0]);
+    // One of the user's own chats is open: this project's is opened first, by one press.
+    world = desktop([codexWith("My holiday in May")]);
+    assert.deepEqual([(await flyCodex(world, ["Repair the shop log"])).ok, world.sent, world.steps("click").map((j) => j.control.name)], [true, [line], ["Repair the shop log"]]);
+    // Nothing is known about this project, or its chat isn't in the list: nothing is pressed, nothing is typed.
+    for (const chats of [[], ["Another log of the shop"]]) {
+      world = desktop([codexWith("My holiday in May")]);
+      const r = await flyCodex(world, chats);
+      assert.deepEqual([r.ok, r.reason, world.steps().length, world.sent], [false, "no_chat_box", 0, []]);
+      assert.doesNotMatch(r.detail, /holiday|log/, "no title of a chat leaves the window");
+    }
+    // Half-written text in the user's own chat.
+    world = desktop([codexWith("My holiday in May", { value: "pack the" })]);
+    const r = await flyCodex(world, ["Repair the shop log"]);
+    assert.deepEqual([r.reason, world.steps().length], ["draft_waiting", 0]);
+  });
+
+  test("a window with more controls than one look holds: whose chat is open counts all the same", async () => {
+    const many = (win) => desktop([win], { answer: (job) => (job.mode === "look" ? { ok: true, window: win, more: 7, picture: null, controls: win.controls.map((c) => ({ ...c })) } : null) });
+    let world = many(codexWith("My holiday in May"));
+    assert.deepEqual([(await flyCodex(world, [])).reason, world.steps().length], ["no_chat_box", 0]);
+    world = many(windowWith("ZCode", "ZCode", [control("button", "shop", { place: [16, 421, 150, 32] }), control("button", "shop · main", { place: [285, 17, 28, 28] }), control("field", "Ask for follow-up changes"), control("button", "Send", { place: [745, 605, 30, 30] })]));
+    assert.deepEqual([(await flyZcode(team(world))).reason, world.steps().length], ["no_chat_box", 0]);
   });
 
   test("what its window asks comes first, also while a Stop button stands there", async () => {
