@@ -13,10 +13,12 @@ import { CONTROL_MODES, SUPERVISION_DEFAULTS } from "../lib/team.mjs";
 import { REASONS } from "../lib/skywake/flights.mjs";
 import { SKYWAKE_TOOLS } from "../lib/skywake/tools.mjs";
 import {
+  ASKS_REASON_WARN_MS,
   BLOCKED_REASON_WARN_MS,
   DEFERRED_RETRY_MS,
   EVEN_BUSY_MS,
   FAILED_TRIES_BEFORE_WARNING,
+  OUT_RETRY_MS,
   SILENT_AFTER_AWAKE_MS,
   TOOL_RUNNING_STUCK_MS,
   WAKE_SCHEDULE_MS,
@@ -154,11 +156,43 @@ const GUIDE = "docs/supervisor.md";
 const OTHER_GUIDES = ["docs/v2-contract.md", "taskplan.md", "HANDOFF.md"];
 const SKYWAKE_GUIDES = [GUIDE, ...OTHER_GUIDES];
 
-test("the guides say SkyWake 2.0, and the details live in the supervisor guide", () => {
+// The tree says which hands exist. The guides may only name those systems.
+const HANDS = [
+  { dir: "windows", name: "Windows" },
+  { dir: "mac", name: "Mac" },
+  { dir: "linux", name: "Linux" },
+];
+const handsInTree = HANDS.filter((hand) => existsSync(join(ROOT, "lib", "skywake", hand.dir)));
+const expectedHands = handsInTree.map((hand) => hand.name).sort();
+/** The systems a guide names after "hands on ...", sorted. */
+const namedHands = (text) => {
+  const list = /hands on ([A-Z][A-Za-z]*(?:(?:, | and )[A-Z][A-Za-z]+)*)/.exec(text)?.[1];
+  return list ? list.split(/, | and /).sort() : [];
+};
+
+test("the guides say SkyWake 2.0, name exactly the hands the tree has, and leave the details to the supervisor guide", () => {
   const guide = read(GUIDE);
   assert.match(guide, /SkyWake 2\.0/, GUIDE);
-  assert.match(guide, /on Windows and Linux/, "the guide names the systems this commit has");
-  assert.match(guide, /no Mac hands yet/, "the guide says this copy has no Mac hands");
+  assert.ok(handsInTree.length > 0, "the tree has hands in lib/skywake");
+  // The changelog tells somebody who only knows 0.4.0 what SkyWake is now.
+  const log = read("CHANGELOG.md");
+  const unreleased = /## \[Unreleased\]([\s\S]*?)## \[0\.4\.0\]/.exec(log)?.[1] ?? "";
+  const guides = new Map(SKYWAKE_GUIDES.map((doc) => [doc, read(doc)]));
+  guides.set("CHANGELOG.md [Unreleased]", unreleased);
+  for (const [doc, text] of guides) {
+    assert.deepEqual(
+      namedHands(text),
+      expectedHands,
+      `${doc} names exactly the systems whose hands are in the tree (${expectedHands.join(", ")})`,
+    );
+    for (const hand of handsInTree) {
+      assert.doesNotMatch(
+        text,
+        new RegExp(`no ${hand.name} hands|(?:a )?${hand.name} hub cannot fly`, "i"),
+        `${doc} does not deny the ${hand.name} hands the tree has in lib/skywake/${hand.dir}`,
+      );
+    }
+  }
   assert.match(guide, /\[skywake\.md\]\(skywake\.md\)/, "the guide links the agreement");
   const toolNames = SKYWAKE_TOOLS.map((tool) => tool.name);
   for (const name of toolNames) assert.ok(guide.includes("`" + name + "`"), `${name} in ${GUIDE}`);
@@ -172,15 +206,10 @@ test("the guides say SkyWake 2.0, and the details live in the supervisor guide",
   for (const doc of SKYWAKE_GUIDES) {
     const text = read(doc);
     assert.doesNotMatch(text, /SkyWake 1\.0|opensky-cli|opensky_required|Opensky when it is installed|pure-code\s+first|require(?:s|d)? Opensky|Opensky is the hands/i, doc);
-    assert.doesNotMatch(text, /Windows, Mac and Linux|On Mac and Linux X11|has not been on a real Mac yet|macOS do not fly|Mac hands were tried/i, `${doc} does not claim Mac hands in this commit`);
     assert.doesNotMatch(text, /carlos|PROYECTOS|C:[\\/]Users/i, `${doc} names no path of this PC or person`);
   }
-  // The changelog tells somebody who only knows 0.4.0 what SkyWake is now.
-  const log = read("CHANGELOG.md");
-  const unreleased = /## \[Unreleased\]([\s\S]*?)## \[0\.4\.0\]/.exec(log)?.[1] ?? "";
   assert.match(unreleased, /### SkyWake 2\.0/, "CHANGELOG: SkyWake 2.0 is under [Unreleased]");
   assert.doesNotMatch(unreleased, /SkyWake 1\.0|opensky_required|pure-code\s+first/i);
-  assert.match(unreleased, /no Mac hands yet/, "CHANGELOG: no Mac hands in this copy yet");
 });
 
 test("the SkyWake 2.0 guide keeps the numbers of waking as the code has them", () => {
@@ -192,7 +221,9 @@ test("the SkyWake 2.0 guide keeps the numbers of waking as the code has them", (
   assert.ok(one.includes(`every ${minutes[4]} minutes`), "then the same delay for every later try");
   assert.match(one, new RegExp(`after ${FAILED_TRIES_BEFORE_WARNING} failed tries`, "i"), "one warning after failed tries in a row");
   assert.ok(one.includes(`silent again for ${SILENT_AFTER_AWAKE_MS / 60000} minutes`), "awake, then silent again");
-  assert.ok(one.includes(`for ${BLOCKED_REASON_WARN_MS / 60000} minutes`), "a non-counting reason that holds a task warns once");
+  assert.ok(one.includes(`the warning comes after ${BLOCKED_REASON_WARN_MS / 60000} minutes`), "a non-counting reason that holds a task warns once");
+  assert.ok(one.includes(`you get a warning after ${ASKS_REASON_WARN_MS / 60000} minutes`), "a question waiting in its window warns after 5 minutes");
+  assert.ok(one.includes(`SkyWake checks again after ${OUT_RETRY_MS / 3600000} hours`), "an IDE that is out is looked at again after 6 hours");
   assert.ok(one.includes(`\`screen_locked\` after ${DEFERRED_RETRY_MS.screen_locked / 60000} minutes`), "locked screen retry");
   assert.ok(one.includes(`\`user_active\` after ${DEFERRED_RETRY_MS.user_active / 60000} minute`), "user-active retry");
   assert.ok(one.includes(`\`busy\` and \`draft_waiting\` after ${DEFERRED_RETRY_MS.busy / 60000} minutes`), "busy and draft retry");
@@ -228,7 +259,8 @@ test("the guide says what you allow once, the limits, and whose code was adapted
     "WorkBuddy",
     "one option",
     "simulated answers only",
-    "no Mac hands",
+    "Mac hands",
+    "osascript",
     "Screen Reader Optimized",
     "AI provider",
     "Opensky",

@@ -197,35 +197,37 @@ also be started for one turn with `delegator consent grant codex --thread=<id>`.
 
 ## SkyWake 2.0
 
-SkyWake 2.0 is TheDelegator's own pair of hands on Windows and Linux. This copy
-has no Mac hands yet: a Mac hub cannot fly until those hands are in the tree.
-Nothing extra is installed for it on Windows. Every IDE has a pointer of its
-own, with its name and colour, for example "OpenCode → Edge". Several can fly
-at once. Your mouse, keyboard and front window stay yours. Waking is the one
-exception: the `front` way brings the sleeping IDE's window to the front for one
-step and gives the front back. The mouse never moves. If you work in the same
-window, SkyWake stops there and answers `user_active`.
+SkyWake 2.0 is TheDelegator's own pair of hands on Windows, Mac and Linux.
+Nothing extra is installed for it on Windows or on a Mac: PowerShell 5 and UI
+Automation come with Windows, and `osascript` comes with macOS. Every IDE has a
+pointer of its own, with its name and colour, for example "OpenCode → Edge".
+Several can fly at once. Your mouse, keyboard and front window stay yours.
+Waking is the one exception: the `front` way brings the sleeping IDE's window to
+the front for one step and gives the front back. The mouse never moves. If you
+work in the same window, SkyWake stops there and answers `user_active`.
 
 The agreement between all parts is [skywake.md](skywake.md). This page is what
 you use and see.
 
 ### Three ways into a window
 
-- `own`: our own hand. On Windows, messages to that window only. On Linux X11,
-  a second pointer and keyboard of our own. The real mouse and keyboard are not
-  used.
-- `direct`: the accessibility service does it. UI Automation on Windows, AT-SPI
-  on Linux. It presses, fills, scrolls and reads back.
+- `own`: our own hand. On Windows, messages to that window only. On a Mac,
+  events for that one app. On Linux X11, a second pointer and keyboard of our
+  own. The real mouse and keyboard are not used.
+- `direct`: the accessibility service does it. UI Automation on Windows,
+  Accessibility on a Mac, AT-SPI on Linux. It presses, fills, scrolls and reads
+  back.
 - `front`: only for waking. SkyWake waits until you pause, brings the window to
   the front for one step, and gives the front back. On GNOME it goes through
   the desktop portal.
 
 `delegator skywake status` shows the ways in their order for this PC. On
-Windows it is `own`, `direct`, `front`. On Linux X11 it is `direct`, `own`,
-`front`. GNOME and Hyprland have no `own`. The helper tries the ways in that
-order, checks the result, and says which one worked. If none does, the answer
-is `no_way`, and nothing was touched. On Windows `direct` also waits for your
-pause, because UI Automation can bring a window to the front for a moment.
+Windows it is `own`, `direct`, `front`. On a Mac and on Linux X11 it is
+`direct`, `own`, `front`. GNOME and Hyprland have no `own`. The helper tries
+the ways in that order, checks the result, and says which one worked. If none
+does, the answer is `no_way`, and nothing was touched. On Windows `direct` also
+waits for your pause, because UI Automation can bring a window to the front for
+a moment.
 
 ### Waking a sleeping IDE
 
@@ -288,9 +290,10 @@ life without warning you.
 
 If an IDE is waiting for you to answer a question in its window (`asks`),
 you get a warning after 5 minutes. For other reasons that don't count as
-failed tries, the warning comes after 30 minutes. An IDE that was awake
-and is silent again for 10 minutes while the task is open is woken again, with
-a fresh sequence.
+failed tries, except `out`, the warning comes after 30 minutes. An IDE that is
+out is different: your delegator is told at once (see "Reasons, and what
+helps"). An IDE that was awake and is silent again for 10 minutes while the
+task is open is woken again, with a fresh sequence.
 
 ### Your IDE's own SkyWake
 
@@ -364,7 +367,7 @@ You allow these once:
 | System | What you allow once |
 | --- | --- |
 | Windows | Nothing extra. PowerShell 5 and UI Automation come with Windows. |
-| macOS | Nothing yet: this copy has no Mac hands, and a Mac hub cannot fly until they are in the tree. |
+| macOS | Nothing extra to install: `osascript` comes with macOS. In System Settings, Privacy & Security, Accessibility, switch on the app that runs the hub. A picture of a window needs Screen Recording; waking and acting do not. |
 | Linux X11 | The accessibility service (AT-SPI), `python3-xlib`, and `xdotool` for the `front` way. |
 | Linux Hyprland | AT-SPI, `hyprctl` and `wtype`. |
 | Linux GNOME Wayland | AT-SPI, `python3-dbus` and GNOME's desktop portal. GNOME asks you once through the portal to allow keyboard control; the permission is remembered in the project's `.delegator/supervision/wake-meta/`. There is no `own` way. |
@@ -401,21 +404,20 @@ reasons".
 | `failed` | Something went wrong. | Run “delegator skywake status”. |
 
 An IDE that is out is left in peace until the day that its window names.
-If the window gives no reset time, SkyWake checks again after 6 hours.
+If the window gives no reset time, SkyWake checks again after 6 hours. Your
+delegator is told at once, with its open tasks, questions and reviews.
 
 ### Limits, said openly
 
 - **WorkBuddy** shows its chat box only when it is started with one option.
   Without it SkyWake finds no chat box and types nothing. It never types blind.
-- **GNOME and Hyprland were tried with simulated answers only.** The GNOME
-  portal helper has not been run against a real portal yet. Neither GNOME nor
-  Hyprland has the `own` way.
-- **This copy has no Mac hands yet.** A Mac hub cannot fly until those hands are
-  in the tree.
+- **The Mac hands, GNOME and Hyprland were tried with simulated answers only.**
+  No IDE has been woken on a real Mac yet. The GNOME portal helper has not been
+  run against a real portal yet. Neither GNOME nor Hyprland has the `own` way.
 - **VS Code and Cursor show "Screen Reader Optimized"** while SkyWake looks at
   them. That is harmless.
 - When animations are switched off in the system, the pointer does not fly on
-  Windows or on Linux, and the step reports `flew` false. **Show me**
+  Windows, Mac or Linux, and the step reports `flew` false. **Show me**
   follows `flew` and `pointerFlown`, so it says what really happened.
 - What an IDE sees through SkyWake goes to that IDE's AI provider. The Team
   page says so, and you can switch SkyWake off for each IDE.

@@ -52,8 +52,7 @@ OpenCode stays awake through `.opencode/plugins/thedelegator.mjs`: on
 
 ## SkyWake 2.0
 
-SkyWake 2.0 is TheDelegator's own hands on Windows and Linux; this copy has no
-Mac hands yet, and a Mac hub cannot fly until they are in the tree. Every IDE
+SkyWake 2.0 is TheDelegator's own hands on Windows, Mac and Linux. Every IDE
 has its own pointer, and your mouse, keyboard and front window stay yours.
 Waking tries SkyWake first and keeps code only for a closed window; **Manual
 only** on **#team** stops waking. What you allow once on each system, and what

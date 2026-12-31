@@ -63,8 +63,7 @@ being built. Its own files stay in `.delegator/`.
 - WorkBuddy's end hook uses `decision: "block"` so a remaining step continues
   the session. OpenCode loads `.opencode/plugins/thedelegator.mjs`, which
   watches mail on `session.idle` and wakes that session in process.
-- SkyWake 2.0 is TheDelegator's own hands on Windows and Linux; this copy has no
-  Mac hands yet, and a Mac hub cannot fly until they are in the tree. Every IDE
+- SkyWake 2.0 is TheDelegator's own hands on Windows, Mac and Linux. Every IDE
   has its own pointer, and your mouse, keyboard and front window stay yours.
   Waking tries SkyWake first and keeps code only for a closed window; **Manual
   only** on **#team** stops waking. The user guide is

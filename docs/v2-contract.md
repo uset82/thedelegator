@@ -249,11 +249,10 @@ when that folder exists.
 
 ## SkyWake 2.0
 
-SkyWake 2.0 is TheDelegator's own hands on Windows and Linux: every IDE has its
-own pointer, your mouse, keyboard and front window stay yours, and waking tries
-SkyWake first with code only as the reserve for a closed window. This copy has
-no Mac hands yet: a Mac hub cannot fly until those hands are in the tree. The
-user guide is [supervisor.md](supervisor.md#skywake-20); the agreement is
+SkyWake 2.0 is TheDelegator's own hands on Windows, Mac and Linux: every IDE has
+its own pointer, your mouse, keyboard and front window stay yours, and waking
+tries SkyWake first with code only as the reserve for a closed window. The user
+guide is [supervisor.md](supervisor.md#skywake-20); the agreement is
 [skywake.md](skywake.md).
 
 The Second Leader watches its own track, reports stuck IDEs, and leaves the
