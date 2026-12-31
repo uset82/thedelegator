@@ -723,9 +723,33 @@ describe("waking an IDE", { concurrency: true }, () => {
       const r = await wake(ctx, { text: second });
       assert.deepEqual([r.ok, world.sent, box.value], [true, [second], ""], late);
     }
-    // Once it is sent, nothing is left to be remembered.
-    box.value = first;
-    assert.equal((await wake(ctx, { text: second })).reason, "draft_waiting");
+    // Once it is sent, nothing is left to be remembered: only a whole line is still ours.
+    box.value = first.slice(0, 40);
+    assert.deepEqual([(await wake(ctx, { text: second })).reason, box.value], ["draft_waiting", first.slice(0, 40)]);
+  });
+
+  test("a whole line of the hub is ours whenever it was written: an IDE that can't send puts it back", async () => {
+    // Measured on 31 December: Antigravity had used up its quota, and a line that was sent long ago stood in its box again. It counted as a draft, so nobody could wake it any more.
+    const form = readFileSync("lib/supervisor.mjs", "utf8").match(/const dutyText = `([^`]+)`/)[1];
+    const hub = (duty, who = "opencode") => buildSafeWakeText(who, form.replaceAll("${who}", who).replace("${dutyLabel}", duty));
+    const next = hub("SW20-07");
+    for (const line of [hub("answer Claude Code"), hub("SW20-01 (review SW20-01 by ZCode)"), hub("do what the user said: “fix [this] first. Then the logo”"), LINE]) {
+      const world = desktop([chat({}, line)]);
+      const r = await wake(team(world), { text: next });
+      assert.deepEqual([r.ok, r.sent, world.sent, world.steps().map((j) => j.do)], [true, true, [line], ["click"]], "any of them wakes it, so it is only sent");
+    }
+    // Two of them at once, or no Send button: the new line takes their place.
+    const old = hub("answer Claude Code");
+    for (const world of [desktop([chat({}, hub("SW20-01") + old)]), desktop([windowWith("OpenCode", "OpenCode", [control("field", "Ask anything...", { value: old })])])]) {
+      const r = await wake(team(world), { text: next });
+      assert.deepEqual([r.sent, world.sent, world.steps("type")[0].text], [true, [next], next]);
+    }
+    // The user's words beside it, a piece of it, or a line for somebody else: a draft.
+    for (const mine of [`${old} and the logo`, `please ${old}`, `${old} and ${old}`, `${old.slice(0, 70)} the logo first ${old}`, old.slice(0, -5), old.slice(5), hub("answer Claude Code", "vsc"), old.replace("agent \"opencode\"", "agent \"vsc\""), hub("x".repeat(200))]) {
+      const world = desktop([chat({}, mine)]);
+      const r = await wake(team(world), { text: next });
+      assert.deepEqual([r.reason, world.windows[0].controls[0].value, world.steps()], ["draft_waiting", mine, []]);
+    }
   });
 
   test("an older line of ours that shows up beside the new one is taken back with it", async () => {
