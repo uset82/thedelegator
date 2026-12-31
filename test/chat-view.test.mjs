@@ -1481,3 +1481,32 @@ test("a full stop stands between the wake line and its help", (t) => {
   assert.equal(expanded.children[0].children[0], "Your half-written text stands in its chat box.");
   assert.equal(open.find((n) => n.attributes?.class === "wake-help")?.textContent, "Send it or clear it.");
 });
+
+test("a sign of life newer than the last try beats that try", () => {
+  const cases = [
+    ["antigravity", { state: "deferred", reason: "no_chat_box", at: "2026-12-31T20:03:35Z" }, { state: "listening", at: "2026-12-31T21:19:36Z" }, { state: "ready", say: "Listening. It reads its messages by itself", help: null }],
+    ["zcode", { state: "deferred", reason: "busy", at: "2026-12-31T21:13:55Z" }, { state: "working", at: "2026-12-31T21:16:50Z" }, { state: "working", say: "At work. It gets the message after that", help: null }],
+    ["workbuddy", { state: "sent", at: "2026-12-31T20:21:07Z" }, { state: "idle", at: "2026-12-31T21:12:08Z" }, { state: "ready", say: "Can be woken", help: null }],
+    ["vsc", { state: "failed", reason: "no_chat_box", at: "2026-12-31T21:18:03Z" }, { state: "idle", at: "2026-12-31T20:46:12Z" }, null],
+    ["opencode", { state: "failed", reason: "no_chat_box", at: "2027-01-01T00:25:39Z" }, { state: "closed", at: "2027-01-01T00:07:05Z" }, null],
+    ["out-back", { state: "deferred", reason: "out", until: "2027-01-04T10:00:00Z", at: "2026-12-31T20:00:00Z" }, { state: "idle", at: "2026-12-31T21:00:00Z" }, { state: "ready", say: "Can be woken", help: null }],
+  ];
+  for (const [name, wake, sign, want] of cases) {
+    const answer = wakeAnswerOf(wake, "skywake", sign);
+    if (want) assert.deepEqual(answer, want, name);
+    else assert.deepEqual(answer, wakeAnswerOf(wake, "skywake"), `${name} stays as today`);
+  }
+  assert.deepEqual(wakeAnswerOf({ state: "failed", reason: "no_chat_box", at: "2026-12-31T20:00:00Z" }, "off", { state: "listening", at: "2026-12-31T21:00:00Z" }), { state: "manual", say: "Nobody wakes it. You chose that", help: null }, "manual still comes first");
+});
+
+test("the Team card uses the member's sign of life against its last try", async (t) => {
+  const project = makeProject(t, { manifest: led, repo: true });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const tryAt = new Date(Date.now() - 60 * 60_000).toISOString();
+  writeWakeRecord(ctx, "ada", { state: "failed", reason: "no_chat_box", detail: "No chat box.", at: tryAt, sentAt: tryAt, tier: "skywake", mode: "skywake", nextTryAt: new Date(Date.now() - 30 * 60_000).toISOString() });
+  noteWindow(ctx, { agent: "ada", turn: "listening", now: Date.now() - 60_000 });
+  const hub = await startHub(t, project);
+  const res = await hub.call("GET", "/api/chat");
+  const ada = res.json.team.members.find((m) => m.name === "ada");
+  assert.deepEqual(ada.wakeAnswer, { state: "ready", say: "Listening. It reads its messages by itself", help: null });
+});
