@@ -1342,14 +1342,36 @@ test("SW20-04: SkyWake first; pure code only as the reserve; never a hidden copy
   assert.equal(httpCalls[0].url, "http://127.0.0.1:4096/session/ses_sw20/prompt_async");
   assert.equal(opencodeSpawn, 0, "the local server route never falls back to a hidden CLI process");
 
-  // 9) Codex keeps its own way: the engine is not used for it.
-  let engineTouched = false;
+  // 9) Codex takes the same way as all others: SkyWake first; wakeCodex only as reserve when closed with permission.
+  const codexCalls = [];
   const codexManifest = { ...manifest, agents: { ...manifest.agents, codex: { role: "builder", branch: "feat/codex", ide: "codex", owns: ["cx/**"] } } };
   grantConsent({ ...ctx, agent: "codex", connector: CODEX_CONNECTOR, threadId: "thread-codex" });
-  const fakeConnect = () => Object.assign(new EventEmitter(), { startTurn: async () => ({ turnId: "cx-1" }), close: async () => {} });
-  const codexRes = await wake({ ...ctx, manifest: codexManifest }, "codex", { engine: pretendEngine({ skywakeFly: async () => ((engineTouched = true), { ok: true }) }), connect: fakeConnect });
-  assert.deepEqual(codexRes, { agent: "codex", turnId: "cx-1" });
-  assert.equal(engineTouched, false, "Codex uses codex-app-server, not SkyWake");
+  const codexStarts = [];
+  const fakeConnect = () => Object.assign(new EventEmitter(), { startTurn: async (req) => (codexStarts.push(req), { turnId: "cx-1" }), close: async () => {} });
+  const codexOpenEngine = pretendEngine({
+    skywakeFly: async (_c, opts) => {
+      codexCalls.push(opts.mode);
+      return { ok: true, sent: true, flew: true, pointerFlown: true, way: "direct", detail: "Wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
+    },
+  });
+  const codexOpenRes = await wake({ ...ctx, manifest: codexManifest }, "codex", { engine: codexOpenEngine, connect: fakeConnect, now: at + 70 });
+  assert.equal(codexOpenRes.ok, true);
+  assert.equal(codexOpenRes.tier, "skywake");
+  assert.deepEqual(codexCalls, ["wake"], "Codex tries SkyWake first when its window is open");
+  assert.equal(codexStarts.length, 0, "wakeCodex is not called while Codex's window is open");
+
+  const codexClosedEngine = pretendEngine({
+    skywakeFly: async (_c, opts) => {
+      codexCalls.push(opts.mode);
+      return { ok: false, sent: false, reason: "window_closed", detail: "No Codex window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: false };
+    },
+  });
+  const codexRes = await wake({ ...ctx, manifest: codexManifest }, "codex", { engine: codexClosedEngine, connect: fakeConnect, now: at + 80 });
+  assert.equal(codexRes.ok, true);
+  assert.equal(codexRes.state, "sent");
+  assert.equal(codexRes.turnId, "cx-1");
+  assert.equal(codexRes.connector, CODEX_CONNECTOR);
+  assert.equal(codexStarts.length, 1, "wakeCodex runs as reserve when windowOpen === false and permission was granted");
 });
 
 test("SW20-04: the lock holds only while one try runs and is always released; busy means try again soon", async (t) => {
@@ -2424,4 +2446,318 @@ test("SW20-19: after the builder delivers again there is no more wake for the ol
   const later = await pulseIdleAgents({ ...p.now(), now: t0 + WAKE_SCHEDULE_MS[0] + 1000, graceMs: 15_000, engine: pretendEngine() });
   assert.equal(later.woken.some((w) => w.agent === "ada"), false, "no more wake for the old changes");
   assert.deepEqual(readWakeRecord(p.ctx, "ada"), rec, "the old wake record is left as it was");
+});
+
+// ── SW20-33: Codex via SkyWake first, handover after 3 fails, and `out` ──────
+
+test("SW20-33 p2: Codex goes through SkyWake first; wakeCodex is reserve only when windowOpen === false with start permission; dryRun, demo, canWake and off match all others", async (t) => {
+  const manifest = realLikeTeam();
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest };
+  const t0 = 1_900_000_000_000;
+
+  // Without start permission: Codex is still wakeable by SkyWake (like all other IDEs).
+  assert.equal(canWake(ctx, "codex"), true, "canWake follows Auto-Wake for Codex without special start permission");
+
+  const calls = [];
+  let flyAnswer = { ok: true, sent: true, flew: true, pointerFlown: true, way: "direct", detail: "Wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
+  const engine = pretendEngine({
+    skywakeFly: async (_c, opts) => {
+      calls.push({ agent: opts.agent, ide: opts.ide, mode: opts.mode });
+      return { ...flyAnswer, sent: opts.mode === "wake" ? flyAnswer.sent : false, flew: opts.mode === "look" ? false : flyAnswer.flew };
+    },
+  });
+  let connectCount = 0;
+  const fakeConnect = () => Object.assign(new EventEmitter(), {
+    startTurn: async (req) => (connectCount++, { turnId: `cx-${connectCount}`, threadId: req.threadId }),
+    close: async () => {},
+  });
+
+  // dryRun and demo go through SkyWake, not wakeCodex.
+  const dry = await wake(ctx, "codex", { engine, dryRun: true, connect: fakeConnect, now: t0 });
+  assert.equal(dry.ok, true);
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.tier, "skywake");
+  const demo = await wake(ctx, "codex", { engine, demo: true, connect: fakeConnect, now: t0 + 1 });
+  assert.equal(demo.ok, true);
+  assert.equal(demo.demo, true);
+  assert.equal(demo.flew, true);
+  assert.deepEqual(calls.map((c) => c.mode), ["look", "demo"]);
+  assert.equal(connectCount, 0);
+
+  // Live wake with open window uses SkyWake first.
+  const sent = await wake(ctx, "codex", { engine, connect: fakeConnect, now: t0 + 2, dutyKey: "d:cx1", taskId: "C1" });
+  assert.equal(sent.ok, true);
+  assert.equal(sent.state, "sent");
+  assert.equal(sent.tier, "skywake");
+  assert.equal(calls.at(-1).mode, "wake");
+  assert.equal(connectCount, 0);
+
+  // Closed window WITHOUT start permission: returns window_closed, never throws "You haven't allowed Codex".
+  flyAnswer = { ok: false, sent: false, flew: false, pointerFlown: false, reason: "window_closed", detail: "No Codex window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: false };
+  const noPerm = await wake(ctx, "codex", { engine, connect: fakeConnect, now: t0 + 3, dutyKey: "d:cx2", taskId: "C1" });
+  assert.equal(noPerm.ok, false);
+  assert.equal(noPerm.state, "failed");
+  assert.equal(noPerm.reason, "window_closed");
+  assert.doesNotMatch(noPerm.detail, /haven't allowed/i);
+  assert.equal(connectCount, 0);
+
+  // With start permission granted: open window failure does NOT invoke wakeCodex; closed window DOES.
+  grantConsent({ ...ctx, agent: "codex", connector: CODEX_CONNECTOR, threadId: "thread-cx-2" });
+  flyAnswer = { ok: false, sent: false, flew: false, pointerFlown: false, reason: "no_chat_box", detail: "Its chat box wasn't found", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
+  const stillOpen = await wake(ctx, "codex", { engine, connect: fakeConnect, now: t0 + 4, dutyKey: "d:cx3", taskId: "C1" });
+  assert.equal(stillOpen.ok, false);
+  assert.equal(stillOpen.reason, "no_chat_box");
+  assert.equal(connectCount, 0, "wakeCodex never runs when windowOpen !== false");
+
+  flyAnswer = { ok: false, sent: false, flew: false, pointerFlown: false, reason: "window_closed", detail: "No Codex window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: false };
+  const reserve = await wake(ctx, "codex", { engine, connect: fakeConnect, now: t0 + 5, dutyKey: "d:cx4", taskId: "C1" });
+  assert.equal(reserve.ok, true);
+  assert.equal(reserve.state, "sent");
+  assert.equal(reserve.tier, "pure-code");
+  assert.equal(reserve.connector, CODEX_CONNECTOR);
+  assert.equal(reserve.turnId, "cx-1");
+  assert.equal(connectCount, 1);
+
+  // "Manual only" stays as it is.
+  setWakeMode({ ...ctx, agent: "codex", mode: "off" });
+  assert.equal(canWake(ctx, "codex"), false);
+  await assert.rejects(wake(ctx, "codex", { engine, connect: fakeConnect, now: t0 + 6 }), /haven't allowed/i);
+});
+
+test("SW20-33 p3: after three failed tries an owed answer (including lead-asked and private chat) or review moves to the lead once, stops calling that IDE, and leaves assigned work with it", async (t) => {
+  const failEngine = pretendEngine({
+    skywakeFly: async () => ({ ok: false, sent: false, reason: "no_chat_box", detail: "Its chat box wasn't found", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true }),
+  });
+  const failThreeTimes = async (p, startAt) => {
+    const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 15_000, engine: failEngine });
+    await run(startAt);
+    await run(startAt + WAKE_SCHEDULE_MS[0]);
+    const thirdAt = startAt + WAKE_SCHEDULE_MS[0] + WAKE_SCHEDULE_MS[1];
+    await run(thirdAt);
+    return { run, thirdAt };
+  };
+
+  // 1) Builder asks another builder: after 3 failed tries, moves to the lead once; no further wakes.
+  {
+    const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+    noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+    noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working" });
+    const q = p.say("grace", "Which page comes first?", { to: ["ada"], type: "question" });
+    const t0 = Date.now() + 60_000;
+    const { run, thirdAt } = await failThreeTimes(p, t0);
+
+    const moved = p.said("moved");
+    assert.equal(moved.length, 1, "question is handed over once");
+    assert.deepEqual(moved[0].metadata.handover, { message: q.id, from: "ada", to: "linus" });
+    assert.equal(p.said("warning").length, 1, "user gets one warning, not one per try");
+    assert.equal(stepsFor(p.look(), "ada").some((s) => s.messageId === q.id), false, "ada no longer owes the answer");
+    assert.equal(stepsFor(p.look(), "linus").some((s) => s.messageId === q.id), true, "the lead owes the answer now");
+
+    // Later pulses never wake ada for that duty again and never add another warning.
+    const fourth = await run(thirdAt + WAKE_SCHEDULE_MS[2] + 60_000);
+    const fifth = await run(thirdAt + WAKE_SCHEDULE_MS[2] + 30 * 60_000);
+    assert.equal(fourth.woken.some((w) => w.agent === "ada"), false);
+    assert.equal(fifth.woken.some((w) => w.agent === "ada"), false);
+    assert.equal(p.said("moved").length, 1);
+    assert.equal(p.said("warning").length, 1);
+  }
+
+  // 2) Lead asks a builder (the case where passOn line 154 only wrote "unseen"): still hands over and stops calling.
+  {
+    const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+    noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+    noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working" });
+    const q = p.say("linus", "@ada is the fix ready?", { to: ["ada"], type: "question" });
+    const t0 = Date.now() + 60_000;
+    const { run, thirdAt } = await failThreeTimes(p, t0);
+
+    const moved = p.said("moved");
+    assert.equal(moved.length, 1, "lead-asked question is handed over instead of stuck in unseen");
+    assert.deepEqual(moved[0].metadata.handover, { message: q.id, from: "ada", to: "linus" });
+    assert.equal(stepsFor(p.look(), "ada").some((s) => s.messageId === q.id), false, "ada no longer owes the lead's question");
+    const later = await run(thirdAt + 30 * 60_000);
+    assert.equal(later.woken.some((w) => w.agent === "ada"), false, "ada is not called again");
+    assert.equal(p.said("warning").length, 1);
+  }
+
+  // 3) Private-chat question (the other half of passOn line 154): hands over to lead and stops calling.
+  {
+    const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+    noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+    noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working" });
+    const q = p.say("grace", "Side-chat question for Ada?", { to: ["ada"], type: "question", chat: "ada" });
+    const t0 = Date.now() + 60_000;
+    const { run, thirdAt } = await failThreeTimes(p, t0);
+
+    const moved = p.said("moved");
+    assert.equal(moved.length, 1, "private-chat question moves to the lead");
+    assert.deepEqual(moved[0].metadata.handover, { message: q.id, from: "ada", to: "linus" });
+    assert.equal(stepsFor(p.look(), "ada").some((s) => s.messageId === q.id), false);
+    assert.equal((await run(thirdAt + 30 * 60_000)).woken.some((w) => w.agent === "ada"), false);
+  }
+
+  // 4) Owed review moves to the lead after 3 failed tries; original reviewer is not called again.
+  {
+    const p = team(t, { repo: true, agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+    noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+    noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working" });
+    const sha = git(p.root, "rev-parse", "HEAD");
+    assignTask({ ...p.now(), sender: "linus", receiver: "grace", taskId: "R1", content: "Write docs", reviewer: "ada" });
+    const { deliveryId } = deliverAssignment({ ...p.now(), agent: "grace", taskId: "R1", sha, tests: { result: "passed" } });
+    const t0 = Date.now() + 60_000;
+    const { run, thirdAt } = await failThreeTimes(p, t0);
+
+    const moved = p.said("moved");
+    assert.equal(moved.length, 1, "review moves to the lead once");
+    assert.deepEqual(moved[0].metadata.handover, { delivery: deliveryId, from: "ada", to: "linus" });
+    assert.equal(p.said("warning").length, 1);
+    assert.equal(stepsFor(p.look(), "ada").some((s) => s.kind === "review"), false, "ada no longer owes the review");
+    assert.equal(stepsFor(p.look(), "linus").some((s) => s.kind === "review" && s.deliveryId === deliveryId), true, "the lead owes the review now");
+    assert.equal((await run(thirdAt + 30 * 60_000)).woken.some((w) => w.agent === "ada"), false);
+  }
+
+  // 5) Assigned work stays with the IDE as today (never auto-handed-over, retries continue).
+  {
+    const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+    noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+    noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working" });
+    assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W9", content: "Stay with Ada" });
+    const t0 = Date.now() + 60_000;
+    const { run, thirdAt } = await failThreeTimes(p, t0);
+
+    assert.equal(p.said("moved").length, 0, "assigned work is not handed over");
+    assert.equal(p.said("warning").length, 1);
+    assert.equal(stepsFor(p.look(), "ada")[0]?.taskId, "W9");
+    const fourth = await run(thirdAt + WAKE_SCHEDULE_MS[2]);
+    assert.equal(fourth.woken.some((w) => w.agent === "ada"), true, "assigned work still retries on schedule");
+    assert.equal(p.said("warning").length, 1, "still only one warning");
+  }
+});
+
+test("SW20-33 p4: reason 'out' does not count as a failed try, keeps until beside nextTryAt (or 6h without a day), notifies the lead once with open tasks and questions, and 'asks' keeps its detail", async (t) => {
+  assert.equal(DEFERRED_RETRY_MS.out, 6 * 60 * 60_000, "without a reset day, out looks again every six hours");
+
+  // 1) Out WITH an explicit reset ISO timestamp (`until`).
+  {
+    const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+    noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+    noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working" });
+    assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W1", content: "Build feature" });
+    p.say("grace", "Which icon goes on top?", { to: ["ada"], type: "question" });
+
+    const t0 = Date.now() + 60_000;
+    const resetAt = new Date(t0 + 3 * 24 * 60 * 60_000 + 2 * 60 * 60_000).toISOString();
+    let calls = 0;
+    const engine = pretendEngine({
+      skywakeFly: async () => {
+        calls++;
+        return { ok: false, sent: false, reason: "out", detail: "resets in 3 days and 2 hours", until: resetAt, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true };
+      },
+    });
+    const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 15_000, engine });
+
+    const first = await run(t0);
+    assert.equal(first.woken.length, 1);
+    assert.equal(first.woken[0].state, "deferred");
+    assert.equal(first.woken[0].reason, "out");
+    assert.equal(first.woken[0].until, resetAt);
+    assert.equal(first.woken[0].failedTries, 0, "out never counts as a failed try");
+    assert.equal(first.woken[0].tries, 0);
+    assert.equal(first.woken[0].nextTryAt, resetAt, "next try is scheduled at until");
+
+    const rec = readWakeRecord(p.ctx, "ada");
+    assert.equal(rec.state, "deferred");
+    assert.equal(rec.reason, "out");
+    assert.equal(rec.until, resetAt, "until is kept on the wake record beside nextTryAt");
+    assert.equal(rec.nextTryAt, resetAt);
+    assert.equal(rec.failedTries, 0);
+
+    // Lead hears it once: who is out, until when, and which open tasks & questions it has.
+    const notices = p.said("warning");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].receiver, "linus", "sent to the lead");
+    assert.equal(notices[0].metadata.reason, "out");
+    assert.equal(notices[0].metadata.until, resetAt);
+    assert.match(notices[0].content, /ada.*is out until /i);
+    assert.ok(notices[0].content.includes(resetAt));
+    assert.match(notices[0].content, /W1/);
+    assert.match(notices[0].content, /Grace/);
+
+    // Not called again before `until`, even if another task is assigned.
+    assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "W2", content: "Another task" });
+    assert.equal((await run(t0 + 60 * 60_000)).woken.length, 0);
+    assert.equal((await run(Date.parse(resetAt) - 1)).woken.length, 0);
+    assert.equal(calls, 1);
+    assert.equal(p.said("warning").length, 1, "lead hears it once");
+
+    // At `until`, SkyWake looks again (and still does not spam the lead a second time if still out).
+    assert.equal((await run(Date.parse(resetAt))).woken.length, 1);
+    assert.equal(calls, 2);
+    assert.equal(p.said("warning").length, 1, "still only one out notice to the lead");
+  }
+
+  // 2) Out WITHOUT a reset day (`until: null`): looks again every 6 hours, lead notified once, no 30m blocked spam.
+  {
+    const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+    noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+    noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working" });
+    assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "B1", content: "Check balance" });
+
+    const t0 = Date.now() + 60_000;
+    let modeOut = true;
+    let calls = 0;
+    const engine = pretendEngine({
+      skywakeFly: async () => {
+        calls++;
+        if (modeOut) {
+          return { ok: false, sent: false, reason: "out", detail: "No balance available", until: null, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true };
+        }
+        return { ok: true, sent: true, flew: true, pointerFlown: true, way: "direct", detail: "Wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true };
+      },
+    });
+    const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 15_000, engine });
+
+    await run(t0);
+    const rec = readWakeRecord(p.ctx, "ada");
+    assert.equal(rec.until, null);
+    assert.equal(rec.failedTries, 0);
+    assert.equal(rec.nextTryAt, new Date(t0 + DEFERRED_RETRY_MS.out).toISOString(), "without until, next try is 6 hours later");
+    assert.equal(p.said("warning").length, 1);
+    assert.equal(p.said("warning")[0].receiver, "linus");
+    assert.match(p.said("warning")[0].content, /ada.*is out.*No balance available.*6 hours/i);
+    assert.match(p.said("warning")[0].content, /B1/);
+
+    assert.equal((await run(t0 + 35 * 60_000)).woken.length, 0);
+    assert.equal((await run(t0 + DEFERRED_RETRY_MS.out - 1)).woken.length, 0);
+    assert.equal(calls, 1);
+
+    // At 6 hours, it looks again; still out -> no second notice, no 30m blocked warning.
+    await run(t0 + DEFERRED_RETRY_MS.out);
+    assert.equal(calls, 2);
+    assert.equal(p.said("warning").length, 1, "still only one notice to the lead");
+
+    // Once topped up and woken successfully, until is cleared.
+    modeOut = false;
+    await run(t0 + 2 * DEFERRED_RETRY_MS.out);
+    assert.equal(readWakeRecord(p.ctx, "ada").state, "sent");
+    assert.equal(readWakeRecord(p.ctx, "ada").until, null);
+  }
+
+  // 3) Reason 'asks' stays non-counting and preserves the core's question detail in the wake record.
+  {
+    const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
+    const ctx = { ...p.now() };
+    const detail = 'It asks "Send message?" ("Send message", "Clear queue", "Close"). Answer it in its window.';
+    const res = await wake(ctx, "ada", {
+      engine: pretendEngine({ skywakeFly: async () => ({ ok: false, sent: false, reason: "asks", detail, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true }) }),
+      now: Date.now() + 60_000,
+      dutyKey: "d:asks",
+      taskId: "A1",
+    });
+    assert.equal(res.state, "deferred");
+    assert.equal(res.reason, "asks");
+    assert.equal(res.failedTries, 0);
+    assert.equal(readWakeRecord(ctx, "ada").detail, detail);
+  }
 });
