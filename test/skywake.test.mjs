@@ -401,7 +401,7 @@ describe("waking an IDE", { concurrency: true }, () => {
   test("no window, no chat box or half-written text: nothing is typed, and it says which", async () => {
     const closed = desktop([windowWith("msedge", "OpenCode docs", [])]);
     let r = await wake(team(closed));
-    assert.deepEqual([r.ok, r.reason, r.windowOpen, closed.jobs.length], [false, "window_closed", false, 1]);
+    assert.deepEqual([r.ok, r.reason, r.windowOpen, closed.jobs.slice(0, 3).map((j) => j.mode)], [false, "window_closed", false, ["windows", "open", "windows"]]);
 
     const settings = desktop([windowWith("OpenCode", "OpenCode", [control("field", "Search settings"), control("button", "Save")])]);
     r = await wake(team(settings));
@@ -457,7 +457,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     sentAgo(ctx, 16);
     for (let i = 0; i < 3; i++) r = await again();
     assert.deepEqual([r.ok, r.sent, r.reason, r.windowOpen, world.sent.length], [false, false, "not_sent", true, 1], "a whole night doesn't fill its queue");
-    assert.match(r.detail, /^The line of \d\d:\d\d waits in its queue\. Its button still says “Stop”, and nothing was heard from it since\. It may be asking you something\.$/);
+    assert.match(r.detail, /^The line of \d\d:\d\d waits in its queue\. Its button still says “Stop”, and nothing was heard from it since\. No question was recognised in its window\. Look what it is doing\.$/);
     assert.equal(REASONS.not_sent.counts, true, "so the user hears of it after three tries");
     // Its turn is over, whatever became of the line.
     button.name = "Send";
@@ -482,7 +482,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     heardAgo(20);
     let r = await again();
     assert.deepEqual([r.reason, world.sent], ["not_sent", [LINE]]);
-    assert.match(r.detail, /^The line of \d\d:\d\d went into its queue\. Its button still says “Stop”, and nothing was heard from it since \d\d:\d\d\. It may be asking you something\.$/);
+    assert.match(r.detail, /^The line of \d\d:\d\d went into its queue\. Its button still says “Stop”, and nothing was heard from it since \d\d:\d\d\. No question was recognised in its window\. Look what it is doing\.$/);
     heardAgo(5);
     r = await again();
     assert.deepEqual([r.reason, world.sent], ["busy", [LINE]]);
@@ -563,7 +563,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     sentAgo(ctx, 16);
     r = await again();
     assert.deepEqual([r.reason, world.sent], ["not_sent", [LINE]]);
-    assert.match(r.detail, /^It began with the line of \d\d:\d\d\. Its button still says “Stop”, and nothing was heard from it since\. It may be asking you something\.$/);
+    assert.match(r.detail, /^It began with the line of \d\d:\d\d\. Its button still says “Stop”, and nothing was heard from it since\. No question was recognised in its window\. Look what it is doing\.$/);
     // An older line of ours still stands in its box and goes out in place of the new one. So the new one wasn't sent yet.
     button.name = "Send";
     box.value = LINE;
@@ -732,7 +732,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     world.jobs.length = 0;
     for (const mode of ["wake", "look"]) {
       const r = await fly({ mode });
-      assert.deepEqual([r.ok, r.reason, r.windowOpen, world.steps().length], [false, "no_chat_box", true, 0]);
+      assert.deepEqual([r.ok, r.reason, r.windowOpen, world.steps().length], [false, "asks", true, 0]);
       assert.equal(r.detail, "It asks “Send message?” in front of its chat box, so nothing was typed. Answer it in its window.");
     }
     assert.deepEqual([box.value, world.sent], ["please fix the log", []]);
@@ -1104,7 +1104,7 @@ describe("waking an IDE", { concurrency: true }, () => {
   test("another project's editor is never written to", async () => {
     const world = desktop([windowWith("Code", "shop - Visual Studio Code", [control("field", "Ask Grok.")])]);
     const r = await skywakeFly(team(world), { agent: "vsc", ide: "vscode" });
-    assert.deepEqual([r.reason, r.windowOpen, world.jobs.length], ["window_closed", false, 1]);
+    assert.deepEqual([r.reason, r.windowOpen, world.jobs.filter((j) => !["windows", "open"].includes(j.mode))], ["window_closed", false, []]);
   });
 
   test("an IDE nobody knows is an answer, not an error", async () => {
@@ -1129,6 +1129,157 @@ describe("waking an IDE", { concurrency: true }, () => {
   });
 });
 
+describe("an IDE that isn't at hand", { concurrency: true }, () => {
+  const wake = (ctx, more = {}) => skywakeFly(ctx, { agent: "opencode", ide: "opencode", ...more });
+  /** A desktop where a program opens its window when it is started. `windows` stays the list that the hands see. */
+  const opening = (win, windows = []) => {
+    const world = desktop(windows, { answer: (job) => (job.mode === "open" ? (win && windows.push(win), { ok: Boolean(win), reason: win ? null : "window_closed", detail: "", started: true, frontStayed: true }) : null) });
+    return world;
+  };
+  const opens = (world) => world.jobs.filter((j) => j.mode === "open");
+
+  test("a closed IDE is opened once, and then it gets its line", async () => {
+    const world = opening(chat());
+    const ctx = team(world);
+    for (const mode of ["look", "demo"]) {
+      const r = await wake(ctx, { mode });
+      assert.deepEqual([r.reason, r.windowOpen, opens(world).length], ["window_closed", false, 0], `${mode} opens nothing`);
+    }
+    let r = await wake(ctx);
+    assert.deepEqual([r.ok, r.sent, r.windowOpen, world.sent], [true, true, true, [LINE]]);
+    const [{ program, args, target, waitMs }] = opens(world);
+    assert.deepEqual([typeof program, args, target, waitMs, world.limits.open], ["string", [], null, 40_000, 45_000]);
+    // The user closed it again. Nobody starts it a second time within 15 minutes.
+    world.windows.length = 0;
+    r = await wake(ctx);
+    assert.deepEqual([r.reason, r.windowOpen, opens(world).length], ["window_closed", false, 1]);
+    assert.match(r.detail, /^It was started at \d\d:\d\d/);
+  });
+
+  test("an editor is opened with this project's folder", async () => {
+    const windows = [windowWith("Code", "notes - shop - Visual Studio Code", [control("field", "Ask Grok...")])];
+    const world = desktop(windows, { answer: (job) => (job.mode === "open" ? (windows.push(windowWith("Code", `${basename(ctx.repoRoot)} - Visual Studio Code`, [control("field", "Ask Grok..."), control("button", "Send", { place: [745, 605, 30, 30] })])), { ok: true, started: true, frontStayed: true }) : null) });
+    const ctx = team(world);
+    const r = await skywakeFly(ctx, { agent: "vsc", ide: "vscode" });
+    assert.deepEqual([r.ok, opens(world)[0].target, world.steps("type").map((j) => j.window)], [true, ctx.repoRoot, [windows[1].window]]);
+    assert.equal(windows[0].controls[0].value, "", "the other project's window stays as it is");
+  });
+
+  test("a window that was just opened may show its chat late", async () => {
+    let looks = 0;
+    const late = chat();
+    const [box, button] = late.controls.splice(0);
+    const world = opening(late);
+    const ask = world.helper.ask;
+    world.helper.ask = (job, more) => {
+      if (job.mode === "look" && ++looks === 7) late.controls.push(box, button);
+      return ask(job, more);
+    };
+    assert.deepEqual([(await wake(team(world))).ok, world.sent], [true, [LINE]]);
+    // One that was open before gets no such time.
+    looks = 0;
+    const [there] = [chat()].map((w) => ((w.controls = []), w));
+    const r = await wake(team(desktop([there])));
+    assert.deepEqual([r.reason, r.sent], ["no_chat_box", false]);
+  });
+
+  /** ZCode with another project's chat, and this project with its newest chat in the list at the side. */
+  const zcodeWith = (ctx, { value = "", button = "Send" } = {}) => {
+    const project = basename(ctx.repoRoot);
+    const head = control("button", "shop · main", { place: [285, 17, 28, 28] });
+    const box = control("field", "Ask for follow-up changes", { value });
+    const [mine, chatOf] = [control("button", project, { place: [16, 249, 150, 32] }), control("item", "Newest chat", { place: [16, 285, 248, 30] })];
+    const open = () => ((head.name = `${project} · main`), (box.value = ""));
+    chatOf.clicked = open;
+    return windowWith("ZCode", "ZCode", [control("button", "shop", { place: [16, 421, 150, 32] }), mine, chatOf, head, box, control("button", button, { place: [745, 605, 30, 30] })]);
+  };
+  const flyZcode = (ctx, more = {}) => skywakeFly(ctx, { agent: "zcode", ide: "zcode", ...more });
+  const LINE_Z = buildSafeWakeText("zcode");
+
+  test("another project's chat is open: this project's is opened first, and only then the line goes in", async () => {
+    const world = desktop([]);
+    const ctx = team(world);
+    world.windows.push(zcodeWith(ctx));
+    const r = await flyZcode(ctx);
+    assert.deepEqual([r.ok, r.sent, world.sent], [true, true, [LINE_Z]]);
+    const did = world.jobs.filter((j) => j.mode === "step").map((j) => `${j.do} ${j.control.name}`);
+    assert.equal(did.at(-1), "type Ask for follow-up changes");
+    assert.ok(did.includes("click Newest chat"), did.join(", "));
+    assert.ok(world.steps("click").every((j) => !j.ways.includes("front")), "no press takes the front");
+  });
+
+  test("half-written text in the other chat, or work that goes on there: nothing is pressed", async () => {
+    for (const [more, reason, words] of [
+      [{ value: "please fix the log" }, "draft_waiting", /half-written text in the chat that is open, and that one isn't/],
+      [{ button: "Stop" }, "busy", /^It works in another chat right now: its button says “Stop”\.$/],
+    ]) {
+      const world = desktop([]);
+      const ctx = team(world);
+      world.windows.push(zcodeWith(ctx, more));
+      const r = await flyZcode(ctx);
+      assert.deepEqual([r.ok, r.reason, world.steps().length], [false, reason, 0]);
+      assert.match(r.detail, words);
+    }
+    // A box that can't be read may hold such a text too.
+    const world = desktop([]);
+    const ctx = team(world);
+    world.windows.push(zcodeWith(ctx, { value: null }));
+    const r = await flyZcode(ctx);
+    assert.deepEqual([r.reason, world.steps().length], ["failed", 0]);
+  });
+
+  test("the user comes into that window while its chat is looked for: it ends there, with that reason", async () => {
+    const world = desktop([], { answer: (job) => (job.do === "click" ? { ok: false, reason: "user_active", detail: "The user is in this window." } : null) });
+    const ctx = team(world);
+    world.windows.push(zcodeWith(ctx));
+    const r = await flyZcode(ctx);
+    assert.deepEqual([r.reason, world.steps("click").length, world.steps("type").length], ["user_active", 1, 0]);
+  });
+
+  test("what its window asks comes first, also while a Stop button stands there", async () => {
+    const world = desktop([chat()]);
+    const [, button] = world.windows[0].controls;
+    world.windows[0].controls.push(
+      control("group", "Allow this command?", { place: [60, 380, 600, 160] }),
+      control("button", "Allow once", { place: [80, 480, 120, 30] }),
+      control("button", "Deny", { place: [220, 480, 120, 30] }),
+    );
+    const ctx = team(world);
+    for (const name of ["Send", "Stop"]) {
+      button.name = name;
+      for (const more of [{}, { evenBusy: true }, { mode: "look" }]) {
+        const r = await wake(ctx, more);
+        assert.deepEqual([r.ok, r.reason, r.sent], [false, "asks", false], `${name} ${JSON.stringify(more)}`);
+        assert.equal(r.detail, "It asks “Allow this command?” with “Allow once”, “Deny”, so nothing was typed. Answer it in its window.");
+      }
+    }
+    assert.deepEqual([world.steps().length, REASONS.asks.counts], [0, false], "nobody presses anything");
+    // It stands there instead of the chat box.
+    world.windows[0].controls.splice(0, 2);
+    assert.equal((await wake(ctx)).reason, "asks");
+  });
+
+  test("an IDE that has reached its limit gets no line until it can go on", async () => {
+    const world = desktop([chat()]);
+    const notice = control("text", "resets in 3 days and 22 hours", { place: [60, 570, 300, 20] });
+    world.windows[0].controls.push(notice);
+    const ctx = team(world);
+    let r = await wake(ctx);
+    assert.deepEqual([r.ok, r.reason, r.sent, world.steps().length, REASONS.out.counts], [false, "out", false, 0, false]);
+    assert.equal(r.detail, "OpenCode has reached its limit: “resets in 3 days and 22 hours”.");
+    assert.ok(Math.abs(Date.parse(r.until) - Date.now() - 94 * 3_600_000) < 60_000, r.until);
+    notice.name = "No balance available";
+    for (const more of [{}, { mode: "look" }]) {
+      r = await wake(ctx, more);
+      assert.deepEqual([r.reason, r.until, world.steps().length], ["out", null, 0], "its window names no day");
+    }
+    // The team writes about limits all day. In the chat these words mean nothing.
+    notice.place = [60, 200, 300, 20];
+    r = await wake(ctx);
+    assert.deepEqual([r.ok, "until" in r, world.sent], [true, false, [LINE]]);
+  });
+});
+
 describe("the wake line and the status", () => {
   test("one safe line, never a secret", () => {
     assert.match(LINE, /^\[TheDelegator\] .*"opencode"/);
@@ -1144,10 +1295,10 @@ describe("the wake line and the status", () => {
   });
 
   test("every reason says what happened and what helps", () => {
-    const page = ["window_closed", "screen_locked", "not_allowed", "user_active", "changed", "no_way", "not_in_front", "no_chat_box", "draft_waiting", "not_sent", "busy", "asks", "denied", "forbidden", "stopped", "failed"];
+    const page = ["window_closed", "screen_locked", "not_allowed", "user_active", "changed", "no_way", "not_in_front", "no_chat_box", "draft_waiting", "not_sent", "busy", "asks", "out", "denied", "forbidden", "stopped", "failed"];
     assert.deepEqual(Object.keys(REASONS).sort(), [...page].sort());
     for (const [id, r] of Object.entries(REASONS)) assert.ok(r.say && r.help && typeof r.counts === "boolean", id);
-    assert.deepEqual(page.filter((id) => !REASONS[id].counts), ["screen_locked", "user_active", "draft_waiting", "busy", "asks", "denied", "forbidden", "stopped"]);
+    assert.deepEqual(page.filter((id) => !REASONS[id].counts), ["screen_locked", "user_active", "draft_waiting", "busy", "asks", "out", "denied", "forbidden", "stopped"]);
   });
 
   /** What this system really says. It only reads, so the test may ask. */

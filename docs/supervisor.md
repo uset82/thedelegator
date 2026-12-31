@@ -382,7 +382,8 @@ reasons".
 | `draft_waiting` | Your half-written text is in its chat box. | Send that text or clear the box. |
 | `not_sent` | The line stayed in its chat box. | Look at its chat: it may be busy or ask you something. |
 | `busy` | It is busy right now. | Nothing. It tries again soon. |
-| `asks` | It waits for your click. | Answer the question card in the chat. |
+| `asks` | It waits for your click. | Answer its question: in its window, or on its card in the chat. |
+| `out` | It has reached its limit. | Nothing. It is left in peace until then. |
 | `denied` | You said no. | Write to the IDE if you changed your mind. |
 | `forbidden` | SkyWake never does that. | Do that step yourself. |
 | `stopped` | It was stopped. | Nothing. |
