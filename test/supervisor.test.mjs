@@ -525,8 +525,10 @@ test("what blocks an IDE is asked, unless its own question about that task still
 });
 
 test("while it waits whether its change may stay, an IDE isn't pushed; without a yes it takes it back", (t) => {
-  const p = team(t, { repo: true, files: { "docs/x.md": "old\n" }, agents: { ada: { worktree: "ada-asks" } } });
-  const folder = join(dirname(p.root), "ada-asks");
+  // A name of its own per run, so two IDEs running this file at once don't share one temp folder.
+  const worktree = `ada-asks-${process.pid}`;
+  const p = team(t, { repo: true, files: { "docs/x.md": "old\n" }, agents: { ada: { worktree } } });
+  const folder = join(dirname(p.root), worktree);
   git(p.root, "worktree", "add", "-q", "-b", "feat/ada", folder);
   atEnd(t, () => removeDir(folder));
   NAMES.forEach((n) => p.here(n));
@@ -555,8 +557,9 @@ test("while it waits whether its change may stay, an IDE isn't pushed; without a
 });
 
 test("a held IDE with a wrong file: the delegator says put it back, or lets it stay", (t) => {
-  const p = team(t, { repo: true, files: { "docs/x.md": "old\n", "pages/a.js": "a\n" }, agents: { ada: { worktree: "ada-held" } } });
-  const folder = join(dirname(p.root), "ada-held");
+  const worktree = `ada-held-${process.pid}`;
+  const p = team(t, { repo: true, files: { "docs/x.md": "old\n", "pages/a.js": "a\n" }, agents: { ada: { worktree } } });
+  const folder = join(dirname(p.root), worktree);
   const file = (path) => join(folder, ...path.split("/"));
   const may = (path) => judgeEdit({ ...p.now(), agent: "ada", paths: [file(path)] }).ok;
   git(p.root, "worktree", "add", "-q", "-b", "feat/ada", folder);
@@ -610,8 +613,9 @@ test("what you type about a held IDE is what it has to do; the hold stays", (t) 
 });
 
 test("files changed another way are found at the end of the turn, and undoing them ends it", (t) => {
-  const p = team(t, { repo: true, files: { "docs/x.md": "old\n", "pages/a.js": "a\n" }, agents: { ada: { worktree: "ada-folder" } } });
-  const folder = join(dirname(p.root), "ada-folder");
+  const worktree = `ada-folder-${process.pid}`;
+  const p = team(t, { repo: true, files: { "docs/x.md": "old\n", "pages/a.js": "a\n" }, agents: { ada: { worktree } } });
+  const folder = join(dirname(p.root), worktree);
   git(p.root, "worktree", "add", "-q", "-b", "feat/ada", folder);
   atEnd(t, () => removeDir(folder));
   p.here("ada");
