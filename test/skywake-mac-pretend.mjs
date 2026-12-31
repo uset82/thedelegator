@@ -32,6 +32,8 @@
 //   * AX position/size are in global screen points with the top-left origin (the same space as
 //     CGWindowList bounds); `place` in this file is window-relative real pixels.
 //   * A hung app takes its per-app AX messaging timeout before kAXErrorCannotComplete (-25204).
+//   * A slow app answers every AX call but takes `slowReadMs` first (it is alive: the
+//     question for its name is answered; only its window is slow to read).
 //   * A window on another desktop or a minimised window is absent from CGWindowList's onscreen
 //     flag; a minimised window is brought back without the front unless the app needs the front.
 //   * Password AXValue holds dots; AXTitle is empty for AXStaticText, whose words are AXValue.
@@ -311,6 +313,7 @@ export function createMac(options = {}) {
       onOpen: spec.onOpen ?? null,
       openDelay: spec.openDelay ?? null,
       axTimeoutSec: 6, // guess: Apple's AX default messaging timeout is about six seconds
+      slowReadMs: Number(spec.slowReadMs) || 0, // a slow program: each AX call takes this long, then answers
       windows: [],
       mainWindowNumber: null,
       focusedWindowNumber: null,
@@ -321,6 +324,7 @@ export function createMac(options = {}) {
     app.installed = spec.installed !== false;
     app.windows = [];
     app.axTimeoutSec = 6;
+    app.slowReadMs = Number(spec.slowReadMs) || 0;
     app.mainWindowNumber = null;
     app.focusedWindowNumber = null;
     app.manualAccessibility = false;
@@ -1137,6 +1141,13 @@ function axHung(world, el) {
   return false;
 }
 
+// A slow program is alive: the call answers, after `slowReadMs` have passed.
+function axSlow(world, el) {
+  const app = axAppOf(el);
+  const ms = app ? Number(app.slowReadMs) || 0 : 0;
+  if (ms > 0) world._internal.advance(ms);
+}
+
 function nodeHidden(world, node) {
   if (node.hidden) return true;
   if (node.area && node !== node.area && !node.fixed) return !world._internal.nodeVisibleInArea(node);
@@ -1767,6 +1778,7 @@ const C_FUNCTIONS = {
     const name = plainStringValue(world, args[1]);
     const out = args[2];
     if (!out || typeof out !== "object") return AX_FAILURE;
+    axSlow(world, el);
     const result = axAttribute(world, el, name);
     if (result.code === AX_OK) out[0] = outHandle(world, result.target);
     return result.code;
@@ -1775,6 +1787,7 @@ const C_FUNCTIONS = {
     const el = axElement(world, args[0]);
     const out = args[3];
     if (!out || typeof out !== "object") return AX_FAILURE;
+    axSlow(world, el);
     if (axHung(world, el)) return AX_CANNOT_COMPLETE;
     const keysTarget = targetOf(args[1]);
     const keys = keysTarget?.items ? keysTarget.items : Array.isArray(args[1]) ? args[1] : [];
@@ -1788,11 +1801,13 @@ const C_FUNCTIONS = {
   AXUIElementSetAttributeValue(world, args) {
     const el = axElement(world, args[0]);
     const name = plainStringValue(world, args[1]);
+    axSlow(world, el);
     return setAttribute(world, el, name, args[2]);
   },
   AXUIElementPerformAction(world, args) {
     const el = axElement(world, args[0]);
     const action = plainStringValue(world, args[1]);
+    axSlow(world, el);
     return performAction(world, el, action);
   },
   AXUIElementCopyActionNames(world, args) {
@@ -1800,6 +1815,7 @@ const C_FUNCTIONS = {
     const out = args[1];
     if (!out || typeof out !== "object") return AX_FAILURE;
     if (!el) return AX_FAILURE;
+    axSlow(world, el);
     if (axHung(world, el)) return AX_CANNOT_COMPLETE;
     let names = [];
     if (el.kind === "node") names = nodeActions(world, el.node);

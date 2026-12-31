@@ -18,6 +18,7 @@ const waitFor = macReadyHere ? false : "SW20-03: waits for the Mac hands in .del
 const CODE = 4412;
 const COVER = 4413;
 const HUNG_TEXT = "This program doesn't respond. Close it and open it again.";
+const SLOW_TEXT = "Reading this window took too long.";
 const POINTER = {
   arrow: { points: [[0, 0], [23.4, 8], [11.8, 11.8], [8, 23.4]], tip: [0, 0] },
   fill: "#15803D", edge: "#FFFFFF", edgeWidth: 1.5, label: "Code → Edge",
@@ -735,6 +736,151 @@ test("hung program: look and step name it at once; windows still answers", () =>
   assert.equal(res.answers[2].detail, HUNG_TEXT);
   assert.equal(world.state.keys.length, 0);
   assert.equal(world.frontPid(), cover.pid);
+});
+
+// SW20-20: the same words as Linux: the hung sentence only when the program does not answer
+// for its name; a window that answers and only takes too long to read is too slow.
+//
+// A "slow" program answers every AX call, after `slowReadMs`; a hung one takes its messaging
+// timeout (0.25 s) and returns -25204. Time is the pretend Mac's virtual clock, so these
+// numbers are exact, not wall-clock guesses.
+
+test("slow program: a look that runs over its own timeoutMs is too slow, not hung; a longer timeoutMs reads it all", { todo: waitFor }, () => {
+  // 30 rows, 30 ms per AX call: reading them all takes about 4.9 s.
+  const slowWorld = () => {
+    const world = createMac();
+    world.addApp({ name: "Cover", pid: COVER });
+    const app = world.addApp({ name: "Slow", pid: 4420, slowReadMs: 30 });
+    const kids = [];
+    for (let i = 0; i < 30; i += 1) kids.push(el("static", { name: `Row ${i}`, place: [10, 10 + i * 20, 380, 20] }));
+    const win = world.window({ app, title: "Slow", at: [100, 80], size: [1200, 800], children: kids });
+    world.setFront(COVER);
+    return { world, app, win, id: `w:${win.number}:${win.pid}` };
+  };
+  {
+    // timeoutMs 3200 -> the look's own limit is one second before it (2.2 s).
+    const { world, id } = slowWorld();
+    const t0 = world.now();
+    const res = run(world, [{ mode: "look", window: id, most: 50, hidden: false, timeoutMs: 3200 }]);
+    const a = res.answers[0];
+    assert.equal(a.ok, false, JSON.stringify(a));
+    assert.equal(a.reason, "failed");
+    assert.equal(a.detail, SLOW_TEXT, "the program answers for its name, so only its window was slow");
+    const took = world.now() - t0;
+    assert.ok(took >= 2200 && took < 3200, `given up at the job's own limit and answered before timeoutMs: ${took} ms`);
+    assert.equal(JSON.stringify(a).includes("Close it"), false, "never the hung sentence for an answering program");
+  }
+  {
+    // The same window with a longer timeoutMs (one second before 9000) is read to the end.
+    const { world, id } = slowWorld();
+    const t0 = world.now();
+    const res = run(world, [{ mode: "look", window: id, most: 50, hidden: false, timeoutMs: 9000 }]);
+    const a = res.answers[0];
+    assert.equal(a.ok, true, `the same slow window with a longer timeoutMs is read: ${JSON.stringify(a)}`);
+    assert.equal(a.controls.length, 30);
+    assert.deepEqual(a.controls.map((c) => c.name), Array.from({ length: 30 }, (_, i) => `Row ${i}`));
+    const took = world.now() - t0;
+    assert.ok(took > 3200, `this read takes longer than the short job's limit: ${took} ms`);
+    assert.ok(took < 9000, `and ends before its own timeoutMs: ${took} ms`);
+  }
+  {
+    // No timeoutMs: the 12 s default is used, so the slow read still completes.
+    const { world, id } = slowWorld();
+    const res = run(world, [{ mode: "look", window: id, most: 50, hidden: false }]);
+    assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
+    assert.equal(res.answers[0].controls.length, 30, "a job without timeoutMs gets the default limit");
+  }
+});
+
+test("slow program: a look whose program stops answering for its name is named hung, before timeoutMs", { todo: waitFor }, () => {
+  const world = createMac();
+  world.addApp({ name: "Cover", pid: COVER });
+  const app = world.addApp({ name: "Slow", pid: 4420, slowReadMs: 30 });
+  const kids = [];
+  for (let i = 0; i < 30; i += 1) kids.push(el("static", { name: `Row ${i}`, place: [10, 10 + i * 20, 380, 20] }));
+  const win = world.window({ app, title: "Slow", at: [100, 80], size: [1200, 800], children: kids });
+  world.setFront(COVER);
+  // It answers at first (slowly), then hangs 400 ms in: the scan runs out of time and
+  // the question for its name now goes unanswered (-25204), so it is hung.
+  world.after(400, () => { app.hung = true; });
+  const t0 = world.now();
+  const res = run(world, [{ mode: "look", window: `w:${win.number}:${win.pid}`, most: 50, hidden: false, timeoutMs: 3200 }]);
+  const a = res.answers[0];
+  assert.equal(a.ok, false, JSON.stringify(a));
+  assert.equal(a.reason, "failed");
+  assert.equal(a.detail, HUNG_TEXT, "it stopped answering for its name");
+  const took = world.now() - t0;
+  assert.ok(took < 3200, `answered before timeoutMs: ${took} ms`);
+});
+
+test("slow program: a step is given up at its own timeoutMs, named too slow, and types nothing", { todo: waitFor }, () => {
+  // 40 nested groups around one field: the walk to the field reads 40 levels.
+  const world = createMac();
+  world.addApp({ name: "Cover", pid: COVER });
+  const app = world.addApp({ name: "Slow", pid: 4420, slowReadMs: 0 });
+  let node = el("field", { name: "Note", place: [40, 80, 320, 32] });
+  for (let i = 0; i < 40; i += 1) node = el("group", { place: [40, 80, 320, 32] }, [node]);
+  const win = world.window({ app, title: "Deep", at: [100, 80], size: [1200, 800], children: [node] });
+  world.setFront(COVER);
+  const id = `w:${win.number}:${win.pid}`;
+  const fieldOf = () => world.nodes(win).find((n) => n.kind === "field");
+  const look = run(world, [{ mode: "look", window: id, most: 20, hidden: false, timeoutMs: 9000 }]);
+  const field = (look.answers[0].controls ?? []).find((c) => c.role === "field");
+  assert.ok(field, `the field is listed: ${JSON.stringify(look.answers[0]).slice(0, 200)}`);
+  const control = { id: field.id, role: field.role, name: field.name, place: field.place };
+  // Now every AX call takes 30 ms: the walk to the field takes about 2.4 s.
+  app.slowReadMs = 30;
+  const t0 = world.now();
+  const short = run(world, [{
+    mode: "step", window: id, do: "type", control, text: "never", clear: true, enter: false,
+    ways: ["direct", "own", "front"], quietMs: 100, waitQuietMs: 0, timeoutMs: 2500, seeMs: 2500,
+  }]);
+  const a = short.answers[0];
+  assert.equal(a.ok, false, JSON.stringify(a));
+  assert.equal(a.reason, "failed");
+  assert.equal(a.detail, SLOW_TEXT, "the program answers for its name, so the step was only too slow");
+  assert.equal(a.did, false);
+  assert.equal(fieldOf()?.text ?? "", "", "nothing was typed");
+  const took = world.now() - t0;
+  assert.ok(took >= 1500 && took < 2500, `given up one second before timeoutMs and answered before it: ${took} ms`);
+  // The same job with a longer timeoutMs reads the deep field and types the text once.
+  const t1 = world.now();
+  const long = run(world, [{
+    mode: "step", window: id, do: "type", control, text: "hello", clear: true, enter: false,
+    ways: ["direct", "own", "front"], quietMs: 100, waitQuietMs: 0, timeoutMs: 12000, seeMs: 2500,
+  }]);
+  const b = long.answers[0];
+  assert.equal(b.ok, true, JSON.stringify(b));
+  assert.equal(b.did, true);
+  assert.equal(fieldOf()?.text, "hello");
+  const tookLong = world.now() - t1;
+  assert.ok(tookLong > 2500 && tookLong < 12000, `the long job finished in its own time: ${tookLong} ms`);
+});
+
+test("slow program: a step whose program stops answering for its name is named hung and sends no key", { todo: waitFor }, () => {
+  const { world, win, code, id } = desk({ code: { slowReadMs: 30 } });
+  const look = run(world, [{ mode: "look", window: id, most: 20, hidden: false, timeoutMs: 9000 }]);
+  assert.equal(look.answers[0].ok, true, JSON.stringify(look.answers[0]));
+  const field = look.answers[0].controls.find((c) => c.role === "field");
+  assert.ok(field, "the field is listed");
+  // The program answers at first, then hangs 600 ms into the step.
+  world.after(600, () => { code.hung = true; });
+  const t0 = world.now();
+  const res = run(world, [{
+    mode: "step", window: id, do: "type",
+    control: { id: field.id, role: field.role, name: field.name, place: field.place },
+    text: "never", clear: true, enter: false, ways: ["direct", "own", "front"],
+    quietMs: 100, waitQuietMs: 0, timeoutMs: 6000, seeMs: 2500,
+  }]);
+  const a = res.answers[0];
+  assert.equal(a.ok, false, JSON.stringify(a));
+  assert.equal(a.reason, "failed");
+  assert.equal(a.detail, HUNG_TEXT, "it stopped answering for its name");
+  assert.equal(a.did, false);
+  assert.equal(world.state.keys.length, 0, "no key was sent after the program stopped answering");
+  assert.equal(win.children[0].text, "", "nothing was typed");
+  const took = world.now() - t0;
+  assert.ok(took < 6000, `answered before timeoutMs: ${took} ms`);
 });
 
 test("a stop file in the middle of typing gives stopped, before the whole text", { todo: waitFor }, () => {
