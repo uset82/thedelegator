@@ -1726,7 +1726,7 @@ namespace SkyWake
                 lastFail["way"] = way; lastFail["did"] = false; lastFail["value"] = afterVal;
                 continue;
               }
-              bool left = false, entered = false;
+              bool gone = false, entered = false;
               if (enterKey)
               {
                 if (way == "front") entered = SendEnterKey();
@@ -1737,13 +1737,13 @@ namespace SkyWake
                   Thread.Sleep(120);
                   string h4;
                   string now = WbFieldNow(hwnd, control, out h4);
-                  if (now != null && (text.Length == 0 ? WbIsEmpty(now) : !now.Contains(text))) { left = true; break; }
+                  if (now != null && (text.Length == 0 ? WbIsEmpty(now) : !now.Contains(text))) { gone = true; break; }
                 }
               }
               Dictionary<string, object> okr = Ok(id);
               okr["way"] = way; okr["did"] = seen; okr["flew"] = false; okr["at"] = null;
               okr["value"] = afterVal == null ? null : ShownValue(afterVal, hint);
-              okr["left"] = enterKey ? (object)left : null;
+              okr["left"] = enterKey ? (object)gone : null;
               if (enterKey) okr["entered"] = entered;
               okr["frontStayed"] = way == "front" ? false : frontStayed;
               okr["ms"] = (int)sw.ElapsedMilliseconds;
