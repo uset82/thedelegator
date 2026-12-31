@@ -187,9 +187,10 @@ export function helper({ env = process.env } = {}) {}
 - **With `enter: true` the text is read back first.** Not seen: take out what was typed, no Enter, `did` is false. Seen: `did` is true, then Enter. Otherwise the next way would send the same line twice.
 - `left`: only with `enter: true`. True when that same field was read again within 1.5 seconds and the text isn't in it, else false. A field that can't be found any more is no proof, and neither is one whose text can't be read.
 - `entered`: only with `enter: true`. False when the text is in the field, but no Enter was pressed, because the field didn't say that it has the focus. Then the core presses the Send button at once. In every other case it waits first: a Send that comes late could hit the Stop button that has taken its place.
-- `frontStayed`: was the user's front window the same before and after? Some programs jump to the front by themselves when they are touched. Then put the user's window back at once and say false.
+- `frontStayed`: false when the window of this step came to the front, else true. Some programs jump to the front by themselves when they are touched. Then put the user's window back at once and say false. A user who changes windows during the step is no reason for false.
+- **Give back only what the step itself took.** Before you bring a window back, look who is in front now. The window of this step, a dialog that belongs to it or, with `open`, a window of the program just started: the step brought it there, so put back the window the user was in right before. No window at all: look again for 0.1 seconds, then put it back too. **Any other window: the user went there while the step ran. Leave it.** This holds for every way, for `open`, for a covered window that is drawn for a look, and also after an error. Measured on 31 December with three test windows: the user changed windows during a step and was thrown back into the old one 0.04 seconds later, with `own`, `front` and `open`. Their next letters would have landed in the wrong window.
 - **The user is in this window** when it is the front window and the last real key or mouse input is younger than `quietMs`. Then wait at most `waitQuietMs`, else `user_active`. If the user is in another window, just go on.
-- With the way `front`: wait for the user's pause anywhere, bring the window to the front and check that it is there (up to three rounds, else `not_in_front`), do the step, give the front back. `frontStayed` is false then, and `gaveBack` says whether the user's window is in front again.
+- With the way `front`: wait for the user's pause anywhere, bring the window to the front and check that it is there (up to three rounds, else `not_in_front`), do the step, give the front back. `frontStayed` is false then, and `gaveBack` says whether a window of the user is in front again: the old one, or the one they went to meanwhile. If they went to another window, the step is over: `user_active`, no key, and the front isn't taken a second time.
 
 ### `open`: start a program or a page
 
@@ -285,7 +286,7 @@ export function skywakeFlights(ctx) {}
 //     last: { opencode: { program, why, ok, reason, reasonSay, steps, at, pc, system } } }
 export function stopFlight(ctx, { flight = null, all = false, by = "human" } = {}) {}  // → { stopped: 1 }
 export const REASONS = {};      // { no_chat_box: { say: "Its chat box wasn't found", help: "Open its chat ...", counts: true }, ... }
-export function buildSafeWakeText(who, duty) {}   // one line, ASCII, at most 260 characters, never a secret
+export function buildSafeWakeText(who, duty) {}   // one line, ASCII, at most 260 characters, never a secret; a long task is cut, never the end of the line
 
 // lib/skywake/tools.mjs
 export const SKYWAKE_TOOLS = [];                  // the two tools for the Delegator's list

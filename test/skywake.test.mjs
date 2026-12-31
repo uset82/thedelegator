@@ -745,10 +745,26 @@ describe("waking an IDE", { concurrency: true }, () => {
       assert.deepEqual([r.sent, world.sent, world.steps("type")[0].text], [true, [next], next]);
     }
     // The user's words beside it, a piece of it, or a line for somebody else: a draft.
-    for (const mine of [`${old} and the logo`, `please ${old}`, `${old} and ${old}`, `${old.slice(0, 70)} the logo first ${old}`, old.slice(0, -5), old.slice(5), hub("answer Claude Code", "vsc"), old.replace("agent \"opencode\"", "agent \"vsc\""), hub("x".repeat(200))]) {
+    for (const mine of [`${old} and the logo`, `please ${old}`, `${old} and ${old}`, `${old.slice(0, 70)} the logo first ${old}`, old.slice(0, -5), old.slice(5), hub("answer Claude Code", "vsc"), old.replace("agent \"opencode\"", "agent \"vsc\"")]) {
       const world = desktop([chat({}, mine)]);
       const r = await wake(team(world), { text: next });
       assert.deepEqual([r.reason, world.windows[0].controls[0].value, world.steps()], ["draft_waiting", mine, []]);
+    }
+    // However long the task in it is, as long as the hub writes such a line: a short name leaves more room.
+    const whole = (duty, who) => form.replaceAll("${who}", who).replace("${dutyLabel}", duty);
+    for (const who of ["vsc", "antigravity"]) {
+      const room = 260 - whole("", who).length;
+      assert.equal(hub("x".repeat(room), who), whole("x".repeat(room), who));
+      for (const letters of [1, 150, 151, room, 400].filter((n) => n <= room || n === 400)) {
+        const world = desktop([chat({}, hub("x".repeat(letters), who))]);
+        const r = await wake(team(world), { agent: who, text: next.replaceAll("opencode", who) });
+        assert.deepEqual([r.sent, world.steps().map((j) => j.do)], [true, ["click"]], `${who}, ${letters} letters`);
+      }
+      for (const mine of [whole("x".repeat(room + 1), who), whole("x".repeat(400), who).slice(0, 260)]) {
+        const world = desktop([chat({}, mine)]);
+        const r = await wake(team(world), { agent: who, text: next.replaceAll("opencode", who) });
+        assert.deepEqual([r.reason, world.steps()], ["draft_waiting", []], "the hub never writes a longer one, and a cut one could be anything");
+      }
     }
   });
 
@@ -831,6 +847,10 @@ describe("the wake line and the status", () => {
     assert.match(LINE, /^\[TheDelegator\] .*"opencode"/);
     assert.equal(buildSafeWakeText("opencode", "Look at\n\tSW20-01 — now\u0007"), "Look at SW20-01 now");
     assert.equal(buildSafeWakeText("opencode", "x".repeat(900)).length, 260);
+    // A long task gives way, never the end: it says what to do.
+    const [start, end] = readFileSync("lib/supervisor.mjs", "utf8").match(/const dutyText = `([^`]+)`/)[1].replaceAll("${who}", "vsc").split("${dutyLabel}");
+    const long = buildSafeWakeText("vsc", `${start}take back its change in ${"docs/a long name.md, ".repeat(30)}${end}`);
+    assert.deepEqual([long.length, long.startsWith(`${start}take back its change in docs/`), long.endsWith(`..${end}`)], [260, true, true]);
     for (const none of [null, "", "  \n ", "日本", "key sk-abcdefghijklmnopqrstuvwx", `${"y".repeat(250)} sk-abcdefghijklmnopqrstuvwx`]) assert.equal(buildSafeWakeText("opencode", none), LINE);
     assert.equal(buildSafeWakeText('open"code; rm'), buildSafeWakeText("opencoderm"));
     assert.throws(() => buildSafeWakeText(" !! "));
