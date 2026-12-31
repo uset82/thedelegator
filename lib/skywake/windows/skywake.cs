@@ -1054,7 +1054,16 @@ namespace SkyWake
       if (picPath != null)
       {
         int pw, ph; string err;
-        if (SavePicture(hwnd, picPath, out pw, out ph, out err))
+        // A covered web page stops painting: draw it first and take the picture only if it really
+        // painted something new; else no old picture without the word (see FreshCoveredPicture).
+        bool picWeb = chromium || IsWebWindow(hwnd);
+        bool picCovered = Native.GetForegroundWindow() != hwnd;
+        bool picSaved;
+        if (picWeb && picCovered && !wbLift)
+          picSaved = FreshCoveredPicture(hwnd, picPath, lookDeadline, out pw, out ph, out err);
+        else
+          picSaved = SavePicture(hwnd, picPath, out pw, out ph, out err);
+        if (picSaved)
         {
           Dictionary<string, object> pic = new Dictionary<string, object>();
           pic["path"] = picPath; pic["width"] = pw; pic["height"] = ph;
@@ -1072,15 +1081,18 @@ namespace SkyWake
       }
     }
 
-    bool SavePicture(IntPtr hwnd, string path, out int width, out int height, out string error)
+    // One capture of the window as it paints itself (PrintWindow with PW_RENDERFULLCONTENT, the old
+    // flag as fallback). Used for pictures and for telling whether a covered page has painted.
+    Bitmap CaptureWindow(IntPtr hwnd, out string error)
     {
-      width = 0; height = 0; error = null;
+      error = null;
       try
       {
         Native.RECT wr;
-        if (!Native.GetWindowRect(hwnd, out wr)) { error = "No window rectangle"; return false; }
-        width = Math.Max(1, wr.Right - wr.Left); height = Math.Max(1, wr.Bottom - wr.Top);
-        using (Bitmap bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb))
+        if (!Native.GetWindowRect(hwnd, out wr)) { error = "No window rectangle"; return null; }
+        int width = Math.Max(1, wr.Right - wr.Left), height = Math.Max(1, wr.Bottom - wr.Top);
+        Bitmap bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        try
         {
           using (Graphics g = Graphics.FromImage(bmp))
           {
@@ -1094,15 +1106,121 @@ namespace SkyWake
               try { ok = Native.PrintWindow(hwnd, dc, 0); }
               finally { g.ReleaseHdc(dc); }
             }
-            if (!ok) { error = "PrintWindow failed"; return false; }
+            if (!ok) { error = "PrintWindow failed"; bmp.Dispose(); return null; }
           }
-          string dir = Path.GetDirectoryName(path);
-          if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-          bmp.Save(path, ImageFormat.Png);
+          return bmp;
         }
+        catch { bmp.Dispose(); throw; }
+      }
+      catch (Exception ex) { error = ex.Message; return null; }
+    }
+
+    static bool SaveBitmap(Bitmap bmp, string path, out string error)
+    {
+      error = null;
+      try
+      {
+        string dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        bmp.Save(path, ImageFormat.Png);
         return true;
       }
       catch (Exception ex) { error = ex.Message; return false; }
+    }
+
+    static bool SamePixels(Bitmap a, Bitmap b)
+    {
+      if (a == null || b == null) return false;
+      if (a.Width != b.Width || a.Height != b.Height) return false;
+      Rectangle rect = new Rectangle(0, 0, a.Width, a.Height);
+      BitmapData da = a.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+      BitmapData db = b.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+      try
+      {
+        int len = Math.Abs(da.Stride) * a.Height;
+        byte[] ba = new byte[len], bb = new byte[len];
+        Marshal.Copy(da.Scan0, ba, 0, len);
+        Marshal.Copy(db.Scan0, bb, 0, len);
+        for (int i = 0; i < len; i++) if (ba[i] != bb[i]) return false;
+        return true;
+      }
+      finally { a.UnlockBits(da); b.UnlockBits(db); }
+    }
+
+    bool SavePicture(IntPtr hwnd, string path, out int width, out int height, out string error)
+    {
+      width = 0; height = 0;
+      Bitmap bmp = CaptureWindow(hwnd, out error);
+      if (bmp == null) return false;
+      using (bmp)
+      {
+        width = bmp.Width; height = bmp.Height;
+        return SaveBitmap(bmp, path, out error);
+      }
+    }
+
+    // SW20-01 p33: a covered web page stops painting: its lines come fresh from the page's
+    // controls, but its pixels are the last frame Chromium painted (WorkBuddy's flight saw an old
+    // picture of a covered page). Draw it first as PaintPage does - nearly see-through, on top,
+    // no keyboard - and keep the picture only when the page really painted something new; else
+    // leave it out and say "The window is covered, so a picture would be old." Never an old
+    // picture without a word.
+    bool FreshCoveredPicture(IntPtr hwnd, string path, DateTime until, out int width, out int height, out string error)
+    {
+      width = 0; height = 0; error = null;
+      string e;
+      Bitmap first = CaptureWindow(hwnd, out e);
+      if (first == null) { error = e ?? "PrintWindow failed"; return false; }
+      int oldEx = Native.GetWindowLong(hwnd, GwlExStyle);
+      IntPtr front = Native.GetForegroundWindow();
+      bool styled = false;
+      Bitmap good = null;
+      try
+      {
+        RestoreGhost(hwnd);
+        Native.SetWindowLong(hwnd, GwlExStyle, oldEx | WsExLayered | WsExTransparent);
+        styled = true;
+        Native.SetLayeredWindowAttributes(hwnd, 0, 1, LwaAlpha);
+        Native.SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+        Thread.Sleep(380);
+        Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+        DateTime cap = DateTime.UtcNow.AddMilliseconds(2600);
+        if (cap > until) cap = until;
+        bool changed = false;
+        int stable = 0;
+        while (DateTime.UtcNow < cap)
+        {
+          Thread.Sleep(150);
+          string e2;
+          Bitmap now = CaptureWindow(hwnd, out e2);
+          if (now == null) { if (good != null) { good.Dispose(); good = null; } stable = 0; continue; }
+          if (!SamePixels(first, now)) changed = true;
+          if (good != null && SamePixels(good, now)) stable++; else stable = 0;
+          if (good != null) good.Dispose();
+          good = now;
+          if (changed && stable >= 1) break;
+        }
+        if (!changed || good == null) { error = CoveredOldSay; return false; }
+        width = good.Width; height = good.Height;
+        if (!SaveBitmap(good, path, out error)) return false;
+        return true;
+      }
+      finally
+      {
+        try
+        {
+          if (styled && Native.IsWindow(hwnd))
+          {
+            Native.SetWindowLong(hwnd, GwlExStyle, oldEx);
+            Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
+            PutBehindFront(hwnd);
+          }
+          if (front != IntPtr.Zero && front != hwnd && Native.IsWindow(front) && Native.GetForegroundWindow() != front) Native.Activate(front);
+        }
+        catch {}
+        if (first != null) first.Dispose();
+        if (good != null) good.Dispose();
+      }
     }
 
     bool Matches(UiRow r, Dictionary<string, object> control)
@@ -1332,6 +1450,7 @@ namespace SkyWake
     // STATE_SYSTEM_FOCUSABLE is a field, 43 a button, 44 a tick box, 41 plain text.
     const string WbHint = "Ask anything. Use @ to add context and / for skills and commands.";
     const string WbNoPage = "WorkBuddy's inner page could not be read.";
+    const string CoveredOldSay = "The window is covered, so a picture would be old.";
     static readonly Guid IID_IAccessible = new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");
 
     static List<KeyValuePair<int, IAccessible>> MsaaKids(IAccessible a, int max)
@@ -1482,22 +1601,25 @@ namespace SkyWake
       Native.SetWindowLong(hwnd, GwlExStyle, oldEx | WsExLayered | WsExTransparent);
       Native.SetLayeredWindowAttributes(hwnd, 0, 1, LwaAlpha);
       Native.SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
-      // Poll while it is above the others (no 350 ms blind sleep): a covered page is drawn when the
-      // render host moves into WorkBuddy's own window, and that can be quick. Lower it again after
-      // 300 ms at the latest (or as soon as the page is here), then wait for the page itself.
-      DateTime cap = DateTime.UtcNow.AddMilliseconds(3000);
+      // Raise it for a moment to give the page a chance to draw, but never wait long for that: a
+      // window fully covered by another one does not move its render host back just because it is
+      // raised (measured 04:32-04:34: 4.5 s above the cover, still parked); bringing it to the
+      // front does. So the lift waits at most ~0.55 s for the drawn page; the MSAA read itself
+      // comes from the page's own tree (which tracked idle/busy in real time while covered).
+      DateTime cap = DateTime.UtcNow.AddMilliseconds(550);
       if (cap > until) cap = until;
       DateTime lifted = DateTime.UtcNow;
+      DateTime lowerAt = lifted.AddMilliseconds(120);
       bool lowered = false;
       while (DateTime.UtcNow < cap)
       {
         bool here = FindRenderHost(hwnd) != IntPtr.Zero;
-        if (!lowered && (here || (DateTime.UtcNow - lifted).TotalMilliseconds >= 300))
+        if (!lowered && (here || DateTime.UtcNow >= lowerAt))
         {
           Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
           lowered = true;
         }
-        if (here && lowered) { Thread.Sleep(120); break; }
+        if (here && lowered) { Thread.Sleep(90); break; }
         Thread.Sleep(25);
       }
       if (!lowered) Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);

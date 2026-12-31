@@ -211,6 +211,31 @@ test("SW20-01 windows: neither own nor front deletes or types into a field whose
   assert.ok(frontCheck < front.indexOf("typed = SendUnicode(text);"), "the unread check comes before the typed letters");
 });
 
+test("SW20-01 windows: the picture of a covered web page is drawn first, fresh or left out with a word", () => {
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8");
+  assert.ok(cs.includes('const string CoveredOldSay = "The window is covered, so a picture would be old.";'), "the word for an old picture");
+  const lookFrom = cs.indexOf("Dictionary<string, object> Look(object id");
+  const lookTo = cs.indexOf("bool SavePicture(IntPtr hwnd, string path", lookFrom);
+  assert.ok(lookFrom > 0 && lookTo > lookFrom, "Look is there");
+  const look = cs.slice(lookFrom, lookTo);
+  assert.match(look, /bool picWeb = chromium \|\| IsWebWindow\(hwnd\);/);
+  assert.match(look, /bool picCovered = Native\.GetForegroundWindow\(\) != hwnd;/);
+  assert.match(look, /if \(picWeb && picCovered && !wbLift\)\s*\n\s*picSaved = FreshCoveredPicture\(hwnd, picPath, lookDeadline, out pw, out ph, out err\);/);
+  assert.ok(look.indexOf("picSaved = FreshCoveredPicture(hwnd, picPath") < look.indexOf("picSaved = SavePicture(hwnd, picPath"), "a covered web page is drawn first, not saved straight away");
+  const fFrom = cs.indexOf("bool FreshCoveredPicture(IntPtr hwnd, string path, DateTime until, out int width, out int height, out string error)");
+  const fTo = cs.indexOf("bool Matches(UiRow r, Dictionary<string, object> control)", fFrom);
+  assert.ok(fFrom > 0 && fTo > fFrom, "FreshCoveredPicture is there");
+  const fresh = cs.slice(fFrom, fTo);
+  assert.match(fresh, /Native\.SetLayeredWindowAttributes\(hwnd, 0, 1, LwaAlpha\);/);
+  assert.match(fresh, /Native\.SetWindowPos\(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove \| SwpNoSize \| SwpNoActivate \| SwpShowWindow\);/);
+  assert.ok(fresh.includes("if (!SamePixels(first, now)) changed = true;"), "the picture is kept only when the page painted something new");
+  assert.ok(fresh.includes("if (!changed || good == null) { error = CoveredOldSay; return false; }"), "no old picture without the word");
+  assert.match(fresh, /PutBehindFront\(hwnd\);/);
+  assert.match(fresh, /Native\.Activate\(front\)/);
+  assert.match(cs, /static bool SamePixels\(Bitmap a, Bitmap b\)/);
+  assert.match(cs, /Bitmap CaptureWindow\(IntPtr hwnd, out string error\)/);
+});
+
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";
 
 if (!LIVE) {
@@ -1305,6 +1330,126 @@ $form.ShowInTaskbar = $false
     }
     const afterLog = existsSync(hangLog) ? readFileSync(hangLog, "utf8") : "";
     assert.equal(afterLog, beforeLog, "main-hang.log got a new line");
+  });
+
+  test("SW20-01 windows live: the picture of a covered web page is drawn first and fresh, or left out with a word", async (t) => {
+    const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    assert.equal(existsSync(edge), true, "Edge is installed");
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-pic-"));
+    t.after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch {} });
+    const html = put(join(root, "pic.html"), `<!doctype html>
+<html><head><meta charset="utf-8"><title>SW20 Picture Page</title>
+<style>body{font:20px system-ui,sans-serif;margin:0;padding:24px;color:#111;background:#fff} input{font:20px system-ui;width:520px;padding:6px}#shown{margin-top:40px;font-size:38px;font-weight:700;color:#123456}</style></head>
+<body><h1>Picture page</h1>
+<label for="note">Note</label><input id="note" autocomplete="off">
+<div id="shown">OLD PICTURE</div>
+<script>
+ const note = document.getElementById("note");
+ note.addEventListener("input", () => { document.getElementById("shown").textContent = "SHOWN " + note.value; document.title = "SW20 Picture Page " + note.value; });
+</script></body></html>`);
+    const coverFile = put(join(root, "cover.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'SW20 Picture Cover'
+$form.WindowState = 'Maximized'
+$form.ShowInTaskbar = $false
+[System.Windows.Forms.Application]::Run($form)
+`);
+    const cover = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", coverFile], { stdio: "ignore" });
+    t.after(() => { try { cover.kill(); } catch {} });
+    const h = startHelper();
+    t.after(() => h.close());
+    const findWin = async (pred) => {
+      for (let i = 0; i < 80; i++) {
+        const ws = await h.call({ mode: "windows" });
+        const win = (ws.windows ?? []).find(pred);
+        if (win) return win;
+        await sleep(250);
+      }
+      return null;
+    };
+    const coverWin = await findWin((w) => (w.title ?? "") === "SW20 Picture Cover");
+    assert.ok(coverWin, "maximised cover window listed");
+    bringFront(coverWin.window);
+    await sleep(900);
+    const ws0 = await h.call({ mode: "windows" });
+    assert.equal(Boolean((ws0.windows ?? []).find((w) => w.window === coverWin.window)?.inFront), true, "the maximised cover is the front window before the page opens");
+    const profile = join(root, "edge-profile");
+    mkdirSync(profile, { recursive: true });
+    const opened = await h.call({
+      mode: "open", program: "msedge",
+      args: ["--app=" + pathToFileURL(html).href, "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-features=Translate,msEdgeSync,msEdgeWelcomePage"],
+      target: "", waitMs: 15000,
+    }, 25000);
+    assert.equal(opened.ok, true, `open: ${opened.reason} ${opened.detail}`);
+    assert.equal(opened.frontStayed, true, "the cover stayed in front while the page opened");
+    const page = opened.window;
+    t.after(() => { try { spawnSync("taskkill.exe", ["/PID", String(page).split(":")[2], "/T", "/F"], { timeout: 8000 }); } catch {} });
+    await coverCheck(h, coverWin.window, page);
+    const titleNow = async () => String(((await h.call({ mode: "windows" })).windows ?? []).find((w) => String(w.window) === String(page))?.title ?? "");
+    const lookPage = async (picture = null) => h.call({ mode: "look", window: page, most: 120, hidden: false, picture });
+    let field = null;
+    for (let i = 0; i < 10 && !field; i++) {
+      const seen = await lookPage();
+      field = (seen.controls ?? []).find((c) => c.role === "field" && c.name === "Note");
+      if (!field) await sleep(500);
+    }
+    assert.ok(field, "the page's Note field is listed (the page was drawn first)");
+    assert.match(await titleNow(), /^SW20 Picture Page/, "the page is up");
+    // Type into the page while it is covered: the DOM changes (title + big shown text), while the
+    // pixels are still the old frame Chromium painted.
+    const typed = await h.call({
+      mode: "step", window: page, do: "type",
+      control: { id: field.id, role: field.role, name: field.name, place: field.place },
+      text: "fresh picture 2026", clear: true, enter: false, ways: ["own", "direct"], quietMs: 1, waitQuietMs: 8000, seeMs: 2500,
+      from: null, pointer: null, stop: null, timeoutMs: 15000,
+    }, 25000);
+    assert.equal(typed.ok, true, `cover typing: ${typed.reason} ${typed.detail}`);
+    assert.equal(typed.did, true, `cover typing did: ${JSON.stringify(typed).slice(0, 300)}`);
+    let title = "";
+    for (let i = 0; i < 20; i++) {
+      title = await titleNow();
+      if (/fresh picture 2026$/.test(title)) break;
+      await sleep(300);
+    }
+    assert.match(title, /fresh picture 2026$/, "the page shows the new text (the lines are fresh)");
+    await sleep(600);
+    // A look with a picture of the covered page: drawn first (fresh) or left out with the word.
+    const coveredPic = join(root, "covered.png");
+    const picLook = await lookPage(coveredPic);
+    assert.equal(picLook.ok, true, `covered picture look: ${picLook.reason} ${picLook.detail}`);
+    const detail = String(picLook.detail ?? "");
+    const hasPicture = Boolean(picLook.picture) && existsSync(coveredPic);
+    if (!hasPicture) {
+      console.log("SW20-01 live: the covered page's picture was left out: " + detail);
+      assert.ok(detail.includes("The window is covered, so a picture would be old."), `no old picture without a word: picture=${JSON.stringify(picLook.picture)} detail=${detail}`);
+    } else {
+      assert.ok(picLook.picture.width > 0 && picLook.picture.height > 0);
+      // Fresh means: the same pixels as the page when it is in front and freshly painted.
+      bringFront(page);
+      await sleep(1200);
+      const refPic = join(root, "front.png");
+      const frontLook = await lookPage(refPic);
+      assert.equal(frontLook.ok, true, `front picture look: ${frontLook.reason} ${frontLook.detail}`);
+      assert.ok(frontLook.picture && existsSync(refPic), "the front picture was written");
+      const cmpFile = put(join(root, "cmp.ps1"), `
+Add-Type -AssemblyName System.Drawing
+$a = [System.Drawing.Bitmap]::FromFile($args[0]); $b = [System.Drawing.Bitmap]::FromFile($args[1])
+$w = [Math]::Min($a.Width, $b.Width); $h = [Math]::Min($a.Height, $b.Height)
+$top = 80
+$diff = 0; $total = 0
+for ($y = $top; $y -lt $h; $y += 4) { for ($x = 2; $x -lt $w; $x += 4) { $total++; if ($a.GetPixel($x, $y).ToArgb() -ne $b.GetPixel($x, $y).ToArgb()) { $diff++ } } }
+$a.Dispose(); $b.Dispose()
+Write-Output ("$diff $total")
+`);
+      const cmp = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", cmpFile, coveredPic, refPic], { encoding: "utf8", timeout: 40000 });
+      const m = /(\d+) (\d+)/.exec(String(cmp.stdout ?? ""));
+      assert.ok(m, `picture compare: ${String(cmp.stdout ?? "").slice(0, 200)} ${String(cmp.stderr ?? "").slice(0, 200)}`);
+      const diff = Number(m[1]), total = Number(m[2]);
+      assert.ok(total > 1000, "picture compare sampled pixels");
+      console.log(`SW20-01 live: the covered page's picture was drawn fresh (differing samples ${diff} of ${total} against the front-taken picture)`);
+      assert.ok(diff * 500 <= total, `the covered picture is fresh (differing samples ${diff} of ${total}; an old frame differs far more)`);
+    }
   });
 
   test("SW20-01 windows live: an unread (password) field is never cleared or typed into, own or front, with or without clear", async (t) => {
