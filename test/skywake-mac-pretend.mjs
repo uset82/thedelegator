@@ -238,6 +238,8 @@ export function createMac(options = {}) {
     fronts: [],
     // Functions this Mac doesn't have, such as GetFrontProcess one day.
     missing: new Set(options.missing ?? []),
+    // Frameworks this Mac's ObjC.import refuses, such as a name macOS 26 dropped.
+    failImports: options.failImports ?? [],
     workspacePid: undefined,
   };
 
@@ -2043,7 +2045,10 @@ function stdinData(world) {
   const s = world.state;
   const stdin = s.stdin;
   if (stdin.index >= stdin.jobs.length) return makeHandle(world, { t: "NSData", bytes: Buffer.alloc(0) }, true);
-  if (s.now < stdin.readyAt) throw new PretendError("availableData was read before poll() said stdin was ready");
+  // A blocking read waits for the next line: time moves on until it is there. (The
+  // helper normally polls first and only reads when a job is ready; where poll(2)
+  // is missing it reads straight away, and this is what the read does then.)
+  if (s.now < stdin.readyAt) world._internal.runUntil(stdin.readyAt);
   const line = stdin.jobs[stdin.index];
   let info = { index: stdin.index, id: null, mode: null };
   try {
@@ -2899,7 +2904,12 @@ const ORDERS = new Set(["CGEventPostToPid", "CGEventPost", "AXUIElementSetAttrib
 
 function makeObjC(world) {
   const objc = {
-    import() { return {}; },
+    import(name) {
+      if ((world.state.failImports ?? []).includes(String(name))) {
+        throw new PretendError(`No such framework: ${String(name)}`);
+      }
+      return {};
+    },
     bindFunction(name, spec) {
       const s = world.state;
       if (s.missing.has(name)) throw new Error(`Can't find function ${name}`);

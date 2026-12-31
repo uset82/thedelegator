@@ -369,15 +369,31 @@ async function waitForReady(child, timeoutMs = 10000) {
   });
 }
 
-function answerLines(child) {
+// Why the helper is gone: its exit code, its signal, and the last 1500 characters of
+// its stderr. Without these the next run on GitHub only says "closed before answering".
+function helperGone(child, stderr) {
+  return `exit code ${child.exitCode === null ? "none" : child.exitCode}, signal ${child.signalCode ?? "none"}, last stderr: ${JSON.stringify(String(stderr()).slice(-1500))}`;
+}
+
+function answerLines(child, stderr = () => "") {
   const lines = createInterface({ input: child.stdout });
   const iterator = lines[Symbol.asyncIterator]();
   return async () => {
     const next = await Promise.race([
       iterator.next(),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("helper answer timed out")), 15000)),
+      new Promise((_, reject) => setTimeout(() => reject(new Error(`helper answer timed out; ${helperGone(child, stderr)}`)), 15000)),
     ]);
-    if (next.done) throw new Error("helper closed before answering");
+    if (next.done) {
+      // stdout closed; the exit event usually follows within a few milliseconds.
+      if (child.exitCode === null && child.signalCode === null) {
+        await new Promise((resolve) => {
+          const done = () => { clearTimeout(timer); resolve(); };
+          const timer = setTimeout(done, 250);
+          child.once("exit", done);
+        });
+      }
+      throw new Error(`helper closed before answering; ${helperGone(child, stderr)}`);
+    }
     return JSON.parse(next.value);
   };
 }
@@ -411,7 +427,7 @@ async function liveDesk(job) {
       await waitForReady(fixture.child).catch((error) => { throw new Error(`${which}: ${error.message} ${fixture.stderr()}`); });
     }
     helper = startJxa(new URL("../lib/skywake/mac/skywake.js", import.meta.url).pathname);
-    const next = answerLines(helper.child);
+    const next = answerLines(helper.child, helper.stderr);
     const call = async (order) => {
       helper.child.stdin.write(JSON.stringify(order) + "\n");
       return next();
@@ -433,6 +449,79 @@ async function liveDesk(job) {
     await rm(directory, { recursive: true, force: true });
   }
 }
+
+test("answerLines: a helper that closes before answering names its exit code, its signal and the last 1500 characters of its stderr", async () => {
+  const child = spawn(process.execPath, ["-e", "process.stderr.write('the very last words before closing\\n'); process.exit(3)"], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let said = "";
+  child.stderr.on("data", (chunk) => { said += chunk; });
+  const next = answerLines(child, () => said);
+  await assert.rejects(next(), (error) => {
+    assert.match(error.message, /helper closed before answering/);
+    assert.match(error.message, /exit code 3/);
+    assert.match(error.message, /signal none/);
+    assert.match(error.message, /last stderr: "the very last words before closing\\n"/);
+    return true;
+  });
+
+  // Only the last 1500 characters: 2000 are written, the start is cut, the end stays.
+  const long = spawn(process.execPath, ["-e", "process.stderr.write('A'.repeat(2000) + 'ENDMARK'); process.exit(5)"], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let longSaid = "";
+  long.stderr.on("data", (chunk) => { longSaid += chunk; });
+  const longNext = answerLines(long, () => longSaid);
+  await assert.rejects(longNext(), (error) => {
+    assert.match(error.message, /exit code 5/);
+    assert.match(error.message, /ENDMARK/);
+    const tail = error.message.slice(error.message.indexOf("last stderr: "));
+    assert.ok(tail.length < 1600, `only the last 1500 characters of stderr: ${tail.length}`);
+    assert.ok(!tail.includes("A".repeat(1600)), "the beginning of a long stderr is left out");
+    return true;
+  });
+
+  // A helper killed by a signal carries its signal (not only an exit code).
+  if (process.platform !== "win32") {
+    const killed = spawn(process.execPath, ["-e", "process.stderr.write('still here\\n'); setInterval(() => {}, 1000)"], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let killedSaid = "";
+    killed.stderr.on("data", (chunk) => { killedSaid += chunk; });
+    const killedNext = answerLines(killed, () => killedSaid);
+    setTimeout(() => killed.kill("SIGTERM"), 80);
+    await assert.rejects(killedNext(), (error) => {
+      assert.match(error.message, /signal SIGTERM/);
+      assert.match(error.message, /last stderr: "still here\\n"/);
+      return true;
+    });
+  }
+});
+
+// The first live test there is: the helper alone, without any test program. It says
+// how far the helper gets (status, then the first windows job) and names the reason
+// when it closes before answering.
+test("live Mac: the helper alone answers status and then its first windows job", LIVE, async () => {
+  const helper = startJxa(new URL("../lib/skywake/mac/skywake.js", import.meta.url).pathname);
+  const next = answerLines(helper.child, helper.stderr);
+  try {
+    helper.child.stdin.write(JSON.stringify({ v: 2, id: 1, mode: "status" }) + "\n");
+    const status = await next();
+    console.log("live Mac status: " + JSON.stringify(status) + " stderr: " + helper.stderr().slice(-500));
+    assert.equal(status.ok, true, "the helper answered status: " + JSON.stringify(status) + " " + helper.stderr());
+    assert.equal(status.display, "mac");
+    assert.equal(typeof status.ready, "boolean", "status says whether it is ready: " + JSON.stringify(status));
+    helper.child.stdin.write(JSON.stringify({ v: 2, id: 2, mode: "windows" }) + "\n");
+    const listed = await next();
+    assert.equal(listed.ok, true, "the helper answered windows: " + JSON.stringify(listed) + " " + helper.stderr());
+    assert.ok(Array.isArray(listed.windows), "windows is a list");
+    helper.child.stdin.end();
+    const [code] = await once(helper.child, "exit");
+    assert.equal(code, 0, "the helper ended cleanly when its input closed: " + helper.stderr());
+  } finally {
+    if (helper.child.exitCode === null) helper.child.kill();
+  }
+});
 
 // The one question that no pretend Mac can answer: where do real letters land?
 test("live Mac: the user clicks into another program in the middle of a long text, and no letter of ours lands there", LIVE, async () => {

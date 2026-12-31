@@ -1873,3 +1873,60 @@ test("keys: a line that wakes an IDE stands in front for about two seconds", () 
   assert.equal(world.frontPid(), COVER);
   assert.ok(stood(CODE) <= 2500, `it stood in front for ${stood(CODE)} ms`);
 });
+
+// ---------------------------------------------------------------------------
+// SW20-37 — a real Mac ended before its first answer: these hold the helper to
+// answering status and its first windows job, and to reading jobs without poll(2).
+// ---------------------------------------------------------------------------
+test("status: the helper alone answers status (ready, or what is missing) and then its first windows job", () => {
+  const okWorld = createMac();
+  okWorld.addApp({ name: "Notes", pid: 4420, running: true });
+  okWorld.window({ app: "Notes", title: "A note", at: [40, 50], size: [400, 300], front: true });
+  const res = run(okWorld, [{ mode: "status" }, { mode: "windows" }]);
+  assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
+  assert.equal(res.answers[0].display, "mac");
+  assert.equal(res.answers[0].ready, true);
+  assert.deepEqual(res.answers[0].ways, ["direct", "own", "front"]);
+  assert.deepEqual(res.answers[0].missing, []);
+  assert.equal(res.answers[1].ok, true, JSON.stringify(res.answers[1]));
+  assert.equal(res.answers[1].windows.length, 1);
+  assert.equal(res.answers[1].windows[0].title, "A note");
+
+  const blind = createMac({ trusted: false });
+  blind.addApp({ name: "Notes", pid: 4420, running: true });
+  const res2 = run(blind, [{ mode: "status" }, { mode: "windows" }]);
+  assert.equal(res2.answers[0].ok, true, JSON.stringify(res2.answers[0]));
+  assert.equal(res2.answers[0].ready, false);
+  assert.equal(res2.answers[0].missing[0].id, "accessibility");
+  assert.equal(res2.answers[1].ok, true, "windows still answers without trust: " + JSON.stringify(res2.answers[1]));
+
+  const locked = createMac({ locked: true });
+  locked.addApp({ name: "Notes", pid: 4423, running: true });
+  const res3 = run(locked, [{ mode: "status" }, { mode: "windows" }]);
+  assert.equal(res3.answers[0].ready, false);
+  assert.equal(res3.answers[0].missing[0].id, "screen_locked");
+  assert.equal(res3.answers[1].ok, true, "windows still answers while locked: " + JSON.stringify(res3.answers[1]));
+});
+
+test("stdin: with poll(2) missing the helper still reads every job (blocking read) and answers it", () => {
+  const world = createMac({ missing: ["poll"] });
+  world.addApp({ name: "Notes", pid: 4420, running: true });
+  world.window({ app: "Notes", title: "A note", at: [40, 50], size: [400, 300], front: true });
+  const res = run(world, [{ mode: "status" }, { mode: "windows" }, { mode: "windows" }], { gaps: [0, 0, 700] });
+  for (const answer of res.answers) assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.equal(res.answers[0].display, "mac");
+  assert.equal(res.answers[1].windows.length, 1);
+  assert.equal(res.answers[2].windows.length, 1, "the job that came 700 ms later was read too");
+  assert.equal(res.stderr.includes("SkyWake macOS helper started."), true, res.stderr);
+});
+
+test("imports: frameworks the Mac refuses do not end the helper; status and the first windows job still answer", () => {
+  const world = createMac({ failImports: ["Foundation", "AppKit", "ApplicationServices", "CoreGraphics", "QuartzCore", "ImageIO", "stdlib", "Carbon"] });
+  world.addApp({ name: "Notes", pid: 4420, running: true });
+  world.window({ app: "Notes", title: "A note", at: [40, 50], size: [400, 300], front: true });
+  const res = run(world, [{ mode: "status" }, { mode: "windows" }]);
+  assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
+  assert.equal(res.answers[0].display, "mac");
+  assert.equal(res.answers[1].ok, true, JSON.stringify(res.answers[1]));
+  assert.equal(res.answers[1].windows[0].title, "A note");
+});
