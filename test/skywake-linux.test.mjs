@@ -2320,7 +2320,7 @@ test("live: look lists plain text once, and after Save note it holds the sentenc
           "--window-size=1180,760",
           "--window-position=40,5",
           "--force-device-scale-factor=0.65",
-          `file://${ROOT}/.delegator/skywake-test/form.html`,
+          `file://${ROOT}/test/skywake-form.html`,
         ],
         { env, stdio: "ignore" },
       ),
@@ -2474,7 +2474,7 @@ test("live: open finds a browser window under another command name and for a bro
   writeFileSync(join(bin, "google-chrome"), `#!/bin/sh\nexec "${chrome}" "$@"\n`, { mode: 0o755 });
   const env = { ...process.env, GDK_BACKEND: "x11", PATH: `${bin}:${process.env.PATH || ""}` };
   delete env.WAYLAND_DISPLAY;
-  const url = `file://${ROOT}/.delegator/skywake-test/form.html`;
+  const url = `file://${ROOT}/test/skywake-form.html`;
   const switches = ["--no-sandbox", "--force-renderer-accessibility", "--enable-features=Accessibility", "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-dev-shm-usage", "--window-size=900,600"];
   const procs = [];
   const pids = [];
