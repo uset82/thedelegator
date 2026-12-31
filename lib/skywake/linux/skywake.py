@@ -2238,34 +2238,45 @@ def step_own(job, win, old, obj):
                         break
                     time.sleep(0.06)
                 if focused and not (guard.came if guard else False) and _core_focus_id() != pre["focus"]:
-                    # Give the user's window the keyboard back the same way _own_finish
-                    # does: ask the window manager first (_NET_ACTIVE_WINDOW), then fall
-                    # back to XSetInputFocus. The box may take a moment to report
-                    # FOCUSED again after the swap, so wait for it (up to seeMs).
-                    user_pre = pre.get("user")
-                    want = pre["focus"] if pre.get("focus") not in (0, 1) else user_pre
-                    if user_pre:
-                        _ask_active(user_pre)
-                    end_back = time.monotonic() + 0.35
-                    while time.monotonic() < end_back and _window_of(_core_focus_id()) != user_pre:
-                        time.sleep(0.04)
-                    if _window_of(_core_focus_id()) != user_pre:
+                    # Give the user's window the keyboard back at once: ask the window
+                    # manager (EWMH) and set the input focus together, so no letter the
+                    # user types meanwhile lands in the step's box. The box may take a
+                    # moment to report FOCUSED again, so wait for it (up to seeMs). The
+                    # user's window is guard.user when there is a guard.
+                    user_pre = guard.user if guard else pre.get("user")
+                    ask_user = user_pre
+                    want = pre["focus"] if (pre.get("focus") not in (0, 1) and ask_user == pre.get("user")) else ask_user
+                    if ask_user:
+                        _ask_active(ask_user)
+                    if want:
                         _set_input_focus(want)
                     back_end = time.monotonic() + min(see / 1000.0, 1.0)
-                    reasserted = time.monotonic()
+                    last_ask = time.monotonic()
                     while True:
+                        if guard and guard.came:
+                            state["result"] = {"ok": False, "reason": "user_active", "did": False,
+                                               "detail": "The user came into that window. Nothing more was typed.",
+                                               "value": _shown_of(obj, before)}
+                            return _own_finish(job, win, pre, state, o)
                         cur = _resolve(old["id"])
-                        back = _window_of(_core_focus_id()) == user_pre
+                        owner = _window_of(_core_focus_id())
+                        # "back" means the keyboard is in some window of the user's, not
+                        # in the step's own window.
+                        back = owner is not None and owner != wid
                         if cur is not None and _state(cur, "FOCUSED") and back:
                             focused = True
                             break
-                        if not back and time.monotonic() - reasserted >= 0.15:
-                            # The window manager may put the new window in front again
-                            # after our first try: ask for the user's window once more.
-                            if user_pre:
-                                _ask_active(user_pre)
-                            _set_input_focus(want)
-                            reasserted = time.monotonic()
+                        # Ask again only while the keyboard is in the step's window or
+                        # nowhere. If the user went on to a third window, the keyboard is
+                        # theirs: touch nothing (the rule _own_finish follows too).
+                        if (owner is None or owner == wid) and time.monotonic() - last_ask >= 0.15:
+                            ask_user = guard.user if guard else user_pre
+                            want = pre["focus"] if (pre.get("focus") not in (0, 1) and ask_user == pre.get("user")) else ask_user
+                            if ask_user:
+                                _ask_active(ask_user)
+                            if want:
+                                _set_input_focus(want)
+                            last_ask = time.monotonic()
                         if time.monotonic() >= back_end:
                             focused = False
                             break

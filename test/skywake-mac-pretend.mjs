@@ -240,6 +240,8 @@ export function createMac(options = {}) {
     missing: new Set(options.missing ?? []),
     // Frameworks this Mac's ObjC.import refuses, such as a name macOS 26 dropped.
     failImports: options.failImports ?? [],
+    // Frameworks ObjC.import loaded here; $.malloc and $.free arrive with "stdlib".
+    imported: new Set(),
     workspacePid: undefined,
   };
 
@@ -2894,6 +2896,9 @@ function makeDollar(world) {
   return new Proxy(dollar, {
     get(object, prop) {
       if (typeof prop === "symbol") return object[prop];
+      // malloc and free come with the stdlib import; before it (or when the Mac
+      // refuses it) they are undefined, as in a helper that did not import stdlib.
+      if ((prop === "malloc" || prop === "free") && !world.state.imported.has("stdlib")) return undefined;
       if (Object.prototype.hasOwnProperty.call(object, prop) || prop in object) return object[prop];
       throw new PretendError(`Unknown pretend macOS symbol: $.${String(prop)}`);
     },
@@ -2905,9 +2910,11 @@ const ORDERS = new Set(["CGEventPostToPid", "CGEventPost", "AXUIElementSetAttrib
 function makeObjC(world) {
   const objc = {
     import(name) {
-      if ((world.state.failImports ?? []).includes(String(name))) {
-        throw new PretendError(`No such framework: ${String(name)}`);
+      const framework = String(name);
+      if ((world.state.failImports ?? []).includes(framework)) {
+        throw new PretendError(`No such framework: ${framework}`);
       }
+      world.state.imported.add(framework.toLowerCase());
       return {};
     },
     bindFunction(name, spec) {

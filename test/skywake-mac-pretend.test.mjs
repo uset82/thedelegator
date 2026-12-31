@@ -119,6 +119,7 @@ test("the pretend Mac is strict: unknown names throw, raw void* is not an object
   assert.throws(() => runScript(world, "$.NoSuchThing()", []), /Unknown pretend macOS symbol: \$\.NoSuchThing/);
   assert.throws(() => runScript(world, "ObjC.bindFunction('NoSuchNative', ['void *', []])()", []), /Unknown pretend macOS function: NoSuchNative/);
   const probe = runScript(world, `
+    ObjC.import("stdlib");
     const raw = ObjC.bindFunction("CGWindowListCopyWindowInfo", ["void *", ["unsigned int", "unsigned int"]])(0, 0);
     let rawError = null;
     try { ObjC.deepUnwrap(raw); } catch (e) { rawError = e.message; }
@@ -1929,4 +1930,22 @@ test("imports: frameworks the Mac refuses do not end the helper; status and the 
   assert.equal(res.answers[0].display, "mac");
   assert.equal(res.answers[1].ok, true, JSON.stringify(res.answers[1]));
   assert.equal(res.answers[1].windows[0].title, "A note");
+});
+
+test("stdlib: the helper imports stdlib for key events, and a Mac that refuses it says why instead of a TypeError", () => {
+  const { world, win, id, controls } = desk();
+  const typed = run(world, [{ mode: "step", window: id, do: "type", control: controls.field, text: "hey", clear: true, enter: false, ways: ["own"], seeMs: 2500 }]).answers[0];
+  assert.equal(typed.ok, true, JSON.stringify(typed) + " " + world.stderr);
+  assert.equal(typed.did, true, JSON.stringify(typed));
+  assert.equal(win.children[0].text, "hey");
+  assert.equal(world.state.imported.has("stdlib"), true, "key events get their malloc buffer only after ObjC.import('stdlib')");
+
+  const noStd = desk({ world: { failImports: ["stdlib"] } });
+  const res = run(noStd.world, [{ mode: "step", window: noStd.id, do: "type", control: noStd.controls.field, text: "hey", clear: false, enter: false, ways: ["own"], seeMs: 2500 }]);
+  const refused = res.answers[0];
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.equal(refused.reason, "not_allowed", "a Mac without stdlib cannot make key events: " + JSON.stringify(refused));
+  assert.match(refused.detail, /stdlib|malloc|key/i, refused.detail);
+  assert.doesNotMatch(refused.detail, /TypeError/, refused.detail);
+  assert.equal(noStd.win.children[0].text, "", "nothing was typed");
 });

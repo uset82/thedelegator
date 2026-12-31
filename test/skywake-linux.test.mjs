@@ -4363,3 +4363,252 @@ print(json.dumps({"out": out, "asked": state["asked"], "xset": state["xset"], "t
   assert.deepEqual(got.stack, [300, 111], "the user's window stands above the target again");
   assert.match(got.out.detail, /was raised during the step; it was put back below the user's window/);
 });
+
+// SW20-37 review (Claude's probe): the restore loop must not pull the user back from a third window.
+const OWN_RESTORE_START = `
+import importlib.util, json, sys, time, types
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+gi_mod = types.ModuleType("gi")
+gi_mod.require_version = lambda *a: None
+repo_mod = types.ModuleType("gi.repository")
+atspi_mod = types.ModuleType("gi.repository.Atspi")
+atspi_mod.Component = types.ModuleType("Component")
+repo_mod.Atspi = atspi_mod
+gi_mod.repository = repo_mod
+sys.modules["gi"] = gi_mod
+sys.modules["gi.repository"] = repo_mod
+sys.modules["gi.repository.Atspi"] = atspi_mod
+
+def now():
+    return time.monotonic()
+`;
+
+test("linux: own does not pull the user back from a third window: the keyboard stays where the user went", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = OWN_RESTORE_START + `
+USER, TARGET, THIRD = 111, 300, 222
+UKID, TKID, XKID = 1001, 3001, 2221
+state = {"focus": UKID, "stack": [TARGET, USER], "active": USER, "front": USER,
+         "text": "old", "focused": False, "focused_at": 0.0, "asked": [], "xset": [],
+         "events": [], "moved": False, "restore_at": None, "lowered": 0}
+obj = object()
+
+def grab_focus(o):
+    state["focus"] = TKID
+    state["active"] = TARGET
+    state["stack"] = [USER, TARGET]
+    state["focused"] = True
+    state["focused_at"] = now()
+
+def core_focus():
+    # 0.2 s after the window manager gave the user's window (111) the keyboard back,
+    # the user clicks into a third window (222): the keyboard is theirs now.
+    if state["restore_at"] is not None and not state["moved"] and now() >= state["restore_at"] + 0.2:
+        state["moved"] = True
+        state["focus"] = XKID
+        state["active"] = THIRD
+        state["front"] = THIRD
+    return state["focus"]
+
+def ask_active(wid):
+    state["events"].append([round(now(), 3), "ask", wid])
+    state["asked"].append(wid)
+    if wid == USER:
+        state["active"] = USER
+        state["focus"] = UKID
+        state["focused"] = True
+        state["focused_at"] = now() + 0.25
+        state["restore_at"] = now()
+
+def set_input_focus(wid):
+    state["events"].append([round(now(), 3), "xset", wid])
+    state["xset"].append(wid)
+    # the window manager in this fake only honours the EWMH ask
+
+def window_of(wid):
+    if wid == UKID: return USER
+    if wid == TKID: return TARGET
+    if wid == XKID: return THIRD
+    if wid in (USER, TARGET, THIRD): return wid
+    return None
+
+def snapshot():
+    return {"focus": core_focus(), "stack": list(state["stack"]), "active": state["active"], "pointer": [0, 0]}
+
+def lower_below(target, user):
+    state["lowered"] += 1
+    state["stack"] = [target, user]
+    return True
+
+atspi_mod.Component.grab_focus = grab_focus
+
+class Own:
+    def __init__(self): self.ptr = 42
+    def begin(self): state["began"] = True
+    def focus(self, wid): state["own_focus"] = wid
+    def select_all(self): state["text"] = ""
+    def key(self, name): pass
+    def type(self, text):
+        state["text"] = state["text"] + text
+        state["typed"] = state.get("typed", []) + [text]
+        return True
+    def end(self, only=None): state["ended"] = True
+
+mod.status = lambda: {"display": "x11", "ready": True, "missing": [], "ways": []}
+mod.own = lambda: Own()
+mod._frame_of = lambda w: [0, 0]
+mod._snapshot = snapshot
+mod._window_of = window_of
+mod._core_focus_id = core_focus
+mod._ask_active = ask_active
+mod._set_input_focus = set_input_focus
+mod._in_front = lambda: state["front"]
+mod._lower_below = lower_below
+mod._resolve = lambda i: obj
+mod._state = lambda o, s: (state["focused"] and now() >= state["focused_at"]) if s == "FOCUSED" else True
+mod._raw_text_of = lambda o: state["text"]
+mod._is_hint_field = lambda o: False
+mod._hint_of = lambda o: ""
+
+win = {"window": "w:300:300", "program": "python3", "title": "SW20-LB", "place": [40, 70, 400, 120], "inFront": False, "minimised": False, "admin": False}
+old = {"id": "300:300.0.field", "role": "field", "name": "type here", "place": [11, 12, 396, 34]}
+job = {"id": 1, "mode": "step", "do": "type", "window": "w:300:300", "control": old, "text": "hi", "clear": False,
+       "enter": False, "ways": ["own"], "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
+       "timeoutMs": 15000, "seeMs": 1200}
+out = mod.step_own(job, win, old, obj)
+print(json.dumps({"out": out, "asked": state["asked"], "xset": state["xset"], "events": state["events"],
+                  "typed": state.get("typed", []), "text": state["text"], "focus": state["focus"],
+                  "active": state["active"], "front": state["front"], "stack": state["stack"],
+                  "moved": state["moved"], "lowered": state["lowered"]}))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 20000 });
+  assert.equal(r.status, 0, `own third window: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.moved, true, "the user did click into the third window during the restore");
+  assert.equal(got.out.ok, true, "the own step still types into the box: " + JSON.stringify(got.out));
+  assert.equal(got.out.did, true);
+  assert.deepEqual(got.typed, ["h", "i"], "both letters went into the box");
+  assert.equal(got.text, "oldhi");
+  assert.deepEqual(got.asked, [111], "the window manager is asked for the user's window exactly once; the user in the third window is not pulled back: " + JSON.stringify(got.events));
+  assert.equal(got.focus, 2221, "the keyboard stays in the user's third window");
+  assert.equal(got.active, 222, "the third window is still the active one");
+  assert.equal(got.front, 222);
+  assert.equal(got.events.length, 2, "only the first EWMH ask and the one XSetInputFocus: " + JSON.stringify(got.events));
+  assert.deepEqual(got.events[0].slice(1), ["ask", 111]);
+  assert.deepEqual(got.events[1].slice(1), ["xset", 1001]);
+  assert.ok(Math.abs(got.events[1][0] - got.events[0][0]) <= 0.05, "XSetInputFocus goes out together with the EWMH ask, not 0.35 s later: " + JSON.stringify(got.events));
+});
+
+test("linux: own stops with user_active when the user comes into the step's window while the focus is being given back", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = OWN_RESTORE_START + `
+USER, TARGET = 111, 300
+UKID, TKID = 1001, 3001
+guard = types.SimpleNamespace(came=False, user=USER, jumped=False)
+state = {"focus": UKID, "stack": [TARGET, USER], "active": USER, "front": USER,
+         "text": "old", "focused": False, "focused_at": 0.0, "asked": [], "xset": [],
+         "events": [], "restore_at": None}
+obj = object()
+
+def grab_focus(o):
+    state["focus"] = TKID
+    state["active"] = TARGET
+    state["stack"] = [USER, TARGET]
+    state["focused"] = True
+    state["focused_at"] = now()
+
+def core_focus():
+    # 0.1 s after the user's window got the keyboard back, the user clicks into the
+    # step's own window: the guard sees it (guard.came).
+    if state["restore_at"] is not None and not guard.came and now() >= state["restore_at"] + 0.1:
+        guard.came = True
+        state["focus"] = TKID
+        state["active"] = TARGET
+        state["front"] = TARGET
+    return state["focus"]
+
+def ask_active(wid):
+    state["events"].append([round(now(), 3), "ask", wid])
+    state["asked"].append(wid)
+    if wid == USER:
+        state["active"] = USER
+        state["focus"] = UKID
+        state["focused"] = True
+        state["focused_at"] = now() + 0.25
+        state["restore_at"] = now()
+
+def set_input_focus(wid):
+    state["events"].append([round(now(), 3), "xset", wid])
+    state["xset"].append(wid)
+
+def window_of(wid):
+    if wid == UKID: return USER
+    if wid == TKID: return TARGET
+    if wid in (USER, TARGET): return wid
+    return None
+
+def snapshot():
+    return {"focus": core_focus(), "stack": list(state["stack"]), "active": state["active"], "pointer": [0, 0]}
+
+def lower_below(target, user):
+    state["stack"] = [target, user]
+    return True
+
+atspi_mod.Component.grab_focus = grab_focus
+
+class Own:
+    def __init__(self): self.ptr = 42
+    def begin(self): state["began"] = True
+    def focus(self, wid): state["own_focus"] = wid
+    def select_all(self): state["text"] = ""
+    def key(self, name): pass
+    def type(self, text):
+        state["text"] = state["text"] + text
+        state["typed"] = state.get("typed", []) + [text]
+        return True
+    def end(self, only=None): state["ended"] = True
+
+mod.status = lambda: {"display": "x11", "ready": True, "missing": [], "ways": []}
+mod.own = lambda: Own()
+mod._frame_of = lambda w: [0, 0]
+mod._snapshot = snapshot
+mod._window_of = window_of
+mod._core_focus_id = core_focus
+mod._ask_active = ask_active
+mod._set_input_focus = set_input_focus
+mod._in_front = lambda: state["front"]
+mod._lower_below = lower_below
+mod._resolve = lambda i: obj
+mod._state = lambda o, s: (state["focused"] and now() >= state["focused_at"]) if s == "FOCUSED" else True
+mod._raw_text_of = lambda o: state["text"]
+mod._is_hint_field = lambda o: False
+mod._hint_of = lambda o: ""
+
+win = {"window": "w:300:300", "program": "python3", "title": "SW20-LB", "place": [40, 70, 400, 120], "inFront": False, "minimised": False, "admin": False}
+old = {"id": "300:300.0.field", "role": "field", "name": "type here", "place": [11, 12, 396, 34]}
+job = {"id": 1, "mode": "step", "do": "type", "window": "w:300:300", "control": old, "text": "hi", "clear": False,
+       "enter": False, "ways": ["own"], "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
+       "timeoutMs": 15000, "seeMs": 1200, "_guard": guard}
+out = mod.step_own(job, win, old, obj)
+print(json.dumps({"out": out, "asked": state["asked"], "events": state["events"],
+                  "typed": state.get("typed", []), "text": state["text"], "came": guard.came}))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 20000 });
+  assert.equal(r.status, 0, `own guard came: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.came, true, "the guard saw the user come into the step's window");
+  assert.equal(got.out.ok, false, "the step stops when the user comes: " + JSON.stringify(got.out));
+  assert.equal(got.out.reason, "user_active");
+  assert.equal(got.out.did, false);
+  assert.equal(got.out.frontStayed, true, "the user came, so the front stayed theirs");
+  assert.deepEqual(got.typed, [], "no letter was typed");
+  assert.equal(got.text, "old");
+  assert.deepEqual(got.asked, [111], "the restore is asked once, then the user's click ends it: " + JSON.stringify(got.events));
+  assert.match(got.out.detail, /The user came into that window\. Nothing more was typed\./);
+  assert.match(got.out.detail, /The user came into that window during the step\./);
+});
