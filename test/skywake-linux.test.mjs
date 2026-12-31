@@ -3542,12 +3542,12 @@ put("flatpak-user", "com.spotify.Client.desktop", ['Name=Spotify', 'Exec=/usr/bi
 put("snap", "audio.desktop", ['Name=Audio', 'Exec="/snap/bin/audio app" --opt %F'])
 put("user", "loc.desktop", ['Name=Locale', 'Name[en]=Local Editor', 'Exec=/usr/bin/loc-editor %U'])
 
-dirs = mod._app_dirs()
-want = ["/var/lib/flatpak/exports/share/applications",
+dirs = [os.path.normpath(d) for d in mod._app_dirs()]
+want = [os.path.normpath(p) for p in ["/var/lib/flatpak/exports/share/applications",
         os.path.expanduser("~/.local/share/flatpak/exports/share/applications"),
-        "/var/lib/snapd/desktop/applications"]
+        "/var/lib/snapd/desktop/applications"]]
 out = {"has_all": all(w in dirs for w in want),
-       "home_first": dirs[0] == os.path.expanduser("~/.local/share/applications")}
+       "home_first": dirs[0] == os.path.normpath(os.path.expanduser("~/.local/share/applications"))}
 
 real = mod._app_dirs
 mod._app_dirs = lambda: [os.path.join(root, "user"), os.path.join(root, "flatpak-user"), os.path.join(root, "snap")]
