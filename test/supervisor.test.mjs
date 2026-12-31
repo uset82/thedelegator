@@ -25,7 +25,7 @@ import { markSeen, noteTouched, noteWindow } from "../lib/presence.mjs";
 import { contentKey } from "../lib/store.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
-import { pulseIdleAgents, superviseOnce, turnEnd } from "../lib/supervisor.mjs";
+import { ACTIONABLE_KINDS, pulseIdleAgents, superviseOnce, turnEnd } from "../lib/supervisor.mjs";
 import { grantConsent, setWakeMode, readConsent, readWakeMode } from "../lib/consent.mjs";
 import { CODEX_CONNECTOR } from "../lib/connectors/codex-app-server.mjs";
 import { wakeViaPureCode } from "../lib/connectors/ide-wake.mjs";
@@ -2320,4 +2320,104 @@ test("SW20-12: when a wake throws before any hand starts, the supervisor's faile
   const events = JSON.parse(readFileSync(join(project.root, ".delegator", "supervision", "wakes", "vsc.json"), "utf8")).events;
   assert.equal(events.at(-1).tier, "skywake");
   assert.equal(events.at(-1).mode, "skywake");
+});
+
+// ── SW20-19: a builder whose work was sent back for changes is woken too ─────
+
+test("SW20-19: changes requested wake the idle builder once, and its line names the task and says to finish the changes", async (t) => {
+  const p = team(t, { repo: true, agents: { ada: { ide: "workbuddy" } } });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+  const sha = git(p.root, "rev-parse", "HEAD");
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T1", content: "Build the login page" });
+  deliverAssignment({ ...p.now(), agent: "ada", taskId: "T1", sha, tests: { result: "passed" } });
+  decideDelivery({ ...p.now(), sender: "linus", taskId: "T1", agent: "ada", verdict: "changes_requested", content: "The title is wrong." });
+  const top = stepsFor(p.look(), "ada")[0];
+  assert.equal(top.kind, "rework", "the requested changes are what waits for the builder");
+  const lines = [];
+  const engine = pretendEngine({
+    buildSafeWakeText: (who, duty) => {
+      lines.push(duty);
+      return `[TheDelegator] ${who}: ${duty ?? "wake up"}`;
+    },
+  });
+  const t0 = Date.now() + 60_000;
+  const run = await pulseIdleAgents({ ...p.now(), now: t0, graceMs: 15_000, engine });
+  assert.equal(run.woken.length, 1, "exactly one wake for the idle builder");
+  assert.equal(run.woken[0].agent, "ada");
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /T1/, "the wake line names the task");
+  assert.match(lines[0], /finish the changes/, "and tells the builder to finish the changes");
+  assert.equal(readWakeRecord(p.ctx, "ada").taskId, "T1");
+});
+
+test("SW20-19: every kind of owed work wakes an idle IDE; plan kinds and closeout do not", async (t) => {
+  const owed = ["rework", "answer", "review", "start", "work", "fix", "answered"];
+  const notYet = ["continue", "plans", "closeout"];
+  // A new kind of step in obligations.mjs has to be put here or explained in supervisor.mjs.
+  const source = readFileSync(join(HERE, "..", "lib", "obligations.mjs"), "utf8");
+  const kinds = [...new Set([...source.matchAll(/\bkind: "([a-z]+)"/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(kinds, [...owed, ...notYet].sort(), "a new kind of step must be classified");
+  assert.deepEqual([...ACTIONABLE_KINDS].sort(), [...owed].sort());
+  for (const kind of notYet) assert.equal(ACTIONABLE_KINDS.has(kind), false, `${kind} waits for its own moment`);
+  const scenarios = {
+    rework: (p) => {
+      const sha = git(p.root, "rev-parse", "HEAD");
+      assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T1", content: "Build the page" });
+      deliverAssignment({ ...p.now(), agent: "ada", taskId: "T1", sha, tests: { result: "passed" } });
+      decideDelivery({ ...p.now(), sender: "linus", taskId: "T1", agent: "ada", verdict: "changes_requested", content: "Fix the title." });
+    },
+    answer: (p) => { p.say("grace", "Which colour should the header be?", { to: ["ada"], type: "question" }); },
+    review: (p) => {
+      const sha = git(p.root, "rev-parse", "HEAD");
+      assignTask({ ...p.now(), sender: "linus", receiver: "grace", taskId: "T1", content: "Write the page", reviewer: "ada" });
+      deliverAssignment({ ...p.now(), agent: "grace", taskId: "T1", sha, tests: { result: "passed" } });
+    },
+    start: (p) => { assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T1", content: "Build the page" }); },
+    work: (p) => {
+      assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T1", content: "Build the page" });
+      reportTask({ ...p.now(), agent: "ada", taskId: "T1", state: "started", note: "on it", key: "started:on it" });
+    },
+    fix: (p) => { correct(p.now(), { by: "linus", agent: "ada", text: "Do the header first." }); },
+    answered: (p) => {
+      const asked = p.say("ada", "Which colour do you want?", { to: "human", type: "question" });
+      p.clock.minutes(1);
+      assignTask({ ...p.now(), sender: "human", receiver: "ada", taskId: "T1", content: "Fix the total" });
+      reportTask({ ...p.now(), agent: "ada", taskId: "T1", state: "blocked", note: "Which price is right?" });
+      p.clock.minutes(1);
+      p.say("human", "Blue.", { replyTo: asked.id });
+    },
+  };
+  for (const kind of owed) {
+    const p = team(t, { repo: true, agents: { ada: { ide: "workbuddy" } } });
+    noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+    scenarios[kind](p);
+    const top = stepsFor(p.look(), "ada")[0];
+    assert.equal(top?.kind, kind, `the ${kind} scenario gives the builder a ${kind} step`);
+    const run = await pulseIdleAgents({ ...p.now(), now: Date.now() + 60_000, graceMs: 15_000, engine: pretendEngine() });
+    const mine = run.woken.filter((w) => w.agent === "ada");
+    assert.equal(mine.length, 1, `${kind}: the idle IDE that owes it is woken exactly once`);
+    assert.equal(mine[0].agent, "ada");
+    assert.equal(run.woken.every((w) => stepsFor(p.look(), w.agent).some((x) => ACTIONABLE_KINDS.has(x.kind))), true, `${kind}: every IDE woken has owed work`);
+    assert.equal(readWakeRecord(p.ctx, "ada").dutyKey, top.id, `${kind}: the wake is for that step`);
+  }
+});
+
+test("SW20-19: after the builder delivers again there is no more wake for the old changes", async (t) => {
+  const p = team(t, { repo: true, agents: { ada: { ide: "workbuddy" } } });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+  const sha = git(p.root, "rev-parse", "HEAD");
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "T1", content: "Build the login page" });
+  deliverAssignment({ ...p.now(), agent: "ada", taskId: "T1", sha, tests: { result: "passed" } });
+  decideDelivery({ ...p.now(), sender: "linus", taskId: "T1", agent: "ada", verdict: "changes_requested", content: "The title is wrong." });
+  const t0 = Date.now() + 60_000;
+  const first = await pulseIdleAgents({ ...p.now(), now: t0, graceMs: 15_000, engine: pretendEngine() });
+  assert.equal(first.woken.length, 1, "the requested changes wake the builder");
+  const rec = readWakeRecord(p.ctx, "ada");
+  assert.equal(rec.dutyKey, stepsFor(p.look(), "ada")[0].id);
+  // The builder delivers the changes: the old rework is gone and only the review waits now.
+  deliverAssignment({ ...p.now(), agent: "ada", taskId: "T1", sha, tests: { result: "passed" } });
+  assert.equal(stepsFor(p.look(), "ada").length, 0, "nothing waits for the builder now");
+  const later = await pulseIdleAgents({ ...p.now(), now: t0 + WAKE_SCHEDULE_MS[0] + 1000, graceMs: 15_000, engine: pretendEngine() });
+  assert.equal(later.woken.some((w) => w.agent === "ada"), false, "no more wake for the old changes");
+  assert.deepEqual(readWakeRecord(p.ctx, "ada"), rec, "the old wake record is left as it was");
 });
