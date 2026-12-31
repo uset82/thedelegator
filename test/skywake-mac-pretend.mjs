@@ -1287,6 +1287,11 @@ function axAttribute(world, el, name) {
     }
     case "AXFocused": return ok(numTarget(nodeFocused(node) ? 1 : 0));
     case "AXValue": {
+      // SW20-25: a read that can't be answered: an error, kCFNull, or no value at all. A real ""
+      // is still a string target (the node's own text).
+      if (node.valueError) return { code: AX_FAILURE, target: null };
+      if (node.valueNull) return { code: AX_OK, target: nullTarget(world) };
+      if (node.valueNone) return { code: AX_NO_VALUE, target: null };
       const value = nodeValueTarget(world, node);
       return value ? ok(value) : none;
     }

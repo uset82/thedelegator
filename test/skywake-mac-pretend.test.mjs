@@ -883,6 +883,84 @@ test("slow program: a step whose program stops answering for its name is named h
   assert.ok(took < 6000, `answered before timeoutMs: ${took} ms`);
 });
 
+// SW20-25: a field whose text can't be read has the value null, never "": an unread box is not an
+// empty one, so nothing is typed into it, no key is said to have changed it, and an unread box
+// after Enter is no proof that the line left.
+
+test("unreadable text: look gives null for a field whose AXValue can't be read; a real '' and a hint-only field stay ''", { todo: waitFor }, () => {
+  const lookField = (options, before) => {
+    const { world, win } = desk(options);
+    if (before) before(world, win);
+    const res = run(world, [{ mode: "look", window: `w:${win.number}:${win.pid}`, most: 20, hidden: false, timeoutMs: 9000 }]);
+    assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
+    return (res.answers[0].controls ?? []).find((c) => c.role === "field" && c.name === "Note");
+  };
+  // A field that holds text reads that text.
+  const draft = lookField({ field: { text: "half written" } });
+  assert.ok(draft, "the field is listed");
+  assert.equal(draft.value, "half written", "a readable field gives its text");
+  // A field that is really empty stays "".
+  assert.equal(lookField({}).value, "", "a real empty string is empty");
+  // Only the hint showing counts as empty.
+  assert.equal(lookField({ field: { text: "Type here" } }).value, "", "a value equal to the hint is ''");
+  // AXValue answers with an error: no value, null (not "").
+  const errored = lookField({ field: { text: "half written" } }, (world, win) => { win.children[0].valueError = true; });
+  assert.ok(errored, "the field is still listed when its text can't be read");
+  assert.equal(errored.value, null, "an AXValue error gives null, never ''");
+  assert.equal(errored.can.includes("fill"), true, "it is still a field that can be filled");
+  // AXValue answers kCFNull: null.
+  assert.equal(lookField({ field: { text: "half written" } }, (world, win) => { win.children[0].valueNull = true; }).value, null, "kCFNull gives null");
+  // No AXValue at all: null.
+  assert.equal(lookField({ field: { text: "half written" } }, (world, win) => { win.children[0].valueNone = true; }).value, null, "no AXValue gives null");
+});
+
+test("unreadable text: Enter sent and the box unreadable afterwards gives left:false and value:null (no proof it left)", { todo: waitFor }, () => {
+  const { world, win, controls } = desk();
+  // The Enter reaches the box (the text does leave 300 ms later), but AXValue stops answering
+  // from that moment: nobody can see whether the line is gone.
+  win.children[0].props.onEnter = (node) => { node.valueError = true; };
+  const res = run(world, [{
+    mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "hello",
+    clear: true, enter: true, ways: ["own"], seeMs: 2500, quietMs: 100, waitQuietMs: 0, timeoutMs: 15000,
+  }]);
+  const a = res.answers[0];
+  assert.equal(a.ok, true, JSON.stringify(a));
+  assert.equal(a.did, true);
+  assert.equal(a.entered, true, "Enter was sent");
+  assert.equal(a.left, false, "an unreadable box is no proof that the text left");
+  assert.equal(a.value, null, "what stands there after Enter can't be read: null");
+  assert.equal(win.children[0].text, "", "the text did leave the box in the model");
+});
+
+test("unreadable text: backspace sent, the box unreadable afterwards: did true with 'sent, not seen' (no change claimed)", { todo: waitFor }, () => {
+  // Readable before, unreadable after the key went in.
+  const late = desk({ field: { text: "ab" } });
+  late.world.after(5, () => { late.win.children[0].valueError = true; });
+  const r1 = run(late.world, [{
+    mode: "step", window: `w:${late.win.number}:${late.win.pid}`, do: "press", control: late.controls.field, key: "backspace",
+    ways: ["own"], seeMs: 1000, quietMs: 100, waitQuietMs: 0, timeoutMs: 15000,
+  }]);
+  const a = r1.answers[0];
+  assert.equal(a.ok, true, JSON.stringify(a));
+  assert.equal(a.did, true, "the key was sent");
+  assert.equal(a.detail, "sent, not seen", "no change is claimed from a text that can't be read");
+  assert.equal(a.value, null, "the value is unread: null");
+  assert.equal(late.win.children[0].text, "a", "the key did reach the field");
+  // Unreadable from the start: nothing was read before either; still sent, not seen.
+  const never = desk({ field: { text: "ab" } });
+  never.win.children[0].valueError = true;
+  const r2 = run(never.world, [{
+    mode: "step", window: `w:${never.win.number}:${never.win.pid}`, do: "press", control: never.controls.field, key: "backspace",
+    ways: ["own"], seeMs: 1000, quietMs: 100, waitQuietMs: 0, timeoutMs: 15000,
+  }]);
+  const b = r2.answers[0];
+  assert.equal(b.ok, true, JSON.stringify(b));
+  assert.equal(b.did, true);
+  assert.equal(b.detail, "sent, not seen");
+  assert.equal(b.value, null);
+  assert.equal(never.win.children[0].text, "a", "the key did reach the field");
+});
+
 test("a stop file in the middle of typing gives stopped, before the whole text", { todo: waitFor }, () => {
   const { world, win, controls } = desk();
   const stop = "/tmp/sw20-mac-stop";
