@@ -2158,8 +2158,8 @@ namespace SkyWake
               string av = before;
               while (true)
               {
+                if (SendCtrlA(hwnd)) Thread.Sleep(70);
                 if (StopNow) { lastFail = Fail(id, "stopped", "Stopped by stop file"); lastFail["way"] = way; return lastFail; }
-                if (!FrontOver(hwnd)) { SendCtrlA(); Thread.Sleep(70); }
                 if (FrontOver(hwnd)) { lastFail = Fail(id, "user_active", "The front window changed before taking back."); lastFail["way"] = way; return lastFail; }
                 SendBackspace();
                 Thread.Sleep(140);
@@ -3261,21 +3261,27 @@ namespace SkyWake
       return Native.SendInput(2, new Native.INPUT[] { d, u }, Marshal.SizeOf(typeof(Native.INPUT))) == 2;
     }
 
-    void SendCtrlA()
+    // Select all. The four keys go out in one piece right after the look, so the A can't reach the
+    // window where the user is by now and mark everything there. And no letter of theirs falls in
+    // between: with Ctrl held down it would be a command, a W closes the window.
+    bool SendCtrlA(IntPtr target)
     {
-      int size = Marshal.SizeOf(typeof(Native.INPUT));
       Native.INPUT c = new Native.INPUT(); c.type = 1; c.u.ki.wVk = 0x11; c.u.ki.wScan = 0x1D; c.u.ki.dwFlags = 0;
       Native.INPUT a = new Native.INPUT(); a.type = 1; a.u.ki.wVk = 0x41; a.u.ki.wScan = 0x1E; a.u.ki.dwFlags = 0;
       Native.INPUT au = new Native.INPUT(); au.type = 1; au.u.ki.wVk = 0x41; au.u.ki.wScan = 0x1E; au.u.ki.dwFlags = 0x0002;
       Native.INPUT cu = new Native.INPUT(); cu.type = 1; cu.u.ki.wVk = 0x11; cu.u.ki.wScan = 0x1D; cu.u.ki.dwFlags = 0x0002;
-      Native.SendInput(1, new Native.INPUT[] { c }, size);
-      Thread.Sleep(30);
-      Native.SendInput(1, new Native.INPUT[] { a }, size);
-      Thread.Sleep(40);
-      Native.SendInput(1, new Native.INPUT[] { au }, size);
-      Thread.Sleep(30);
-      Native.SendInput(1, new Native.INPUT[] { cu }, size);
-      Thread.Sleep(40);
+      Native.INPUT[] keys = new Native.INPUT[] { c, a, au, cu };
+      int size = Marshal.SizeOf(typeof(Native.INPUT));
+      if (StopNow || FrontOver(target)) return false;
+      return Native.SendInput(4, keys, size) == 4;
+    }
+
+    // Takes back our own letters, each with its own look, until Stop. Says how many.
+    string TakeBack(string text, IntPtr target)
+    {
+      int back = 0;
+      while (back < text.Length && !StopNow && !FrontOver(target) && SendBackspace()) back++;
+      return (back == text.Length ? "typed letters" : back + " of " + text.Length + " typed letters") + " taken back";
     }
 
     StepResult FrontStep(IntPtr hwnd, Dictionary<string, object> control, string doWhat, string text, bool clear, bool enterKey, int quietMs, int waitQuietMs, string stopPath, int seeMs)
@@ -3419,10 +3425,9 @@ namespace SkyWake
               // Select the whole text through the field's own TextPattern (as the own way does):
               // SendInput's Ctrl+A does not select in every WinForms/Chromium field. Fall back to
               // real Ctrl+A when the field has no TextPattern.
-              bool all = SelectAllUia(hwnd, ctrlId);
-              if (FrontOver(target)) return ForUser(res, "The front window changed before taking back.");
-              if (!all) SendCtrlA();
+              if (!SelectAllUia(hwnd, ctrlId)) SendCtrlA(target);
               Thread.Sleep(80);
+              if (StopNow) return Halted(res, "");
               if (FrontOver(target)) return ForUser(res, "The front window changed before taking back.");
               SendBackspace();
               KickControl(hwnd, ctrlId, 300);
@@ -3477,8 +3482,10 @@ namespace SkyWake
         if (!seen && FrontOver(target)) return ForUser(res, typed ? "The front window changed while the text was read back; what was typed stays there." : "The front window changed.");
         if (!seen && clear && text.Length > 0 && afterVal != null && NormText(afterVal).EndsWith(NormText(text)))
         {
-          for (int k = 0; k < text.Length && !FrontOver(target); k++) SendBackspace();
-          res.detail = "Text not replaced exactly; typed letters taken back";
+          string back = TakeBack(text, target);
+          if (StopNow) return Halted(res, "; " + back + ".");
+          if (FrontOver(target)) return ForUser(res, "The front window changed; " + back + ".");
+          res.detail = "Text not replaced exactly; " + back;
           res.did = false;
           res.left = false;
           if (enterKey) res.entered = false;
@@ -3513,8 +3520,10 @@ namespace SkyWake
             }
             else if (clear && text.Length > 0 && shown.Contains(text)) // see the own way
             {
-              for (int k = 0; k < text.Length && !FrontOver(target); k++) SendBackspace();
-              res.detail = "Text not seen in field before Enter; typed letters taken back";
+              string back = TakeBack(text, target);
+              if (StopNow) return Halted(res, "; " + back + ".");
+              if (FrontOver(target)) return ForUser(res, "The front window changed; " + back + ".");
+              res.detail = "Text not seen in field before Enter; " + back;
             }
             else res.detail = "Text not seen in field before Enter; typed text left as is";
             res.left = false;

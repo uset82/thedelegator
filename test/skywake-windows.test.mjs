@@ -145,7 +145,7 @@ test("SW20-01 windows: a WorkBuddy step guards every real key, waits for a pause
   assert.ok(wb.includes("the box didn't take the focus; no key was sent"), "no focus gives no_way");
   const focusAt = wb.indexOf("WbFocusOk(hwnd, control,");
   assert.ok(focusAt > 0, "the step asks MSAA whether the box has the focus");
-  const firstKeyAt = wb.indexOf("SendCtrlA()");
+  const firstKeyAt = wb.indexOf("SendCtrlA(hwnd)");
   assert.ok(focusAt < firstKeyAt, "the focus is proven before the first key");
   assert.match(cs, /bool WbFocusOk\(IntPtr hwnd, Dictionary<string, object> control, int waitMs\)/);
   const helperFrom = cs.indexOf("bool WbFocusOk(IntPtr hwnd, Dictionary<string, object> control, int waitMs)");
@@ -178,18 +178,26 @@ test("SW20-01 windows: a real key looks who is in front right before it goes out
   const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   // Who it was 80 ms ago says nothing: the user may be in another window by now, and there a
   // Backspace takes out their own words. So nothing that takes time stands between look and key.
-  const keys = [...cs.matchAll(/(?<!void |bool )Send(?:CtrlA|Backspace|EnterKey)\(\)/g)];
-  assert.ok(keys.length >= 8, `all of them are found: ${keys.length}`);
+  const keys = [...cs.matchAll(/(?<!bool )Send(?:Backspace|EnterKey)\(\)/g)];
+  assert.equal(keys.length, 6, "Backspace in WorkBuddy, in front, in an empty field and to take our own letters back; Enter in WorkBuddy and in front");
   for (const { index, 0: key } of keys) {
     const before = cs.slice(0, index), look = before.lastIndexOf("FrontOver("), line = before.split("\n").length;
-    assert.ok(look > 0 && !/Thread\.Sleep|SelectAllUia|KickControl|FindFresh|WbFieldNow|SendCtrlA|SendUnicode/.test(before.slice(look)), `line ${line}: a fresh look stands right before ${key}`);
+    assert.ok(look > 0 && !/Thread\.Sleep|SelectAllUia|KickControl|FindFresh|WbFieldNow|SendCtrlA|SendUnicode|\n    \}\n/.test(before.slice(look)), `line ${line}: a fresh look stands right before ${key}`);
   }
   const from = cs.indexOf("int SendUnicode(string text, IntPtr target)"), letters = cs.slice(from, cs.indexOf("return sent;", from));
   assert.match(letters, /foreach \(char c in text\)[^]*if \(FrontOver\(target\) \|\| Native\.SendInput\(2, [^\n]*\) != 2\) break;/);
+  // Keys that belong together go out in one call. With a pause after Ctrl the A came to the window
+  // where the user was by then, and marked everything there.
+  assert.equal(cs.split("Native.SendInput(").length - 1, 5, "a letter, Enter, Backspace, Ctrl+A and the empty mouse message, each in one place");
+  for (const name of ["int SendUnicode(", "bool SendEnterKey(", "bool SendBackspace(", "bool SendCtrlA("]) {
+    const at = cs.indexOf(name), body = cs.slice(at, cs.indexOf("\n    }\n", at));
+    assert.ok(at > 0 && body.split("Native.SendInput(").length === 2 && !body.includes("Thread.Sleep"), `${name} one call and no pause`);
+  }
+  assert.match(cs, /if \(StopNow \|\| FrontOver\(target\)\) return false;\n\s*return Native\.SendInput\(4, keys, size\) == 4;/, "Ctrl+A has its own look");
   assert.match(cs, /bool FrontOver\(IntPtr target\) \{ return guard\.UserMoved \|\| guard\.UserIn \|\| Native\.GetForegroundWindow\(\) != target; \}/);
 });
 
-test("SW20-01 windows: Stop is asked before every real letter and every Enter, with each way", () => {
+test("SW20-01 windows: Stop is asked before every real key and every Enter, with each way", () => {
   const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   assert.match(cs, /bool StopNow \{ get \{ return StopHit\(stepStop\); \} \}/);
   assert.match(cs, /stepStop = Str\(job, "stop", ""\);\n\s*int timeoutMsJob/, "every step has its own stop file, WorkBuddy's too");
@@ -197,9 +205,11 @@ test("SW20-01 windows: Stop is asked before every real letter and every Enter, w
   assert.match(cs, /if \(StopNow\) break;\n\s*if \(FrontOver\(target\) \|\| Native\.SendInput\(2,/);
   const enters = [...cs.matchAll(/(?<!bool )SendEnter(?:Key|Own)\(|Native\.Send\(hwnd, 0x0100, new IntPtr\(0x0D\)/g)];
   assert.equal(enters.length, 6, "WorkBuddy in front and behind, direct, a classic field, a web field, front");
-  for (const { index } of enters) {
-    const before = cs.slice(0, index), asked = Math.max(before.lastIndexOf("StopNow)"), before.lastIndexOf("StopHit(stopPath))")), line = before.split("\n").length;
-    assert.ok(asked > 0 && !/Thread\.Sleep|SendUnicode\(|OwnType\(|SetValue\(|0x00C2|KickControl|FindFresh|WbFieldNow/.test(before.slice(asked)), `line ${line}: Stop is asked after the text and right before this Enter`);
+  const backs = [...cs.matchAll(/(?<!bool )SendBackspace\(\)/g)];
+  assert.equal(backs.length, 4, "WorkBuddy, front, an empty field, and our own letters");
+  for (const { index, 0: key } of [...enters, ...backs]) {
+    const before = cs.slice(0, index), asked = Math.max(before.lastIndexOf("StopNow"), before.lastIndexOf("StopHit(stopPath))")), line = before.split("\n").length;
+    assert.ok(asked > 0 && !/Thread\.Sleep|SendUnicode\(|SendCtrlA\(|SelectAllUia\(|OwnType\(|SetValue\(|0x00C2|KickControl|FindFresh|WbFieldNow|\n    \}\n/.test(before.slice(asked)), `line ${line}: Stop is asked right before ${key}`);
   }
   // The way front holds the user's place, so it asks in each of its waits: for the pause, while a
   // window only draws, for the focus, in each round of clearing, before the first letter, while
@@ -216,7 +226,11 @@ test("SW20-01 windows: Stop is asked before every real letter and every Enter, w
     /if \(!seen && StopNow\) return Halted\(/,
   ]) assert.match(front, wait);
   const wb = cs.slice(cs.indexOf("Dictionary<string, object> WorkBuddyStep("), cs.indexOf("AutomationElement UiaRoot("));
-  assert.match(wb, /while \(true\)\n\s*\{\n\s*if \(StopNow\)[^\n]*\n\s*if \(!FrontOver\(hwnd\)\) \{ SendCtrlA\(\);/);
+  assert.match(wb, /while \(true\)\n\s*\{\n\s*if \(SendCtrlA\(hwnd\)\) Thread\.Sleep\(70\);\n\s*if \(StopNow\)[^\n]*\n\s*if \(FrontOver\(hwnd\)\)[^\n]*\n\s*SendBackspace\(\);/);
+  // What our own letters are taken back for is said as it was: all of them, or how many.
+  assert.equal(front.split('string back = TakeBack(text, target);\n').length, 3);
+  assert.equal(front.split('if (StopNow) return Halted(res, "; " + back + ".");').length, 3);
+  assert.equal(front.split('if (FrontOver(target)) return ForUser(res, "The front window changed; " + back + ".");').length, 3);
   assert.match(wb, /if \(!typed && StopNow\) \{ lastFail = Fail\(id, "stopped", WbTypedSay\("Stopped by stop file", text, sent\)\);/);
 });
 
@@ -238,7 +252,7 @@ test("SW20-01 windows: no way deletes or types into a field whose text can't be 
     ["direct", part("StepResult DirectStep(", "StepResult OwnStep("), "if (RawOf(row) == null) { Unread(res); return 0; }", ["vp.SetValue("]],
     ["own, a classic field", own, "if (RawOf(row) == null) return Unread(res);", ["ClassicText(t)", "Native.Send(t, 0x00B1", "Native.Send(t, 0x00C2"]],
     ["own, a web field", web, "if (RawOf(curRow ?? row) == null) return Unread(res);", ["if (FieldHoldsText(hwnd, curRow ?? row))", "SelectAllUia(hwnd, wanted)", "OwnType(hwnd, text, stopPath)"]],
-    ["front", part("StepResult FrontStep(", "Dictionary<string, object> Step("), "if (ctrlId.Length > 0 && RawOf(curRow ?? frontTemplate) == null) return Unread(res);", ["if (clear)", "SelectAllUia(hwnd, ctrlId)", "SendCtrlA();", "SendUnicode(text, target)"]],
+    ["front", part("StepResult FrontStep(", "Dictionary<string, object> Step("), "if (ctrlId.Length > 0 && RawOf(curRow ?? frontTemplate) == null) return Unread(res);", ["if (clear)", "SelectAllUia(hwnd, ctrlId)", "SendCtrlA(target)", "SendUnicode(text, target)"]],
   ]) {
     const at = code.indexOf(check);
     assert.ok(at > 0, `${name} refuses a field whose text it can't read`);
@@ -553,6 +567,7 @@ public class SW20Stage {
   // between: a real click needs no such right. Never with their thread tied to the one they leave,
   // as in Take: with letters still waiting, that window could never come to the front again.
   public static void Go(IntPtr h) { for (int i = 0; i < 60 && GetForegroundWindow() != h; i++) { if (i > 0) System.Threading.Thread.Sleep(1); mouse_event(1, 0, 0, 0, UIntPtr.Zero); SetForegroundWindow(h); } }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
   static Hook refuse; static IntPtr hook = IntPtr.Zero;
   // The windows of this thread don't come to the front the next time (HCBT_ACTIVATE), and the file says so.
   public static bool Refuse(string file) {
@@ -571,13 +586,36 @@ public class SW20Stage {
   public static void Key() { keybd_event(0x7E, 0, 0, UIntPtr.Zero); keybd_event(0x7E, 0, 2, UIntPtr.Zero); }
 }
 "@
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing, Accessibility @"
+using System.Drawing; using System.Windows.Forms;
+// A field that its program draws itself. Others can read its text, but only real keys mark it.
+public class SW20Drawn : Control {
+  bool all;
+  public SW20Drawn() { SetStyle(ControlStyles.Selectable | ControlStyles.UserPaint, true); TabStop = true; Text = "drawn words"; }
+  protected override void OnMouseDown(MouseEventArgs e) { Focus(); base.OnMouseDown(e); }
+  protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyData == (Keys.Control | Keys.A)) { all = true; e.SuppressKeyPress = true; } }
+  protected override void OnKeyPress(KeyPressEventArgs e) {
+    string rest = all ? "" : Text; all = false;
+    if (e.KeyChar == (char)8) Text = rest.Length > 0 ? rest.Substring(0, rest.Length - 1) : ""; else if (e.KeyChar >= ' ') Text = rest + e.KeyChar;
+    Invalidate();
+  }
+  protected override void OnPaint(PaintEventArgs e) { e.Graphics.Clear(Color.White); e.Graphics.DrawString(Text, Font, Brushes.Black, 2, 4); }
+  protected override AccessibleObject CreateAccessibilityInstance() { return new Said(this); }
+  class Said : ControlAccessibleObject {
+    public Said(Control c) : base(c) { }
+    public override AccessibleRole Role { get { return AccessibleRole.Text; } }
+    public override AccessibleStates State { get { return AccessibleStates.Focusable | (Owner.Focused ? AccessibleStates.Focused : AccessibleStates.None); } }
+    public override string Value { get { return Owner.Text; } set { } }
+  }
+}
+"@
 function Now { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 function Told([string]$file) { $f = Join-Path $dir $file; if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f; return $true }; return $false }
 $me = $name.Substring($name.Length - 1)
 $form = New-Object System.Windows.Forms.Form
 $form.Text = $name; $form.Width = 420; $form.Height = 150; $form.StartPosition = 'Manual'
 $form.Location = New-Object System.Drawing.Point($x, $y); $form.ShowInTaskbar = $false
-$script:late = 0; $script:click = -1; $script:since = 0; $script:last = ''; $script:tick = 0; $script:mid = $false; $script:stopAt = 0
+$script:late = 0; $script:click = -1; $script:since = 0; $script:last = ''; $script:tick = 0; $script:mid = $false; $script:stopAt = 0; $script:first = $false
 if ($me -eq 'T') {
   $box = New-Object System.Windows.Forms.TextBox
   $box.Name = 'note'; $box.AccessibleName = 'Front note'; $box.Width = 340
@@ -593,11 +631,17 @@ if ($me -eq 'T') {
   # On a letter, not on the timer: that one waits until every letter has been worked off.
   $box.Add_TextChanged({ if ($script:mid -and $box.TextLength -gt 40) { $script:mid = $false; Set-Content -LiteralPath (Join-Path $dir 'go-B') -Value 'x' }
     if ($script:stopAt -gt 0 -and $box.TextLength -ge $script:stopAt) { $script:stopAt = 0; Set-Content -LiteralPath (Join-Path $dir 'stop') -Value 'x' } })
+  $drawn = New-Object SW20Drawn
+  $drawn.Name = 'drawn'; $drawn.AccessibleName = 'Front drawn'; $drawn.Width = 340; $drawn.Height = 24
+  $drawn.Location = New-Object System.Drawing.Point(20, 66); $form.Controls.Add($drawn)
+  # The user goes to B at the very first key of Ctrl+A.
+  $drawn.Add_KeyDown({ if ($script:first -and $_.KeyCode -eq 'ControlKey') { $script:first = $false; [SW20Stage]::Go([SW20Stage]::FindWindowW([NullString]::Value, 'SW20 Front B')) } })
 }
 if ($me -eq 'B') {
   $own = New-Object System.Windows.Forms.TextBox
   $own.Name = 'own'; $own.AccessibleName = 'Front draft'; $own.Width = 340; $own.Text = 'their own words'; $own.Select($own.TextLength, 0)
   $own.Location = New-Object System.Drawing.Point(20, 30); $form.Controls.Add($own)
+  $own.Add_KeyDown({ Add-Content -LiteralPath (Join-Path $dir 'keys-B') -Value ([string]$_.KeyData) -Encoding UTF8 })
 }
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 15
@@ -615,6 +659,7 @@ $timer.Add_Tick({
   }
   if ($me -eq 'T') {
     if (Told 'mid-B') { $script:mid = $true }
+    if (Told 'first-B') { $script:first = $true }
     if (Told 'refuse') { Set-Content -LiteralPath (Join-Path $dir 'refuses') -Value ([string][SW20Stage]::Refuse((Join-Path $dir 'go-B'))) }
     if (Test-Path -LiteralPath (Join-Path $dir 'stop-at')) { $script:stopAt = [int](Get-Content -LiteralPath (Join-Path $dir 'stop-at')); [void](Told 'stop-at') }
     if (Told 'count') { Set-Content -LiteralPath (Join-Path $dir 'counted') -Value ([string]$box.TextLength) }
@@ -714,6 +759,25 @@ $timer.Start()
       assert.ok(now === held || (when === "mid-B" && now === `${held}x`), `${when}: B holds ${now.slice(0, 60)} (${now.length - held.length} letters more), ${words(r)}`);
       if (now !== held) t.diagnostic("one letter was on its way when the user changed windows");
     }
+
+    // A field that its program draws itself: only real keys mark its text and take it out. When the
+    // user goes to B at the first of these keys, none of the others follows them there: Ctrl+A would
+    // mark all their words, and their next letter would replace them.
+    const drawn = (seen.controls ?? []).find((c) => c.role === "field" && c.name === "Front drawn");
+    assert.ok(drawn, `the drawn field of T is listed: ${JSON.stringify(seen.controls).slice(0, 400)}`);
+    const there = { control: { id: drawn.id, role: drawn.role, name: drawn.name, place: drawn.place }, ways: ["front"], enter: false };
+    await toA();
+    r = await step({ ...there, text: "marked and replaced" });
+    assert.deepEqual([r.ok, r.did, r.value, r.gaveBack], [true, true, "marked and replaced", true], words(r));
+    await toA();
+    tell("first-B");
+    for (let i = 0; i < 80 && existsSync(join(dir, "first-B")); i++) await sleep(25);
+    rmSync(join(dir, "keys-B"), { force: true });
+    r = await step({ ...there, text: "nobody writes this" });
+    assert.deepEqual([r.ok, r.reason, r.did, r.gaveBack], [false, "user_active", false, true], words(r));
+    assert.equal(await front(), "B");
+    await sleep(300);
+    assert.equal(said("keys-B"), "", "no key of ours came to the user's window");
 
     // Stop, in the middle of a long text and right after a short one: no further letter and no
     // Enter (T would empty its field then), and the user's window is in front again, with its own
