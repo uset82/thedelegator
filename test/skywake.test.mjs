@@ -486,6 +486,39 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.deepEqual([r.ok, world.sent.length], [true, 4]);
   });
 
+  test("a window that goes on changing is at work, so nobody calls the user, for an hour at most", async () => {
+    const world = desktop([chat()]);
+    const [, button] = world.windows[0].controls;
+    button.name = "Stop";
+    const row = control("text", "Ran 3 commands, 41 s");
+    world.windows[0].controls.push(row);
+    const ctx = team(world);
+    const again = () => wake(ctx, { evenBusy: true });
+    const reasons = [];
+    const look = async (name, minutes) => {
+      row.name = name;
+      sentAgo(ctx, minutes);
+      const r = await again();
+      reasons.push(r.reason);
+      return r;
+    };
+    await again();
+    // On 31 December ZCode worked for an hour without a word, and the user was called twice.
+    await look("Ran 3 commands, 41 s", 20); // nobody knows yet whether it moves
+    await look("Ran 7 commands, 58 s", 21); // a clock runs, also in front of a question
+    await look("Changed 1 file, 60 s", 22);
+    await look("Changed 1 file, 90 s", 30);
+    assert.deepEqual(reasons, ["not_sent", "not_sent", "busy", "busy"]);
+    const r = await look("Changed 1 file, 95 s", 61);
+    assert.equal(r.reason, "not_sent");
+    assert.match(r.detail, /^The line of \d\d:\d\d waits in its queue\. Its window goes on changing, but nothing was heard from it since\. Look what it is doing\.$/);
+    sentAgo(ctx, 16, "moved");
+    await look("Changed 1 file, 99 s", 40);
+    assert.equal(reasons.at(-1), "not_sent", "it stands still for a quarter of an hour");
+    assert.deepEqual(world.sent, [LINE]);
+    assert.doesNotMatch(readFileSync(lineFile(ctx, "opencode"), "utf8"), /Changed/, "only a checksum of its window is kept");
+  });
+
   test("a line that an idle IDE took isn't written again while it works on it", async () => {
     const world = desktop([chat()]);
     const [box, button] = world.windows[0].controls;
