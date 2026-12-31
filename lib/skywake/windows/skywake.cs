@@ -1508,6 +1508,273 @@ namespace SkyWake
       catch {}
     }
 
+    IAccessible MsaaAt(IntPtr hwnd, string id)
+    {
+      if (string.IsNullOrEmpty(id) || !id.StartsWith("msaa:")) return null;
+      IAccessible a = MsaaRoot(hwnd);
+      if (a == null) return null;
+      string rest = id.Substring(5);
+      if (rest.Length == 0) return a;
+      foreach (string part in rest.Split('.'))
+      {
+        int idx;
+        if (!int.TryParse(part, NumberStyles.Integer, CultureInfo.InvariantCulture, out idx) || idx < 0) return null;
+        IAccessible next = null;
+        foreach (KeyValuePair<int, IAccessible> kid in MsaaKids(a, 500))
+        {
+          if (kid.Key == idx) { next = kid.Value; break; }
+          if (kid.Key > idx) break;
+        }
+        if (next == null) return null;
+        a = next;
+      }
+      return a;
+    }
+
+    static bool WbPlaceFits(UiRow r, Dictionary<string, object> control, Native.RECT wr)
+    {
+      List<object> place = Arr(control.ContainsKey("place") ? control["place"] : null);
+      if (place.Count != 4) return true;
+      int px = Convert.ToInt32(place[0], CultureInfo.InvariantCulture);
+      int py = Convert.ToInt32(place[1], CultureInfo.InvariantCulture);
+      int pw = Convert.ToInt32(place[2], CultureInfo.InvariantCulture);
+      int ph = Convert.ToInt32(place[3], CultureInfo.InvariantCulture);
+      return Math.Abs((r.sx - wr.Left) - px) <= 8 && Math.Abs((r.sy - wr.Top) - py) <= 8 && Math.Abs(r.sw - pw) <= 10 && Math.Abs(r.sh - ph) <= 10;
+    }
+
+    bool WbRowOf(List<UiRow> rows, Dictionary<string, object> control, Native.RECT wr, out UiRow row)
+    {
+      row = null;
+      string id = control != null ? Str(control, "id") : "";
+      string role = control != null ? Str(control, "role") : "";
+      string name = control != null ? Str(control, "name") : "";
+      if (rows != null)
+      {
+        foreach (UiRow r in rows) if (id.Length > 0 && r.id == id) { row = r; return true; }
+        foreach (UiRow r in rows)
+          if ((role.Length == 0 || r.role == role) && r.name == name && WbPlaceFits(r, control, wr)) { row = r; return true; }
+      }
+      return false;
+    }
+
+    static bool WbIsEmpty(string v) { return v != null && IsEmptyText(v); }
+
+    // The field's text right now by MSAA, or null when it can't be read.
+    string WbFieldNow(IntPtr hwnd, Dictionary<string, object> control, out string hint)
+    {
+      hint = WbHint;
+      List<UiRow> rows = MsaaSnap(hwnd, 3000);
+      Native.RECT wr; RealRect(hwnd, out wr);
+      UiRow r;
+      if (!WbRowOf(rows, control, wr, out r) || r.role != "field") return null;
+      hint = r.hint ?? WbHint;
+      return r.raw;
+    }
+
+    void WbKey(IntPtr hwnd, int vk)
+    {
+      Native.Send(hwnd, 0x0100, new IntPtr(vk), new IntPtr(1), 500);
+      Native.Send(hwnd, 0x0101, new IntPtr(vk), unchecked((IntPtr)(int)0xC0000001), 500);
+    }
+
+    // Ctrl+A and Backspace posted to that window (own way). Chromium needs the modifier as keys.
+    void WbCtrlABack(IntPtr hwnd)
+    {
+      Native.Send(hwnd, 0x0100, new IntPtr(0x11), new IntPtr(1), 500);
+      Native.Send(hwnd, 0x0100, new IntPtr(0x41), new IntPtr(1), 500);
+      Native.Send(hwnd, 0x0101, new IntPtr(0x41), unchecked((IntPtr)(int)0xC0000001), 500);
+      Native.Send(hwnd, 0x0101, new IntPtr(0x11), unchecked((IntPtr)(int)0xC0000001), 500);
+      Thread.Sleep(100);
+      WbKey(hwnd, 0x08);
+    }
+
+    // A step on WorkBuddy entirely by MSAA and keys: not one UI Automation call (UIA froze it for
+    // about 210 seconds). Press = accDoDefaultAction; focus = accSelect(TAKEFOCUS); its Slate box
+    // takes only keys, cleared with Ctrl+A and Backspace. Covered, the page is drawn first and the
+    // window put back always. front stays the last way.
+    Dictionary<string, object> WorkBuddyStep(object id, IntPtr hwnd, Dictionary<string, object> job, string doWhat, int timeoutMsJob, string stopPath)
+    {
+      Stopwatch sw = Stopwatch.StartNew();
+      string text = Str(job, "text", "");
+      bool clear = Flag(job, "clear", false);
+      bool enterKey = Flag(job, "enter", false);
+      int seeMs = Math.Max(1, Math.Min(Int(job, "seeMs", 2500), Math.Max(1, timeoutMsJob - 1500)));
+      Dictionary<string, object> control = null;
+      object co;
+      if (job.TryGetValue("control", out co) && co is Dictionary<string, object>) control = (Dictionary<string, object>)co;
+      List<object> waysL = Arr(job.ContainsKey("ways") ? job["ways"] : null);
+      List<string> ways = new List<string>();
+      foreach (object w in waysL) { string s = Convert.ToString(w, CultureInfo.InvariantCulture).ToLowerInvariant(); if (s == "own" || s == "front" || s == "direct") ways.Add(s); }
+      if (ways.Count == 0) { ways.Add("own"); ways.Add("front"); }
+      int oldEx = 0; IntPtr oldFront = IntPtr.Zero;
+      bool lifted = false;
+      Dictionary<string, object> lastFail = null;
+      try
+      {
+        lifted = LiftWorkBuddy(hwnd, stepDeadline, out oldEx, out oldFront);
+        if (doWhat == "fly")
+        {
+          Dictionary<string, object> fly = Ok(id);
+          fly["way"] = null; fly["did"] = false; fly["flew"] = false; fly["at"] = null; fly["value"] = null; fly["left"] = null;
+          fly["frontStayed"] = true; fly["ms"] = (int)sw.ElapsedMilliseconds;
+          return fly;
+        }
+        Native.RECT wr; RealRect(hwnd, out wr);
+        List<UiRow> rows = MsaaSnap(hwnd, Math.Min(4000, Math.Max(300, (int)(stepDeadline - DateTime.UtcNow).TotalMilliseconds)));
+        UiRow row = null;
+        if (control != null && Str(control, "id").Length > 0 && !WbRowOf(rows, control, wr, out row))
+          return Fail(id, "changed", "The control moved or changed; nothing was touched.");
+        if (doWhat == "click")
+        {
+          if (row == null && rows != null) { foreach (UiRow rb in rows) if (rb.role == "button") { row = rb; break; } }
+          if (row == null || row.role != "button") return Fail(id, "no_way", "That control is not a button.");
+          IAccessible a = MsaaAt(hwnd, row.id);
+          bool pressed = false;
+          if (a != null) { try { a.accDoDefaultAction(0); pressed = true; } catch { pressed = false; } }
+          if (!pressed) return Fail(id, "no_way", "The button did not answer a press.");
+          Dictionary<string, object> okc = Ok(id);
+          okc["way"] = ways.Count > 0 ? ways[0] : "own"; okc["did"] = true; okc["flew"] = false; okc["at"] = null; okc["value"] = null; okc["left"] = null;
+          okc["frontStayed"] = Native.GetForegroundWindow() != hwnd || oldFront == Native.GetForegroundWindow();
+          okc["ms"] = (int)sw.ElapsedMilliseconds;
+          return okc;
+        }
+        if (doWhat != "type") return Fail(id, "no_way", "That step is not supported in WorkBuddy.");
+        UiRow fieldRow;
+        if (control == null || !WbRowOf(rows, control, wr, out fieldRow) || fieldRow.role != "field")
+          return Fail(id, "changed", "The control moved or changed; nothing was touched.");
+        control = new Dictionary<string, object>();
+        control["id"] = fieldRow.id; control["role"] = fieldRow.role; control["name"] = fieldRow.name; control["hint"] = fieldRow.hint;
+        control["place"] = new List<object> { fieldRow.sx - wr.Left, fieldRow.sy - wr.Top, fieldRow.sw, fieldRow.sh };
+        foreach (string way in ways)
+        {
+          if (way == "direct") { lastFail = Fail(id, "no_way", "A text set from outside doesn't count in WorkBuddy; only keys do."); lastFail["way"] = "direct"; continue; }
+          if (StopHit(stopPath)) { Dictionary<string, object> st = Fail(id, "stopped", "Stopped by stop file"); st["way"] = way; return st; }
+          if (DateTime.UtcNow >= stepDeadline) break;
+          IntPtr userFront = Native.GetForegroundWindow();
+          bool tookFront = false;
+          bool frontStayed = true;
+          bool gaveBack = false;
+          try
+          {
+            string hint;
+            string before = WbFieldNow(hwnd, control, out hint);
+            if (before == null) { lastFail = Fail(id, "failed", "Its chat box can't be read; nothing was typed."); lastFail["way"] = way; continue; }
+            if (way == "front")
+            {
+              if (Native.IsIconic(hwnd)) Native.ShowWindow(hwnd, 9);
+              Native.Activate(hwnd);
+              DateTime takeUntil = DateTime.UtcNow.AddMilliseconds(1500);
+              while (DateTime.UtcNow < takeUntil && Native.GetForegroundWindow() != hwnd) Thread.Sleep(40);
+              if (Native.GetForegroundWindow() != hwnd) { lastFail = Fail(id, "no_way", "Windows kept the window in the background."); lastFail["way"] = "front"; continue; }
+              tookFront = true; frontStayed = false;
+            }
+            IAccessible fa = MsaaAt(hwnd, fieldRow.id);
+            if (fa != null) { try { fa.accSelect(1, 0); } catch {} }
+            Thread.Sleep(120);
+            if (clear && before.Length > 0)
+            {
+              // Posted Ctrl+A does not select in Chromium/Slate (only real keys do): the own way
+              // leaves the old text alone and lets the front way clear it.
+              if (way != "front")
+              {
+                lastFail = Fail(id, "no_way", "clear: the old text could not be removed; nothing typed");
+                lastFail["way"] = way; lastFail["did"] = false; lastFail["value"] = null;
+                continue;
+              }
+              DateTime clearUntil = DateTime.UtcNow.AddMilliseconds(Math.Min(seeMs, Math.Max(500, (int)(stepDeadline - DateTime.UtcNow).TotalMilliseconds)));
+              bool emptied = false;
+              string av = before;
+              while (true)
+              {
+                SendCtrlA(); Thread.Sleep(70); SendBackspace();
+                Thread.Sleep(140);
+                string h2;
+                av = WbFieldNow(hwnd, control, out h2);
+                if (WbIsEmpty(av)) { emptied = true; break; }
+                if (DateTime.UtcNow >= clearUntil) break;
+              }
+              if (!emptied)
+              {
+                lastFail = Fail(id, "no_way", "clear: the old text could not be removed; nothing typed");
+                lastFail["way"] = way; lastFail["did"] = false; lastFail["value"] = null;
+                continue;
+              }
+              before = "";
+            }
+            if (text.Length > 0 || enterKey)
+            {
+              bool typed = true;
+              if (text.Length > 0)
+              {
+                if (way == "front") typed = SendUnicode(text);
+                else { OwnType(hwnd, text, stopPath); typed = true; }
+              }
+              string afterVal = null;
+              bool seen = false;
+              DateTime readUntil = DateTime.UtcNow.AddMilliseconds(Math.Min(seeMs, Math.Max(300, (int)(stepDeadline - DateTime.UtcNow).TotalMilliseconds)));
+              while (DateTime.UtcNow < readUntil)
+              {
+                string h3;
+                afterVal = WbFieldNow(hwnd, control, out h3);
+                bool okNow = afterVal != null && (clear ? (text.Length == 0 ? WbIsEmpty(afterVal) : SameText(afterVal, text)) : (text.Length > 0 && afterVal.Contains(text) && afterVal != before));
+                if (okNow) { seen = true; break; }
+                Thread.Sleep(90);
+              }
+              if (!seen && text.Length > 0)
+              {
+                lastFail = Fail(id, "no_way", "Text not seen in its chat box; nothing more typed");
+                lastFail["way"] = way; lastFail["did"] = false; lastFail["value"] = afterVal;
+                continue;
+              }
+              bool left = false, entered = false;
+              if (enterKey)
+              {
+                if (way == "front") entered = SendEnterKey();
+                else { Native.Send(hwnd, 0x0100, new IntPtr(0x0D), new IntPtr(0x001C0001), 500); Native.Send(hwnd, 0x0101, new IntPtr(0x0D), unchecked((IntPtr)(int)0xC01C0001), 500); entered = true; }
+                DateTime leftUntil = DateTime.UtcNow.AddMilliseconds(1500);
+                while (DateTime.UtcNow < leftUntil)
+                {
+                  Thread.Sleep(120);
+                  string h4;
+                  string now = WbFieldNow(hwnd, control, out h4);
+                  if (now != null && (text.Length == 0 ? WbIsEmpty(now) : !now.Contains(text))) { left = true; break; }
+                }
+              }
+              Dictionary<string, object> okr = Ok(id);
+              okr["way"] = way; okr["did"] = seen; okr["flew"] = false; okr["at"] = null;
+              okr["value"] = afterVal == null ? null : ShownValue(afterVal, hint);
+              okr["left"] = enterKey ? (object)left : null;
+              if (enterKey) okr["entered"] = entered;
+              okr["frontStayed"] = way == "front" ? false : frontStayed;
+              okr["ms"] = (int)sw.ElapsedMilliseconds;
+              if (way == "front") okr["gaveBack"] = false;
+              return okr;
+            }
+            Dictionary<string, object> okt = Ok(id);
+            okt["way"] = way; okt["did"] = true; okt["flew"] = false; okt["at"] = null; okt["value"] = ""; okt["left"] = null;
+            okt["frontStayed"] = way == "front" ? false : frontStayed;
+            okt["ms"] = (int)sw.ElapsedMilliseconds;
+            if (way == "front") okt["gaveBack"] = false;
+            return okt;
+          }
+          finally
+          {
+            if (tookFront && userFront != IntPtr.Zero && userFront != hwnd && Native.IsWindow(userFront))
+            {
+              Native.Activate(userFront);
+              gaveBack = Native.GetForegroundWindow() == userFront;
+            }
+          }
+        }
+        if (lastFail != null) return lastFail;
+        return Fail(id, "no_way", "No way led into its chat box.");
+      }
+      finally
+      {
+        if (lifted) DropWorkBuddy(hwnd, oldEx, oldFront);
+      }
+    }
+
     AutomationElement UiaRoot(IntPtr hwnd)
     {
       string why;
@@ -2688,6 +2955,20 @@ namespace SkyWake
       if (!ParseToken(Str(job, "window"), out hwnd, out pid)) return Fail(id, "window_closed", "There is no such window.");
       EnsureVisible(hwnd);
       if (Native.IsHungAppWindow(hwnd)) return Fail(id, "failed", HungSay);
+      if (IsWorkBuddy(hwnd))
+      {
+        // Not one UI Automation call on WorkBuddy, inside a step either (see WorkBuddyStep).
+        string stopW = Str(job, "stop", "");
+        int quietW = Int(job, "quietMs", 2000), waitW = Int(job, "waitQuietMs", 0);
+        if (StopHit(stopW)) return Fail(id, "stopped", "Stopped by stop file");
+        if (UserActive(hwnd, quietW, waitW, stopW))
+        {
+          if (StopHit(stopW)) return Fail(id, "stopped", "Stopped by stop file");
+          return Fail(id, "user_active", "The user is in that window right now.");
+        }
+        stepDeadline = DateTime.UtcNow.AddMilliseconds(Math.Max(1, timeoutMsJob - 1000));
+        return WorkBuddyStep(id, hwnd, job, doWhat, timeoutMsJob, stopW);
+      }
       uiaMs = Math.Max(1, Math.Min(4000, (int)(stepDeadline - DateTime.UtcNow).TotalMilliseconds - 100));
       if (!IsWorkBuddy(hwnd) && !UiaAnswers(hwnd, Math.Max(1, uiaMs))) return Fail(id, "failed", HungSay);
       string rootWhy;
