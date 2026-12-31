@@ -670,14 +670,16 @@ def _hint_of(o):
 
 
 def _raw_text_of(o):
-    """The text the field actually holds. `did`, `before` and `clear` use this."""
+    """The text the field actually holds. `did`, `before` and `clear` use this.
+    Returns None when the text cannot be read (docs/skywake.md: an unreadable
+    field is null, never "")."""
     try:
         import gi
         gi.require_version("Atspi", "2.0")
         from gi.repository import Atspi
         return str(Atspi.Text.get_text(o, 0, -1))
     except Exception:
-        return ""
+        return None
 
 
 def _is_hint_field(o):

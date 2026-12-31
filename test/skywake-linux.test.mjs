@@ -317,7 +317,34 @@ print(json.dumps(out))
   assert.equal(got.after_step_equal, false);
   assert.equal(got.own.hint, "Own hint", "a field that names its own hint keeps it");
   assert.equal(got.own.equal, true);
-  assert.equal(got.own.step_not_used, false);
+	assert.equal(got.own.step_not_used, false);
+});
+
+test("linux: a field whose text cannot be read is null, never empty", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed to run the pretend program");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+class Node:
+    def __init__(self): pass
+    def get_attributes(self): return {}
+    def get_description(self): return ""
+mod._is_hint_field = lambda o: True
+# _raw_text_of returns None when the text cannot be read (docs/skywake.md).
+mod._raw_text_of = lambda o: None
+bare = Node()
+out = {"text": mod._text_of(bare), "shown": mod._shown_of(bare), "before": mod._type_before(bare)}
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 8000 });
+  assert.equal(r.status, 0, `unreadable field: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.text, null, "_text_of returns null for unreadable field");
+  assert.equal(got.shown, null, "_shown_of returns null for unreadable field");
+  assert.equal(got.before, null, "_type_before returns null for unreadable field");
 });
 
 test("linux: a pretend program that never answers is named at once, in look and step, with no pointer or key", () => {
