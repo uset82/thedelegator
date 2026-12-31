@@ -87,6 +87,17 @@ test("SW20-01 windows: no SetCursorPos or fixed literal true for flew/did/left/f
   assert.match(cs, /SetLayeredWindowAttributes/);
   assert.match(cs, /HwndTopmost/);
   assert.match(cs, /ApplyStepHint/);
+  // SW20-01 MSAA: WorkBuddy is read by IAccessible from its inner page, never by UI Automation;
+  // covered, a hidden look draws the page first and puts the window back always.
+  assert.match(cs, /AccessibleObjectFromWindow/);
+  assert.match(cs, /AccessibleChildren/);
+  assert.match(cs, /List<UiRow> MsaaSnap\(IntPtr hwnd, int budgetMs\)/);
+  assert.match(cs, /bool LiftWorkBuddy\(IntPtr hwnd, DateTime until, out int oldEx, out IntPtr front\)/);
+  assert.match(cs, /void DropWorkBuddy\(IntPtr hwnd, int oldEx, IntPtr front\)/);
+  assert.match(cs, /r\.id = "msaa:" \+ path;/);
+  assert.match(cs, /if \(workBuddy && hidden\) wbLift = LiftWorkBuddy\(hwnd, lookDeadline, out wbOldEx, out wbFront\);/);
+  assert.match(cs, /List<UiRow> rows = workBuddy \? MsaaSnap\(hwnd, leftMs\) : Snap\(hwnd, leftMs\);/);
+  assert.match(ps, /'Accessibility'/);
   // SW20-01 fields: the cache holds the Value pattern's own properties (without them the cached
   // read throws and the catch gave ""), and a text that can't be read is null, never "".
   assert.match(cs, /cr\.Add\(ValuePattern\.Pattern\); cr\.Add\(ValuePattern\.ValueProperty\); cr\.Add\(ValuePattern\.IsReadOnlyProperty\);/);
@@ -1026,6 +1037,56 @@ $form.Controls.Add($tb)
     webSeen = await look(webWin);
     webField = (webSeen.controls ?? []).find((c) => c.role === "field" && (c.name === "Web draft" || c.key === "draft" || c.hint === "type here")) ?? null;
     assert.equal(webField?.value, "half written web text more", "web: the look after typing gives the draft with the new words");
+  });
+
+  test("SW20-01 windows live: a covered WorkBuddy look draws its page first, reads the fresh box by MSAA and puts the window back", async (t) => {
+    const hangLog = "C:\\Users\\carlos\\.workbuddy-ai\\logs\\Diagnostics\\main-hang.log";
+    const beforeLog = existsSync(hangLog) ? readFileSync(hangLog, "utf8") : "";
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-wbcov-"));
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    const coverFile = put(join(root, "cover.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'SW20 Cover Form 2'
+$form.WindowState = 'Maximized'
+$form.ShowInTaskbar = $false
+[System.Windows.Forms.Application]::Run($form)
+`);
+    const cover = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", coverFile], { stdio: "ignore" });
+    t.after(() => { try { cover.kill(); } catch {} });
+    const h = startHelper();
+    t.after(() => h.close());
+    const findWin = async (pred) => {
+      for (let i = 0; i < 60; i++) {
+        const ws = await h.call({ mode: "windows" });
+        const win = (ws.windows ?? []).find(pred);
+        if (win) return win;
+        await sleep(250);
+      }
+      return null;
+    };
+    const coverWin = await findWin((w) => (w.title ?? "") === "SW20 Cover Form 2");
+    const wb = await findWin((w) => /workbuddy/i.test(w.program ?? "") && /WorkBuddy/i.test(w.title ?? "") && !w.minimised);
+    assert.ok(coverWin, "cover window listed");
+    assert.ok(wb, "WorkBuddy window listed");
+    for (let i = 0; i < 3; i++) {
+      const t0 = Date.now();
+      const seen = await h.call({ mode: "look", window: wb.window, most: 120, hidden: true, picture: null }, 12000);
+      const ms = Date.now() - t0;
+      const controls = seen.controls ?? [];
+      const chat = controls.find((c) => c.role === "field" && !c.secret);
+      const send = controls.find((c) => c.role === "button" && /^send$/i.test(c.name ?? ""));
+      const stop = controls.find((c) => c.role === "button" && /^stop$/i.test(c.name ?? ""));
+      assert.equal(seen.ok, true, `covered WorkBuddy look ${i + 1}: ${seen.reason} ${seen.detail}`);
+      assert.ok(ms < 5000, `covered WorkBuddy look ${i + 1} took ${ms} ms`);
+      assert.ok(chat, `covered look ${i + 1} chat box: ${controls.map((c) => c.role + ":" + c.name).join(", ").slice(0, 300)}`);
+      assert.equal(chat.hint, "Ask anything. Use @ to add context and / for skills and commands.");
+      assert.equal(chat.value, "", "an empty box is its hint, not a draft");
+      assert.ok(send && !stop, `covered look ${i + 1}: the page was drawn fresh, so Send stands there and not the old Stop (Send ${Boolean(send)}, Stop ${Boolean(stop)})`);
+      assert.match(chat.id, /^msaa:/, "the row came from the MSAA tree");
+    }
+    const afterLog = existsSync(hangLog) ? readFileSync(hangLog, "utf8") : "";
+    assert.equal(afterLog, beforeLog, "main-hang.log got a new line");
   });
 
   test("SW20-01 windows live: WorkBuddy look uses the inner page and answers within 5 seconds", async (t) => {

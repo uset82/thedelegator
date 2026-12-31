@@ -8,9 +8,10 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $csPath = Join-Path $scriptDir 'skywake.cs'
 $loaded = $false
 try {
+  Add-Type -AssemblyName Accessibility
   Add-Type -AssemblyName UIAutomationClient
   Add-Type -AssemblyName UIAutomationTypes
-  $refs = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','UIAutomationClient','UIAutomationTypes','WindowsBase')
+  $refs = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','Accessibility','UIAutomationClient','UIAutomationTypes','WindowsBase')
   $source = [System.IO.File]::ReadAllText($csPath, [System.Text.Encoding]::UTF8)
   if ([string]::IsNullOrWhiteSpace($CacheDir)) {
     $CacheDir = Join-Path ([System.IO.Path]::GetTempPath()) 'thedelegator-skywake'

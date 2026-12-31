@@ -19,6 +19,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Text;
+using Accessibility;
 using Microsoft.Win32;
 
 namespace SkyWake
@@ -239,6 +240,8 @@ namespace SkyWake
     [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfoW(uint action, uint param, out bool value, uint winIni);
     [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
+    [DllImport("oleacc.dll")] public static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+    [DllImport("oleacc.dll")] public static extern int AccessibleChildren(IAccessible c, int start, int n, [Out] object[] kids, out int got);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr SetTimer(IntPtr h, IntPtr id, uint ms, IntPtr proc);
     [DllImport("user32.dll")] public static extern bool KillTimer(IntPtr h, IntPtr id);
@@ -965,6 +968,7 @@ namespace SkyWake
       }
       if (!Native.IsWindow(hwnd)) return Fail(id, "window_closed", "There is no such window.");
       if (Native.IsHungAppWindow(hwnd)) return Fail(id, "failed", HungSay);
+      bool workBuddy = IsWorkBuddy(hwnd);
       int jobTimeoutMs = Int(job, "timeoutMs", 0);
       int lookMs = jobTimeoutMs > 0 ? Math.Max(1, jobTimeoutMs - 1000) : 8000;
       uiaMs = Math.Max(1, lookMs - 1000);
@@ -977,8 +981,14 @@ namespace SkyWake
       string picPath = Str(job, "picture", "");
       if (string.IsNullOrEmpty(picPath)) picPath = null;
       bool chromium = LooksChromium(hwnd);
-      bool workBuddy = IsWorkBuddy(hwnd);
       DateTime lookDeadline = DateTime.UtcNow.AddMilliseconds(lookMs);
+      // Covered, WorkBuddy's page sits in a hidden window and is old (it once showed a Stop button
+      // for hours). Before a look with hidden:true (the one before every wake) draw it first, nearly
+      // see-through and on top, without the keyboard; read, and put it back always.
+      bool wbLift = false; int wbOldEx = 0; IntPtr wbFront = IntPtr.Zero;
+      if (workBuddy && hidden) wbLift = LiftWorkBuddy(hwnd, lookDeadline, out wbOldEx, out wbFront);
+      try
+      {
       if (!workBuddy && (hidden || IsWebWindow(hwnd) || chromium)) AskReader(hwnd);
       if (!workBuddy && IsWebWindow(hwnd))
       {
@@ -986,8 +996,8 @@ namespace SkyWake
         catch (TimeoutException) { return Fail(id, "failed", TooSlow); }
       }
       int leftMs = Math.Max(1, (int)(lookDeadline - DateTime.UtcNow).TotalMilliseconds);
-      List<UiRow> rows = Snap(hwnd, leftMs);
-      if (rows == null) return Fail(id, "failed", TooSlow);
+      List<UiRow> rows = workBuddy ? MsaaSnap(hwnd, leftMs) : Snap(hwnd, leftMs);
+      if (rows == null) return workBuddy ? Fail(id, "no_way", WbNoPage) : Fail(id, "failed", TooSlow);
       bool lookTimedOut = false;
       DateTime until = DateTime.UtcNow.AddMilliseconds(hidden ? 3000 : chromium && !workBuddy ? 2000 : 0);
       while ((hidden || (chromium && !workBuddy)) && DateTime.UtcNow < until && DateTime.UtcNow < lookDeadline)
@@ -1002,7 +1012,7 @@ namespace SkyWake
         if (parkedRows == 0 && ((workBuddy && fields > 0) || (chromium && page > 0) || (!chromium && rows.Count >= 3 && fields > 0))) break;
         Thread.Sleep(180);
         int rem = Math.Max(1, (int)(lookDeadline - DateTime.UtcNow).TotalMilliseconds);
-        List<UiRow> nextRows = Snap(hwnd, rem);
+        List<UiRow> nextRows = workBuddy ? MsaaSnap(hwnd, rem) : Snap(hwnd, rem);
         if (nextRows == null) { lookTimedOut = true; break; }
         rows = nextRows;
       }
@@ -1054,6 +1064,11 @@ namespace SkyWake
       else a["picture"] = null;
       a["detail"] = detail;
       return a;
+      }
+      finally
+      {
+        if (wbLift) DropWorkBuddy(hwnd, wbOldEx, wbFront);
+      }
     }
 
     bool SavePicture(IntPtr hwnd, string path, out int width, out int height, out string error)
@@ -1309,6 +1324,188 @@ namespace SkyWake
         ? "WorkBuddy has no inner page to read."
         : "WorkBuddy's inner page may belong to another window.";
       return IntPtr.Zero;
+    }
+
+    // WorkBuddy is read by MSAA (IAccessible) from its inner page, never by UI Automation: a UIA
+    // call on its window froze it for about 210 seconds when its page was drawn. Role 42 with
+    // STATE_SYSTEM_FOCUSABLE is a field, 43 a button, 44 a tick box, 41 plain text.
+    const string WbHint = "Ask anything. Use @ to add context and / for skills and commands.";
+    const string WbNoPage = "WorkBuddy's inner page could not be read.";
+    static readonly Guid IID_IAccessible = new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");
+
+    static List<KeyValuePair<int, IAccessible>> MsaaKids(IAccessible a, int max)
+    {
+      List<KeyValuePair<int, IAccessible>> list = new List<KeyValuePair<int, IAccessible>>();
+      int c = 0;
+      try { c = a.accChildCount; } catch { return list; }
+      if (c <= 0) return list;
+      if (c > max) c = max;
+      int start = 0;
+      while (start < c)
+      {
+        int n = Math.Min(64, c - start);
+        object[] kids = new object[n];
+        int got = 0;
+        try { if (Native.AccessibleChildren(a, start, n, kids, out got) < 0) break; } catch { break; }
+        if (got <= 0) break;
+        for (int i = 0; i < got && i < n; i++)
+        {
+          IAccessible ch = kids[i] as IAccessible;
+          if (ch != null) list.Add(new KeyValuePair<int, IAccessible>(start + i, ch));
+        }
+        start += got;
+        if (got < n) break;
+      }
+      return list;
+    }
+
+    IAccessible MsaaRoot(IntPtr hwnd)
+    {
+      string why;
+      IntPtr page = AskRoot(hwnd, out why);
+      if (page == IntPtr.Zero) return null;
+      try
+      {
+        Guid iid = IID_IAccessible;
+        object got = null;
+        if (Native.AccessibleObjectFromWindow(page, 0xFFFFFFFC, ref iid, out got) != 0) return null;
+        return got as IAccessible;
+      }
+      catch { return null; }
+    }
+
+    // The text a WorkBuddy box holds: an empty Slate editor answers BOM + newline + the placeholder.
+    static string MsaaFieldText(string raw, out string hint)
+    {
+      hint = WbHint;
+      string v = raw ?? "";
+      if (v.Length > 0 && v[0] == '\uFEFF') v = v.Substring(1);
+      v = v.TrimStart('\r', '\n');
+      if (v == WbHint) return "";
+      return v;
+    }
+
+    // Every row of WorkBuddy's inner page by MSAA. Never calls UI Automation.
+    List<UiRow> MsaaSnap(IntPtr hwnd, int budgetMs)
+    {
+      IAccessible root = MsaaRoot(hwnd);
+      if (root == null) return null;
+      List<UiRow> rows = new List<UiRow>();
+      DateTime until = DateTime.UtcNow.AddMilliseconds(Math.Max(300, budgetMs));
+      Queue<KeyValuePair<string, IAccessible>> q = new Queue<KeyValuePair<string, IAccessible>>();
+      foreach (KeyValuePair<int, IAccessible> kid in MsaaKids(root, 500))
+        q.Enqueue(new KeyValuePair<string, IAccessible>(kid.Key.ToString(CultureInfo.InvariantCulture), kid.Value));
+      int count = 0, order = 0;
+      while (q.Count > 0 && count < 2500 && DateTime.UtcNow < until)
+      {
+        KeyValuePair<string, IAccessible> item = q.Dequeue();
+        count++;
+        IAccessible a = item.Value;
+        string path = item.Key;
+        int ro = -1, state = 0;
+        try
+        {
+          object roleObj = a.get_accRole(0);
+          ro = roleObj is int ? (int)roleObj : -1;
+          object stateObj = a.get_accState(0);
+          state = stateObj is int ? (int)stateObj : 0;
+        }
+        catch { continue; }
+        bool invisible = (state & 0x8000) != 0;   // STATE_SYSTEM_INVISIBLE
+        bool offscreen = (state & 0x10000) != 0;  // STATE_SYSTEM_OFFSCREEN
+        if (!invisible)
+        {
+          foreach (KeyValuePair<int, IAccessible> kid in MsaaKids(a, 500))
+            q.Enqueue(new KeyValuePair<string, IAccessible>(path + "." + kid.Key.ToString(CultureInfo.InvariantCulture), kid.Value));
+        }
+        if (invisible || offscreen) continue;
+        string role = null;
+        if (ro == 42)
+        {
+          if ((state & 0x100000) == 0) continue;  // role 42 without STATE_SYSTEM_FOCUSABLE is not a field
+          role = "field";
+        }
+        else if (ro == 43) role = "button";
+        else if (ro == 44) role = "check";
+        else if (ro == 41) role = "text";
+        else continue;
+        string name = "";
+        try { name = (a.get_accName(0) ?? "").Trim(); } catch {}
+        if ((role == "text" || role == "button" || role == "check") && name.Length == 0) continue;
+        int sx = 0, sy = 0, sw = 0, sh = 0;
+        try { a.accLocation(out sx, out sy, out sw, out sh, 0); } catch { continue; }
+        if (sw < 1 || sh < 1) continue;
+        UiRow r = new UiRow();
+        r.id = "msaa:" + path;
+        r.role = role;
+        r.name = name.Length > 200 ? name.Substring(0, 200) : name;
+        r.hint = ""; r.key = "";
+        r.secret = false;
+        r.on = (state & 0x1) == 0;                 // STATE_SYSTEM_UNAVAILABLE = switched off
+        r.focused = (state & 0x4) != 0;            // STATE_SYSTEM_FOCUSED
+        r.writable = role == "field";
+        r.native = IntPtr.Zero;
+        r.sx = sx; r.sy = sy; r.sw = sw; r.sh = sh;
+        r.order = order++;
+        if (role == "field")
+        {
+          string raw = null;
+          try { raw = a.get_accValue(0); } catch { raw = null; }
+          string hint;
+          string shown = raw == null ? null : MsaaFieldText(raw, out hint);
+          r.hint = WbHint;
+          r.raw = shown;
+          r.value = shown;
+          if (shown == null) r.hint = WbHint;
+        }
+        else if (role == "check")
+        {
+          r.value = (state & 0x10) != 0 ? "on" : "off";
+          r.raw = null;
+        }
+        else { r.value = null; r.raw = null; }
+        rows.Add(r);
+      }
+      return rows;
+    }
+
+    // Covered, WorkBuddy's page sits in a hidden window and is old: draw it first, nearly
+    // see-through and on top, without the keyboard. Returns true while lifted (Drop always puts
+    // it back, also after an error).
+    bool LiftWorkBuddy(IntPtr hwnd, DateTime until, out int oldEx, out IntPtr front)
+    {
+      oldEx = Native.GetWindowLong(hwnd, GwlExStyle);
+      front = Native.GetForegroundWindow();
+      if (FindRenderHost(hwnd) != IntPtr.Zero) return false;
+      RestoreGhost(hwnd);
+      Native.SetWindowLong(hwnd, GwlExStyle, oldEx | WsExLayered | WsExTransparent);
+      Native.SetLayeredWindowAttributes(hwnd, 0, 1, LwaAlpha);
+      Native.SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+      Thread.Sleep(350);
+      Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+      DateTime cap = DateTime.UtcNow.AddMilliseconds(3000);
+      if (cap > until) cap = until;
+      while (DateTime.UtcNow < cap)
+      {
+        if (FindRenderHost(hwnd) != IntPtr.Zero) { Thread.Sleep(150); break; }
+        Thread.Sleep(100);
+      }
+      return true;
+    }
+
+    void DropWorkBuddy(IntPtr hwnd, int oldEx, IntPtr front)
+    {
+      try
+      {
+        if (Native.IsWindow(hwnd))
+        {
+          Native.SetWindowLong(hwnd, GwlExStyle, oldEx);
+          Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
+          PutBehindFront(hwnd);
+        }
+        if (front != IntPtr.Zero && front != hwnd && Native.IsWindow(front) && Native.GetForegroundWindow() != front) Native.Activate(front);
+      }
+      catch {}
     }
 
     AutomationElement UiaRoot(IntPtr hwnd)
