@@ -29,6 +29,7 @@ const INDEX = join(HERE, "index.mjs");
 const LIVE = process.env.SKYWAKE_LIVE === "1";
 const mod = await import(pathToFileURL(INDEX).href);
 const HUNG_SAY = "This program doesn't respond. Close it and open it again.";
+const SLOW_SAY = "Reading this window took too long.";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -337,7 +338,7 @@ mod._app_for_window = never
 mod.list_windows = lambda: [win]
 mod._a11y_set = lambda on: None
 mod._capture_png = lambda *a, **k: None
-mod._walk_controls = lambda *a, **k: ([], 0)
+mod._walk_controls = lambda *a, **k: ([], 0, False)
 
 t0 = time.monotonic()
 out["probe"] = mod._program_answers(win)
@@ -392,7 +393,7 @@ mod.PROBE_S = 0.35
 t0 = time.monotonic()
 out["alive"] = mod._program_answers(win)
 out["alive_ms"] = int((time.monotonic() - t0) * 1000)
-mod._walk_controls = lambda *a, **k: ([{"id": "1:0.0", "role": "button", "name": "Back", "place": [0, 0, 10, 10]}], 0)
+mod._walk_controls = lambda *a, **k: ([{"id": "1:0.0", "role": "button", "name": "Back", "place": [0, 0, 10, 10]}], 0, False)
 back = mod.look({"id": "l2", "mode": "look", "window": "w:1:2", "most": 50, "hidden": False, "picture": None})
 out["back"] = [back.get("ok"), [c.get("name") for c in (back.get("controls") or [])]]
 
@@ -470,7 +471,7 @@ print(json.dumps(out))
   assert.deepEqual(got.next, [true, "front", true], "a way that sent nothing lets the next way try");
   assert.deepEqual(got.next_calls, { direct: 1, front: 1 });
   assert.ok(got.watchdog_ms >= 250 && got.watchdog_ms < 900, `given up one second before timeoutMs: ${got.watchdog_ms} ms`);
-  assert.deepEqual(got.watchdog, [false, "failed", HUNG_SAY, "slow"], "a step that never comes back gets the sentence");
+  assert.deepEqual(got.watchdog, [false, "failed", SLOW_SAY, "slow"], "the program answers for its name, so a step that never comes back is too slow, not hung");
   assert.equal(got.watchdog_abandoned, true, "the old job is abandoned");
   assert.ok(got.next_job_ms < 400, `the next job is taken at once: ${got.next_job_ms} ms`);
   assert.deepEqual(got.next_job, [true, "quick"], "the next job is answered while the old worker is stuck");
@@ -543,8 +544,8 @@ win = Node("frame", "SkyWake test form", kids=[
     Node("label", "Hidden label", states={"SHOWING"}, ext=(20, 540, 200, 24)),
     Node("static", "R" * 260, ext=(20, 570, 200, 24)),
 ])
-controls, more = mod._walk_controls(win, 777, [0, 0], 200, time.monotonic() + 5, False)
-limited, more_l = mod._walk_controls(win, 777, [0, 0], 6, time.monotonic() + 5, False)
+controls, more, _slow = mod._walk_controls(win, 777, [0, 0], 200, time.monotonic() + 5, False)
+limited, more_l, _slow_l = mod._walk_controls(win, 777, [0, 0], 6, time.monotonic() + 5, False)
 out["controls"] = [{"role": c["role"], "name": c["name"], "value": c["value"], "can": c["can"], "secret": c["secret"]} for c in controls]
 out["more"] = more
 out["limited"] = [c["role"] for c in limited]
@@ -655,6 +656,238 @@ test("linux: SW20-15 rules are in the helper source", () => {
   assert.ok(py.includes("_window_in_session") && py.includes("os.getsid(pid) == sid") && py.includes("start_new_session=True"), "a new window counts when its process is in the started session");
   assert.equal(py.includes('value = _state(o, "SELECTED")'), false, "a tab no longer gets true/false as its value");
   assert.ok(py.includes("rr + 2.0") && py.includes("max(0.5, rrad) + 2.0") && py.includes("ew + 4.0"), "dots, ring and arrow are painted larger than the whole-pixel mask");
+});
+
+test("linux: a window that answers for its name is too slow; a program that does not answer is hung", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed to run the pretend program");
+  const script = `
+import importlib.util, json, sys, time
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+win = {"window": "w:1:2", "program": "pretend", "title": "Slow", "place": [0, 0, 100, 100], "inFront": True, "minimised": False, "admin": False}
+out = {}
+mod._atspi_timeout = lambda ms: False
+mod.list_windows = lambda: [win]
+mod._a11y_set = lambda on: None
+mod._capture_png = lambda *a, **k: None
+mod.PROBE_S = 0.25
+
+class Node:
+    def get_name(self): return "Slow"
+    def get_child_count(self): return 3
+
+def alive(w):
+    return (object(), Node())
+
+def never(w):
+    time.sleep(30)
+
+# 1. Ask the program for its name: one that answers is alive, one that never
+# answers is hung. Only the hung one gets the sentence about closing it.
+mod._app_for_window = alive
+out["answers"] = mod._program_answers(win)
+t0 = time.monotonic()
+out["alive_say"] = mod._took_too_long_say(win)
+out["alive_say_ms"] = int((time.monotonic() - t0) * 1000)
+mod._app_for_window = never
+t0 = time.monotonic()
+out["noanswer"] = mod._program_answers(win, limit_s=0.25)
+out["noanswer_ms"] = int((time.monotonic() - t0) * 1000)
+t0 = time.monotonic()
+out["hung_say"] = mod._took_too_long_say(win, limit_s=0.3)
+out["hung_say_ms"] = int((time.monotonic() - t0) * 1000)
+
+# 2. A look whose walk runs over its limit: the window that answered its name
+# is too slow, never "doesn't respond". The walk gets the job's own limit,
+# one second before timeoutMs (3200 -> 2.2 s, not the old fixed 3 s).
+left = {}
+def slow_walk(wnode, pid, frame, most, deadline, hidden):
+    left["s"] = round(deadline - time.monotonic(), 2)
+    time.sleep(max(0.0, deadline - time.monotonic()) + 0.05)
+    return [], 0, True
+mod._walk_controls = slow_walk
+mod._app_for_window = alive
+t0 = time.monotonic()
+r = mod.look({"id": "ls", "mode": "look", "window": "w:1:2", "most": 20, "hidden": False, "picture": None, "timeoutMs": 3200})
+out["look_slow"] = [r.get("ok"), r.get("reason"), r.get("detail")]
+out["look_slow_ms"] = int((time.monotonic() - t0) * 1000)
+out["look_slow_left"] = left.get("s")
+
+# The same look when the program stopped answering for its name during the
+# walk: now it is hung, and still answered before the job's timeoutMs.
+calls = {"n": 0}
+def alive_then_dead(w):
+    calls["n"] += 1
+    # The start probe and the look's own window node (calls 1 and 2) answer;
+    # the name probe after the walk (call 3) does not.
+    return (object(), Node()) if calls["n"] <= 2 else never(w)
+mod._app_for_window = alive_then_dead
+t0 = time.monotonic()
+r = mod.look({"id": "lh", "mode": "look", "window": "w:1:2", "most": 20, "hidden": False, "picture": None, "timeoutMs": 1500})
+out["look_hung"] = [r.get("ok"), r.get("reason"), r.get("detail")]
+out["look_hung_ms"] = int((time.monotonic() - t0) * 1000)
+
+# 3. The helper loop gives a look the job's own limit (timeoutMs 1700 -> 0.7 s)
+# and names a walk that runs over it as too slow, not as a hung program.
+left = {}
+mod._app_for_window = alive
+mod.handle = mod.look
+t0 = time.monotonic()
+r = mod._serve({"id": "lserve", "mode": "look", "window": "w:1:2", "most": 20, "hidden": False, "picture": None, "timeoutMs": 1700})
+out["serve_look"] = [r.get("ok"), r.get("reason"), r.get("detail")]
+out["serve_look_ms"] = int((time.monotonic() - t0) * 1000)
+out["serve_look_left"] = left.get("s")
+
+# 4. A call that never comes back is given up one second before timeoutMs;
+# the answer says too slow when the program answers for its name, and hung
+# when it does not. Both looks and steps.
+def stuck(job):
+    time.sleep(30)
+mod.handle = stuck
+for who, mode, tmo in (("serve_slow_look", "look", 1300), ("serve_slow_step", "step", 1400)):
+    mod._app_for_window = alive
+    t0 = time.monotonic()
+    r = mod._serve({"id": who, "mode": mode, "window": "w:1:2", "timeoutMs": tmo})
+    out[who] = [r.get("ok"), r.get("reason"), r.get("detail")]
+    out[who + "_ms"] = int((time.monotonic() - t0) * 1000)
+    mod._app_for_window = never
+    t0 = time.monotonic()
+    r = mod._serve({"id": who, "mode": mode, "window": "w:1:2", "timeoutMs": 1800})
+    out[who.replace("slow", "hung")] = [r.get("ok"), r.get("reason"), r.get("detail")]
+    out[who.replace("slow", "hung") + "_ms"] = int((time.monotonic() - t0) * 1000)
+
+# 5. A step that wakes up past its deadline says the truth: the program
+# answers for its name, so it was too slow; one that does not is hung.
+mod._app_for_window = alive
+expired = {"id": "s-low", "mode": "step", "window": "w:1:2", "do": "fly", "_deadline": time.monotonic() - 0.1}
+out["given_up_slow"] = mod._given_up(expired, win)
+out["user_active_slow"] = mod._user_active(win, expired)
+out["given_up_no_win"] = mod._given_up()
+st = mod.handle_step(expired)
+out["step_slow"] = [st.get("ok"), st.get("reason"), st.get("detail"), st.get("did")]
+mod._app_for_window = never
+out["given_up_hung"] = mod._given_up(expired, win)
+out["given_up_job_hung"] = mod._given_up(expired)
+out["user_active_hung"] = mod._user_active(win, expired)
+st = mod.handle_step(expired)
+out["step_hung"] = [st.get("ok"), st.get("reason"), st.get("detail"), st.get("did")]
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 30000 });
+  assert.equal(r.status, 0, `slow vs hung: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.answers, "alive", "the program that answers the name probe is alive");
+  assert.equal(got.alive_say, SLOW_SAY, "a program that answers for its name is too slow, not hung");
+  assert.ok(got.alive_say_ms < 400, `an answering probe is instant: ${got.alive_say_ms} ms`);
+  assert.equal(got.noanswer, "hung", "the program that never answers the name probe is hung");
+  assert.ok(got.noanswer_ms >= 150 && got.noanswer_ms < 900, `the name probe returns at its limit: ${got.noanswer_ms} ms`);
+  assert.equal(got.hung_say, HUNG_SAY, "only a program that does not answer for its name gets the hung sentence");
+  assert.ok(got.hung_say_ms >= 200 && got.hung_say_ms < 1000, `the hung sentence waits for the name probe: ${got.hung_say_ms} ms`);
+  assert.deepEqual(got.look_slow, [false, "failed", SLOW_SAY], "a look whose walk runs over its limit is too slow, not hung");
+  assert.ok(got.look_slow_left >= 2.05 && got.look_slow_left <= 2.35, `the look gets the job's own limit, one second before timeoutMs: ${got.look_slow_left} s left`);
+  assert.ok(got.look_slow_ms >= 2050 && got.look_slow_ms < 3200, `the look answered at its own limit: ${got.look_slow_ms} ms`);
+  assert.deepEqual(got.look_hung, [false, "failed", HUNG_SAY], "when the program stops answering for its name, it is hung");
+  assert.ok(got.look_hung_ms >= 1000 && got.look_hung_ms < 1500, `it still answered before timeoutMs: ${got.look_hung_ms} ms`);
+  assert.deepEqual(got.serve_look, [false, "failed", SLOW_SAY], "a look given up by the helper loop is too slow when the program answers for its name");
+  assert.ok(got.serve_look_left >= 0.5 && got.serve_look_left <= 0.85, `the helper loop gives a look the job's own limit: ${got.serve_look_left} s left`);
+  assert.ok(got.serve_look_ms >= 550 && got.serve_look_ms < 1300, `the look answered at its limit: ${got.serve_look_ms} ms`);
+  assert.deepEqual(got.serve_slow_look, [false, "failed", SLOW_SAY], "a stuck look on an answering program is too slow");
+  assert.ok(got.serve_slow_look_ms >= 250 && got.serve_slow_look_ms < 900, `given up one second before timeoutMs: ${got.serve_slow_look_ms} ms`);
+  assert.deepEqual(got.serve_slow_step, [false, "failed", SLOW_SAY], "a stuck step on an answering program is too slow");
+  assert.ok(got.serve_slow_step_ms >= 350 && got.serve_slow_step_ms < 900, `given up one second before timeoutMs: ${got.serve_slow_step_ms} ms`);
+  assert.deepEqual(got.serve_hung_look, [false, "failed", HUNG_SAY], "a stuck look on a program that does not answer for its name is hung");
+  assert.ok(got.serve_hung_look_ms >= 1000 && got.serve_hung_look_ms < 1800, `named as hung before timeoutMs: ${got.serve_hung_look_ms} ms`);
+  assert.deepEqual(got.serve_hung_step, [false, "failed", HUNG_SAY], "a stuck step on a program that does not answer for its name is hung");
+  assert.ok(got.serve_hung_step_ms >= 1000 && got.serve_hung_step_ms < 1800, `named as hung before timeoutMs: ${got.serve_hung_step_ms} ms`);
+  assert.deepEqual([got.given_up_slow.ok, got.given_up_slow.reason, got.given_up_slow.detail], [false, "failed", SLOW_SAY], "a step past its deadline on an answering program is too slow");
+  assert.deepEqual([got.user_active_slow.ok, got.user_active_slow.reason, got.user_active_slow.detail], [false, "failed", SLOW_SAY], "waiting for the user's pause past the deadline is too slow, not hung");
+  assert.deepEqual([got.given_up_no_win.ok, got.given_up_no_win.reason, got.given_up_no_win.detail], [false, "failed", SLOW_SAY], "with no window to ask, it does not claim the program is hung");
+  assert.deepEqual([got.given_up_hung.ok, got.given_up_hung.reason, got.given_up_hung.detail], [false, "failed", HUNG_SAY], "an answering window that does not answer for its name is hung");
+  assert.deepEqual([got.given_up_job_hung.ok, got.given_up_job_hung.reason, got.given_up_job_hung.detail], [false, "failed", HUNG_SAY], "the job's own window is found for the name probe");
+  assert.deepEqual([got.user_active_hung.ok, got.user_active_hung.reason, got.user_active_hung.detail], [false, "failed", HUNG_SAY], "waiting past the deadline on a hung program says hung");
+  assert.deepEqual(got.step_slow, [false, "failed", SLOW_SAY, false], "a step past its deadline on an answering program is too slow and did nothing");
+  assert.deepEqual(got.step_hung, [false, "failed", HUNG_SAY, false], "a step on a program that does not answer for its name is hung and did nothing");
+});
+
+test("linux: a look reads only what is showing: 5,000 rows, 50 of them showing", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend nodes");
+  const script = `
+import importlib.util, json, sys, time
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+out = {}
+class Node:
+    def __init__(self, name, states, kids=None):
+        self.name = name
+        self.states = set(states)
+        self.kids = list(kids or [])
+    def get_name(self): return self.name
+    def get_index_in_parent(self): return 0
+    def get_child_count(self): return len(self.kids)
+    def get_child_at_index(self, i): return self.kids[i]
+rows = []
+for i in range(5000):
+    if i < 50:
+        rows.append(Node("row %d" % i, {"SHOWING"}, [Node("cell %d" % i, {"SHOWING"})]))
+    else:
+        # A hidden row hides its children too: its showing child must not be read.
+        rows.append(Node("row %d" % i, set(), [Node("hidden %d" % i, {"SHOWING"})]))
+win = Node("window", {"SHOWING"}, rows)
+touched = []
+def state(o, name):
+    touched.append(o.name)
+    return name in o.states
+mod._state = state
+seen = []
+def control(o, pid, indices, frame):
+    seen.append(o.name)
+    return {"id": "%d:%s" % (pid, ".".join(str(i) for i in indices)), "role": "button", "name": o.name, "place": [0, len(seen), 10, 10], "value": None, "hint": "", "on": True, "focused": False, "secret": False, "can": ["click"], "key": ""}
+mod._control = control
+mod.atspi_desktop = lambda: (None, None)
+t0 = time.monotonic()
+controls, more, too_slow = mod._walk_controls(win, 777, [0, 0], 200, time.monotonic() + 5, False)
+out["ms"] = int((time.monotonic() - t0) * 1000)
+out["names"] = [c["name"] for c in controls]
+out["more"] = more
+out["slow"] = too_slow
+out["seen"] = len(seen)
+out["touched"] = len(touched)
+out["hidden_touched"] = [n for n in touched if n.startswith("hidden ")]
+out["rows"] = len(rows)
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `on-screen walk: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.rows, 5000);
+  const names = got.names;
+  assert.equal(names.length, 100, "the 50 showing rows and their 50 showing cells, nothing else");
+  assert.deepEqual(names.filter((n) => n.startsWith("row ")).sort((a, b) => Number(a.slice(4)) - Number(b.slice(4))), Array.from({ length: 50 }, (_, i) => `row ${i}`), "all 5,000 rows were asked their state, only the 50 showing rows were read");
+  assert.deepEqual(names.filter((n) => n.startsWith("cell ")).sort((a, b) => Number(a.slice(5)) - Number(b.slice(5))), Array.from({ length: 50 }, (_, i) => `cell ${i}`));
+  assert.equal(names.some((n) => n.startsWith("hidden ")), false, "a showing child of a hidden row is never read");
+  assert.equal(got.hidden_touched.length, 0, "the walk never even asks the state of a child of a hidden row");
+  assert.equal(got.seen, 100, "the walk visited only the showing nodes");
+  assert.equal(got.touched, 5050, "the walk checked SHOWING on the 5,000 rows and the 50 showing cells only");
+  assert.equal(got.more, 0);
+  assert.equal(got.slow, false);
+});
+
+test("linux: SW20-20 rules are in the helper source: slow vs hung, the job's own limit, only showing", () => {
+  const py = readFileSync(join(HERE, "skywake.py"), "utf8");
+  assert.ok(py.includes('SLOW_SAY = "Reading this window took too long."'), "the same sentence as Windows");
+  assert.ok(py.includes("def _took_too_long_say") && py.includes('if _program_answers(win, limit_s=limit_s) == "hung":'), "the words are chosen by asking the program for its name");
+  assert.ok(py.includes("def _win_of"), "a job's window is found by its token for the helper loop and _given_up");
+  assert.ok(py.includes('if _program_answers(win) == "hung":'), "the start probes of look and step still name a hung program at once");
+  assert.equal(py.split('"detail": HUNG_SAY').length - 1, 2, "HUNG_SAY is written only at the start probes of look and step");
+  assert.ok(py.includes("def look(job)") && py.includes('deadline = job.get("_deadline")') && py.includes("(tmo_ms - 1000) / 1000.0"), "a look gets the job's own limit, one second before timeoutMs");
+  assert.equal(py.includes("deadline = time.monotonic() + 3.0"), false, "the fixed three seconds is gone");
+  assert.ok(py.includes("too_slow") && py.includes("return controls, more, too_slow"), "the walk says when it ran out of time");
+  assert.ok(py.includes('if ch is not None and _state(ch, "SHOWING"):'), "the walk enters only showing children");
+  assert.ok(py.includes("return HUNG_SAY") && py.includes("return SLOW_SAY"), "the helper returns the two sentences");
 });
 
 // ── live in Ubuntu on our own windows ────────────────────────────────────────

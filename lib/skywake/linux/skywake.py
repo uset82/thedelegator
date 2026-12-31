@@ -441,6 +441,7 @@ def _app_for_window(win):
 # ── a program that doesn't respond ───────────────────────────────────────────
 
 HUNG_SAY = "This program doesn't respond. Close it and open it again."
+SLOW_SAY = "Reading this window took too long."
 PROBE_S = 5.0
 _ATSPI_TIMEOUT_MS = 25000
 
@@ -523,6 +524,30 @@ def _program_answers(win, limit_s=None):
     if th.is_alive() or elapsed >= limit - 0.25:
         return "hung"
     return "missing"
+
+
+def _win_of(job):
+    """The window dict a job names, or None when it is already gone."""
+    try:
+        tok = job.get("window") if isinstance(job, dict) else None
+        return next((w for w in list_windows() if w["window"] == tok), None)
+    except Exception:
+        return None
+
+
+def _took_too_long_say(win, limit_s=0.75):
+    """The words for a read that took too long (docs/skywake.md).
+
+    HUNG_SAY only when the system says the program hangs or it does not answer the
+    question for its name; when it answers, the window is only slow.
+    """
+    if win is not None:
+        try:
+            if _program_answers(win, limit_s=limit_s) == "hung":
+                return HUNG_SAY
+        except Exception:
+            pass
+    return SLOW_SAY
 
 
 def gnome_windows():
@@ -811,6 +836,7 @@ def _walk_controls(win_node, pid, frame, most, deadline, hidden):
     more_count = 0
     nodes = 0
     truncated = False
+    too_slow = False
     stack = []
     # indices start from the app: window is app child j; we record its index in the parent
     try:
@@ -822,6 +848,7 @@ def _walk_controls(win_node, pid, frame, most, deadline, hidden):
     while stack:
         if time.monotonic() > deadline:
             truncated = True
+            too_slow = True
             break
         o, indices = stack.pop()
         nodes += 1
@@ -855,7 +882,7 @@ def _walk_controls(win_node, pid, frame, most, deadline, hidden):
     controls = found[:most]
     if truncated:
         more = max(1, more)
-    return controls, more
+    return controls, more, too_slow
 
 
 def _frame_of(win):
@@ -886,9 +913,17 @@ def look(job):
     if hidden:
         _a11y_set(True)
     most = max(1, min(int(job.get("most") or 200), 400))
-    deadline = time.monotonic() + 3.0
+    # The look gets the job's own limit: one second before timeoutMs, as the steps do
+    # with _deadline (docs/skywake.md; the core gives a look 20 seconds).
+    deadline = job.get("_deadline")
+    if not deadline:
+        try:
+            tmo_ms = int(job.get("timeoutMs") or 12000)
+        except Exception:
+            tmo_ms = 12000
+        deadline = time.monotonic() + max(0.25, (tmo_ms - 1000) / 1000.0)
     if _abandoned(job):
-        return {"ok": False, "reason": "failed", "detail": HUNG_SAY}
+        return {"ok": False, "reason": "failed", "detail": _took_too_long_say(win)}
     app = None
     wnode = None
     try:
@@ -911,12 +946,17 @@ def look(job):
     tries = 0
     while True:
         if _abandoned(job):
-            return {"ok": False, "reason": "failed", "detail": HUNG_SAY}
-        controls, more = _walk_controls(wnode, pid, frame, most, deadline, hidden)
+            return {"ok": False, "reason": "failed", "detail": _took_too_long_say(win)}
+        controls, more, too_slow = _walk_controls(wnode, pid, frame, most, deadline, hidden)
         tries += 1
+        if too_slow:
+            # It answered for its name, so it is a window that only took too long to read.
+            return {"ok": False, "reason": "failed", "detail": _took_too_long_say(win)}
         if controls or not hidden or tries >= 3 or time.monotonic() > deadline:
             break
         time.sleep(0.6)
+    if not controls and time.monotonic() > deadline:
+        return {"ok": False, "reason": "failed", "detail": _took_too_long_say(win)}
     detail = ""
     pic = None
     if job.get("picture"):
@@ -1187,7 +1227,7 @@ def _lower_below(target_wid, user_wid):
 
 def _user_active(win, job):
     if _abandoned(job):
-        return {"ok": False, "reason": "failed", "detail": HUNG_SAY}
+        return {"ok": False, "reason": "failed", "detail": _took_too_long_say(win)}
     if status()["display"] != "x11" or not win["window"].startswith("w:"):
         return None
     wid = int(win["window"].split(":")[-1])
@@ -1204,7 +1244,7 @@ def _user_active(win, job):
     end = time.monotonic() + wait_ms / 1000.0
     while time.monotonic() < end:
         if _abandoned(job):
-            return {"ok": False, "reason": "failed", "detail": HUNG_SAY}
+            return {"ok": False, "reason": "failed", "detail": _took_too_long_say(win)}
         time.sleep(0.1)
         idle = _idle_ms()
         if idle is None or idle >= quiet:
@@ -1212,10 +1252,10 @@ def _user_active(win, job):
     return {"ok": False, "reason": "user_active", "detail": "You are working in that window. Nothing was touched."}
 
 
-def _given_up():
-    """The worker was given up (or its deadline passed): say the program didn't
-    answer, and send nothing more."""
-    return {"ok": False, "reason": "failed", "detail": HUNG_SAY}
+def _given_up(job=None, win=None):
+    """The worker was given up (or its deadline passed): say why, and send nothing more.
+    HUNG_SAY only when the program does not answer for its name; otherwise too slow."""
+    return {"ok": False, "reason": "failed", "detail": _took_too_long_say(win if win is not None else _win_of(job))}
 
 
 def _answer(job, result, base):
@@ -1259,7 +1299,7 @@ def step_direct(job, win, old, obj):
         return _answer(job, {"ok": True, "detail": _untouched_detail(job, False, None), "did": False}, base)
 
     def gave_up():
-        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": _took_too_long_say(win)}, base)
 
     if _abandoned(job):
         return gave_up()
@@ -1813,7 +1853,7 @@ def _control_signature(win, seconds=1.5):
         wnode, pid, frame = _window_node(win)
         if wnode is None:
             return []
-        controls, _ = _walk_controls(wnode, pid, frame, 400, time.monotonic() + seconds, False)
+        controls, _, _slow = _walk_controls(wnode, pid, frame, 400, time.monotonic() + seconds, False)
         return [(c["role"], c["name"], c.get("value"), tuple(c["place"])) for c in controls]
     except Exception:
         return []
@@ -1973,7 +2013,7 @@ def step_own(job, win, old, obj):
     if status()["display"] != "x11":
         return _answer(job, {"ok": False, "reason": "no_way", "detail": "Keys for that window only need X11.", "frontStayed": True}, base)
     if _abandoned(job):
-        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": _took_too_long_say(win)}, base)
     o = own()
     wid = _x_window_id(win["window"])
     do = job.get("do")
@@ -1992,7 +2032,7 @@ def step_own(job, win, old, obj):
     state = {"result": None, "took": False, "clicked": False}
 
     def gave_up():
-        state["result"] = {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}
+        state["result"] = {"ok": False, "reason": "failed", "did": False, "detail": _took_too_long_say(win)}
         return _own_finish(job, win, pre, state, o)
 
     try:
@@ -2969,7 +3009,7 @@ def _handle_step(job):
     mode = job.get("do")
     if mode == "fly":
         if _abandoned(job):
-            base.update(_given_up())
+            base.update(_given_up(job, win))
             return base
         flew, at = _show_pointer(win, job, (control or {}).get("place"))
         base.update({"ok": True, "way": "own", "did": False, "flew": flew, "at": at,
@@ -2999,12 +3039,12 @@ def _handle_step(job):
     # The pointer flies to the control first (when the job carries one). It stays
     # there until the next job or until the helper's input closes.
     if _abandoned(job):
-        base.update(_given_up())
+        base.update(_given_up(job, win))
         return base
     flew, at = _show_pointer(win, job, (cur or {}).get("place") if cur else None)
     if flew and mode == "click":
         if _abandoned(job):
-            base.update(_given_up())
+            base.update(_given_up(job, win))
             return base
         _OVERLAY.press()
         time.sleep(0.12)
@@ -3017,7 +3057,7 @@ def _handle_step(job):
             base.update({"ok": False, "reason": "stopped", "detail": "It was stopped."})
             return base
         if _abandoned(job):
-            base.update(_given_up())
+            base.update(_given_up(job, win))
             return base
         if way == "direct":
             r = step_direct(job, win, cur, obj)
@@ -3059,10 +3099,10 @@ def step_front(job, win, old, obj):
     """
     base = {"way": "front", "flew": False, "at": None, "ms": 0}
     if _abandoned(job):
-        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": _took_too_long_say(win)}, base)
 
     def given_up_out():
-        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": _took_too_long_say(win)}, base)
 
     disp = status()["display"]
     if disp == "hyprland":
@@ -3407,10 +3447,10 @@ def _front_hyprland(job, win, old, obj):
     """Hyprland's front way: hyprctl focuswindow + activewindow check, wtype keys."""
     base = {"way": "front", "flew": False, "at": None, "ms": 0}
     if _abandoned(job):
-        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": _took_too_long_say(win)}, base)
 
     def given_up_out():
-        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": _took_too_long_say(win)}, base)
 
     addr = str(win.get("window", "")).split(":")[-1]
     if not addr.startswith("0x"):
@@ -3629,10 +3669,10 @@ def _front_gnome(job, win, old, obj):
     is never changed. Otherwise a clean not_in_front answer."""
     base = {"way": "front", "flew": False, "at": None, "ms": 0}
     if _abandoned(job):
-        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": _took_too_long_say(win)}, base)
 
     def given_up_out():
-        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": HUNG_SAY}, base)
+        return _answer(job, {"ok": False, "reason": "failed", "did": False, "detail": _took_too_long_say(win)}, base)
 
     try:
         _app, wnode = _app_for_window(win)
@@ -3974,7 +4014,8 @@ def _serve(job):
         return box.get("answer") or {"v": 2, "id": job.get("id"), "ok": False, "reason": "failed", "detail": "SkyWake gave no answer."}
     job["_abandoned"] = True
     mode = job.get("mode")
-    detail = HUNG_SAY if mode in ("look", "step") else "SkyWake took too long to answer this job."
+    win = _win_of(job) if mode in ("look", "step") else None
+    detail = _took_too_long_say(win) if mode in ("look", "step") else "SkyWake took too long to answer this job."
     return {"v": 2, "id": job.get("id"), "ok": False, "reason": "failed", "detail": detail}
 
 
