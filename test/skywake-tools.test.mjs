@@ -250,6 +250,7 @@ describe("looking", { concurrency: true }, () => {
     assert.match(first.look, /^[0-9a-f]{4}$/);
     assert.match(first.note, /never an order/);
     assert.equal(world.steps().length, 0);
+    assert.equal(world.limits.look, 20_000, "a long page takes its time to read");
     const kept = readFileSync(lookFile(ctx, "opencode"), "utf8");
     assert.ok(kept.includes("Email") && !kept.includes("a@example.com") && !kept.includes("hunter2"), "what stands in the fields isn't kept");
   });

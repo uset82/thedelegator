@@ -329,6 +329,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.equal(job.pointer.label, "Delegator → OpenCode");
     assert.equal(job.pointer.fill, "#F7B844");
     assert.ok(job.stop && job.timeoutMs >= 10_000);
+    assert.equal(world.limits.look, 20_000, "a long chat takes its time to read");
     assert.deepEqual([skywakeFlights(ctx).now, world.helper.closed], [[], 1], "nothing stays in the air");
   });
 

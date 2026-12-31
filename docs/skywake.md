@@ -95,6 +95,8 @@ export function helper({ env = process.env } = {}) {}
 - Both directions are plain ASCII. Everything else is written as `\uXXXX`, so no system can break an accent.
 - Every job has `v: 2`, `id` and `mode`. The answer repeats `v` and `id` and always has `ok`, `reason` and `detail`.
 - **A program that doesn't respond** must not hold the helper. Before each look and each step ask the system whether its window still answers (Windows: `IsHungAppWindow`). If not: at once `failed`, with the detail "This program doesn't respond. Close it and open it again." A call that never comes back is given up one second before `timeoutMs`, and the helper takes the next job.
+- **Those words only when the system says so**, or when the program doesn't even answer the question for its name. The user reads them and closes the program, with the work in it. A window that answers and only takes too long to read is `failed` too, with the detail "Reading this window took too long."
+- **Read only what is on the screen.** A long chat keeps thousands of rows out of sight: VS Code had 4,898 controls on 31 December 2026, and 525 of them could be seen. Ask the system for those only, instead of reading all and dropping the rest. That took 0.4 seconds instead of 2.2. The core gives a look 20 seconds.
 - Something the helper can't understand gets `ok: false, reason: "failed"`. It never crashes and never prints anything else to standard output. Notes for the builder go to standard error.
 - `stop` in a job is the path of a file. If that file exists, stop at once with `stopped`. Look for it between pieces of text and before each press.
 - After `timeoutMs` the core ends the helper. Without waiting for the user, no step takes longer than 10 seconds, plus what `seeMs` is above 2500.

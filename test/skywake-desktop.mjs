@@ -22,9 +22,11 @@ export const control = (role, name, more = {}) => ({ n: ++field, id: `c${field}`
  * sends it), "blind" (Enter sends it, but the hands don't see that), "late" (the
  * text is there, but the hands give up before they see it) or "no" (it takes
  * nothing). `says` of a window comes with each answer about a step in it.
+ * `limits` says how long the core would have waited for each kind of job.
  */
 export function desktop(windows, { answer = () => null } = {}) {
   const jobs = [];
+  const limits = {};
   const sent = [];
   const bad = (reason, detail = reason) => ({ ok: false, reason, detail });
   function step(job, win) {
@@ -59,8 +61,9 @@ export function desktop(windows, { answer = () => null } = {}) {
     closed: 0,
     alive: () => true,
     close: async () => void helper.closed++,
-    async ask(job) {
+    async ask(job, { timeoutMs } = {}) {
       jobs.push(job);
+      limits[job.mode] = timeoutMs;
       const own = await answer(job, jobs);
       if (own) return own;
       const win = windows.find((w) => w.window === job.window);
@@ -72,7 +75,7 @@ export function desktop(windows, { answer = () => null } = {}) {
       return step(job, win);
     },
   };
-  return { helper, jobs, sent, windows, steps: (kind) => jobs.filter((j) => j.mode === "step" && (!kind || j.do === kind)) };
+  return { helper, jobs, limits, sent, windows, steps: (kind) => jobs.filter((j) => j.mode === "step" && (!kind || j.do === kind)) };
 }
 let project = 0;
 /** A project folder of its own for each test. */
