@@ -489,6 +489,49 @@ test("guidance opens no reply duty and closes no open question", (t) => {
   assert.equal(s.duties.filter((d) => d.kind === "answer" && d.messageId === none.id).length, 0);
 });
 
+test("the asker takes a question back, and a stranger reads why it stays open", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { post, bus } = door(project);
+  const team = { lead: "linus", members: ["ada", "linus", "grace"] };
+  const of = (id) => requestsIn(bus.messages, team).find((r) => r.msg.id === id);
+  const q = post({ from: "ada", text: "@grace which page comes first?", type: "question" });
+  assert.deepEqual(of(q.id).waiting, ["grace"]);
+
+  const back = post({ from: "ada", text: "No answer is needed any more.", to: "all", asks: false, resolves: [q.id] });
+  assert.equal(of(q.id).cancelled, true);
+  assert.deepEqual(of(q.id).waiting, []);
+  assert.equal(of(q.id).answers.ada, undefined, "taking it back is not an answer");
+  assert.equal(back.metadata.resolves[0], q.id);
+
+  const open = post({ from: "ada", text: "@linus which login?", type: "question" });
+  const before = bus.messages.length;
+  assert.throws(() => post({ from: "grace", text: "Never mind.", to: "ada", resolves: [open.id] }), /stays open/);
+  assert.throws(() => post({ from: "grace", text: "Never mind.", to: "ada", resolves: [open.id] }), /Ada|the user|Linus/);
+  assert.throws(() => post({ from: "ada", text: "x", to: "linus", resolves: ["msg_missing"] }), /no question/);
+  assert.equal(bus.messages.length, before, "a refused close writes nothing");
+  assert.deepEqual(of(open.id).waiting, ["linus"]);
+
+  const byAsked = post({ from: "ada", text: "@grace is the guide ready?", type: "question" });
+  post({ from: "grace", text: "Yes.", to: "ada", resolves: [byAsked.id] });
+  assert.deepEqual(of(byAsked.id).waiting, []);
+  assert.equal(of(byAsked.id).cancelled, false);
+
+  const byLead = post({ from: "ada", text: "@grace which tests?", type: "question" });
+  post({ from: "linus", text: "npm test.", to: "ada", resolves: [byLead.id] });
+  assert.deepEqual(of(byLead.id).waiting, []);
+
+  const byUser = post({ from: "ada", text: "@grace which colour?", type: "question" });
+  post({ from: "human", text: "Blue.", to: "ada", resolves: [byUser.id] });
+  assert.deepEqual(of(byUser.id).waiting, []);
+
+  const closed = post({ from: "ada", text: "@grace one more?", type: "question" });
+  post({ from: "grace", text: "Done.", to: "ada", resolves: [closed.id] });
+  const n = bus.messages.length;
+  const silent = post({ from: "linus", text: "Already closed.", to: "ada", resolves: [closed.id] });
+  assert.equal(bus.messages.length, n, "already closed stays silent");
+  assert.ok(silent.id);
+});
+
 test("resolves closes only the named questions, and a repeat writes nothing new", (t) => {
   const project = makeProject(t, { manifest: led(LED) });
   const { post, route, bus } = door(project);

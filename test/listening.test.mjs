@@ -202,6 +202,18 @@ test("a delegator that isn't there yet doesn't make a closed one look disobedien
   assert.deepEqual(kinds, ["moved"], "it moved to Linus, and nobody was held");
 });
 
+test("the asker takes a question back, and the asked IDE owes nothing any more", async (t) => {
+  const p = setup(t);
+  const q = p.say("ada", "@grace which page comes first?", { type: "question" });
+  const before = await p.call("delegator_next", { agent: "grace" });
+  assert.equal(before.step.kind, "answer");
+  p.say("ada", "No answer is needed any more.", { to: "all", asks: false, resolves: [q.id] });
+  const after = await p.call("delegator_next", { agent: "grace" });
+  assert.notEqual(after.step?.kind, "answer");
+  const s = situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+  assert.equal(s.duties.filter((d) => d.kind === "answer" && d.messageId === q.id).length, 0);
+});
+
 test("next lists an unanswered outgoing question instead of only saying nothing waits", async (t) => {
   const p = setup(t);
   const q = p.say("ada", "@linus which login do we keep?", { type: "question" });
