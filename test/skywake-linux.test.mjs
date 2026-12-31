@@ -3036,7 +3036,7 @@ mod.status = lambda: {"display": "hyprland", "ready": True, "missing": [], "ways
 # _in_front returns a window other than the step's (user is elsewhere)
 mod._in_front = lambda: 5
 
-hypr_states = [{"address": "0x1"}, {"address": "0x2"}, {"address": "0x2"}, {"address": "0x2"}, {"address": "0x3"}]
+hypr_states = [{"address": "0x1"}] + [{"address": "0x2"}] * 7 + [{"address": "0x3"}]
 hypr_index = [0]
 def hypr_active():
     s = hypr_states[min(hypr_index[0], len(hypr_states) - 1)]
@@ -3177,7 +3177,7 @@ print(json.dumps({"mid_type": mid_type, "mid_clear": mid_clear, "mid_enter": mid
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
   assert.equal(got.mid_type.out.reason, "user_active", "mid type: user took the window -> user_active");
   assert.equal(got.mid_type.calls.length, 1, "mid type: only the first chunk was typed: " + JSON.stringify(got.mid_type.calls));
-  assert.equal(got.mid_type.calls[0][got.mid_type.calls[0].length - 1], "abcdefghij".slice(0, 5), "mid type: no chunk after the user left");
+  assert.equal(got.mid_type.calls[0][got.mid_type.calls[0].length - 1], "a", "mid type: one letter reached the field before the user left");
   assert.ok(!got.mid_type.calls.some((c) => c.includes("Return")), "mid type: no Enter after the user left");
   assert.equal(got.mid_clear.out.reason, "user_active", "mid clear: user took the window -> user_active");
   assert.deepEqual(got.mid_clear.calls, [["xdotool", "key", "ctrl+a"]], "mid clear: no BackSpace and no Enter after the user left");
@@ -3237,4 +3237,151 @@ print(json.dumps({"came": came_after_click, "user": g.user, "jumped": g.jumped, 
   assert.equal(got.user, 3, "the guard follows the user to the new window after came");
   assert.equal(got.jumped, false, "the target is not put back after the user clicked it");
   assert.deepEqual(got.asked, [], "nothing is asked back after the user came");
+});
+
+
+test("linux: X11 front looks who is in front right before every letter, every clear key and Enter", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = `
+import importlib.util, json, sys, types
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+gi_mod = types.ModuleType('gi')
+gi_mod.require_version = lambda *a: None
+repo_mod = types.ModuleType('gi.repository')
+atspi_mod = types.ModuleType('gi.repository.Atspi')
+atspi_mod.Text = types.ModuleType('Text')
+atspi_mod.EditableText = types.ModuleType('EditableText')
+atspi_mod.Component = types.ModuleType('Component')
+atspi_mod.Component.grab_focus = lambda obj: None
+repo_mod.Atspi = atspi_mod
+gi_mod.repository = repo_mod
+sys.modules['gi'] = gi_mod
+sys.modules['gi.repository'] = repo_mod
+sys.modules['gi.repository.Atspi'] = atspi_mod
+
+class Node:
+    def __init__(self, role="entry", name="Note"):
+        self.role = role
+        self.name = name
+    def get_attributes(self): return {}
+    def get_description(self): return ""
+    def get_state_set(self): return {"SHOWING", "VISIBLE", "ENABLED", "EDITABLE", "FOCUSED"}
+
+win = {"window": "w:1:2", "program": "pretend", "title": "Pretend", "place": [0, 0, 100, 100], "inFront": False, "minimised": False, "admin": False}
+old = {"id": "w:1:2:1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]}
+obj = Node("field", "Note")
+
+state = {"field": "old"}
+events = []
+mod._in_front = lambda: (events.append("look"), 2)[1]
+mod._set_active = lambda wid: True
+mod._idle_ms = lambda: 5000
+mod.status = lambda: {"display": "x11", "ready": True, "missing": [], "ways": []}
+mod._raw_text_of = lambda o: state["field"]
+mod._hint_of = lambda o: ""
+mod._is_hint_field = lambda o: True
+mod._shown_of = lambda o, raw=None: state["field"] if raw is None else raw
+mod._resolve = lambda i: Node("field", "Note")
+def state_of(o, s):
+    events.append("focus")
+    return True
+mod._state = state_of
+mod._stop = lambda job: False
+mod._abandoned = lambda job: False
+
+def fake_run(args, **kw):
+    events.append(("key", args[-1] if "type" in args or args[1:2] == ["key"] else "?"))
+    if args[:1] == ["xdotool"]:
+        if "type" in args:
+            state["field"] = state["field"] + args[-1]
+        elif "BackSpace" in args:
+            state["field"] = ""
+    class R:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+    return R()
+mod.subprocess.run = fake_run
+
+class FakeGuard:
+    def __init__(self):
+        self.came = False
+        self.hold = False
+        self.jumped = False
+        self.user = 1
+
+def run(extra):
+    events[:] = []
+    state["field"] = "old"
+    job = {**{"mode": "step", "id": 1, "window": "w:1:2", "do": "type", "control": old, "text": "", "clear": False, "enter": False, "key": None, "ways": ["front"], "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None, "timeoutMs": 15000, "seeMs": 100}, **extra}
+    job["_guard"] = FakeGuard()
+    out = mod.step_front(job, win, old, obj)
+    return {"out": out, "events": list(events)}
+
+plain = run({"text": "hello", "clear": False, "enter": False})
+clear = run({"text": "hi", "clear": True, "enter": False})
+enter = run({"text": "hi", "clear": False, "enter": True})
+print(json.dumps({"plain": plain, "clear": clear, "enter": enter}, ensure_ascii=True))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 30000 });
+  assert.equal(r.status, 0, `x11 look order: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  const typeKeys = got.plain.events.filter((e) => Array.isArray(e) && e[0] === "key" && e[1] !== "Return");
+  assert.equal(typeKeys.length, 5, "plain: one xdotool type call per letter: " + JSON.stringify(got.plain.events));
+  assert.deepEqual(typeKeys.map((e) => e[1]), ["h", "e", "l", "l", "o"], "plain: one letter per call, in order");
+  for (const key of typeKeys) {
+    const i = got.plain.events.indexOf(key);
+    assert.equal(got.plain.events[i - 1], "look", "plain: the look who is in front comes right before the key: " + JSON.stringify(got.plain.events));
+  }
+  const clearKeys = got.clear.events.filter((e) => Array.isArray(e) && e[0] === "key" && (e[1] === "ctrl+a" || e[1] === "BackSpace"));
+  assert.equal(clearKeys.length, 2, "clear: ctrl+a and BackSpace both sent");
+  for (const key of clearKeys) {
+    const i = got.clear.events.indexOf(key);
+    assert.equal(got.clear.events[i - 1], "look", "clear: the look comes right before " + key[1] + ": " + JSON.stringify(got.clear.events));
+  }
+  const ret = got.enter.events.find((e) => Array.isArray(e) && e[1] === "Return");
+  assert.ok(ret, "enter: Return was sent");
+  assert.equal(got.enter.events[got.enter.events.indexOf(ret) - 1], "look", "enter: the look comes right before Return: " + JSON.stringify(got.enter.events));
+});
+
+test("linux: an own step whose window jumps forward at its end says frontStayed false when _own_finish gave the front back", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+state = {"focus": 2, "stack": [2, 1], "asked": []}
+def snap():
+    return {"focus": state["focus"], "stack": list(state["stack"]), "active": state["focus"], "pointer": [0, 0]}
+mod._snapshot = snap
+def window_of(wid):
+    return {1: 1, 2: 2}.get(int(wid))
+mod._window_of = window_of
+mod._core_focus_id = lambda: state["focus"]
+def ask_active(w):
+    state["asked"].append(w)
+    state["focus"] = w
+mod._ask_active = ask_active
+mod._in_front = lambda: state["focus"]
+mod._above = lambda stack, a, b: int(a) in stack and int(b) in stack and stack.index(int(a)) > stack.index(int(b))
+
+win = {"window": "w:1:2", "program": "pretend", "title": "Pretend", "place": [0, 0, 100, 100], "inFront": False, "minimised": False, "admin": False}
+pre = {"focus": 1, "stack": [2, 1], "active": 1, "pointer": [0, 0], "user": 1, "in_target": False}
+job = {"v": 2, "id": 1, "mode": "step", "window": "w:1:2", "enter": False}
+out = mod._own_finish(job, win, pre, {"result": {"ok": True, "did": True}}, None)
+print(json.dumps({"out": out, "asked": state["asked"], "focus": state["focus"]}))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `own_finish give back: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.deepEqual(got.asked, [1], "the user's window was given the front back");
+  assert.equal(got.focus, 1, "the user's window has the focus again");
+  assert.equal(got.out.frontStayed, false, "frontStayed is false when _own_finish had to give the front back");
 });

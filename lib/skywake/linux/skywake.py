@@ -2436,12 +2436,14 @@ def _own_finish(job, win, pre, state, o):
     post = _snapshot()
     post_user = _window_of(post["focus"])
     extra = []
+    gave_back = False
     # The core focus stays the user's unless the user themselves moved into the
     # target (our master never changes the core focus a normal connection sees).
     # If it is lost (PointerRoot/None) or still on the target after the master
     # is gone, put it back: _NET_ACTIVE_WINDOW first, XSetInputFocus second.
     if user and not came and post_user != user:
         if post_user is None or post_user == target:
+            gave_back = True
             _ask_active(user)
             end = time.monotonic() + 0.35
             while time.monotonic() < end and _window_of(_core_focus_id()) != user:
@@ -2476,7 +2478,7 @@ def _own_finish(job, win, pre, state, o):
         extra.append("The user came into that window during the step.")
     else:
         still_front = post_user == target or _in_front() == target
-        front_stayed = bool(not raised and not still_front)
+        front_stayed = bool(not raised and not still_front and not gave_back)
     if front_stayed and not came:
         marker = _front_detail(post, pre, target)
         if marker:
@@ -3403,7 +3405,9 @@ def step_front(job, win, old, obj):
                     if clear:
                         if _abandoned(job):
                             return given_up_out()
-                        if (guard and guard.came) or _in_front() != wid:
+                        if not focused_now():
+                            ok = False
+                        elif (guard and guard.came) or _in_front() != wid:
                             ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
                         else:
                             _may_have_sent(job)
@@ -3411,7 +3415,9 @@ def step_front(job, win, old, obj):
                             time.sleep(0.06)
                             if _abandoned(job):
                                 return given_up_out()
-                            if (guard and guard.came) or _in_front() != wid:
+                            if not focused_now():
+                                ok = False
+                            elif (guard and guard.came) or _in_front() != wid:
                                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
                             else:
                                 _may_have_sent(job)
@@ -3432,22 +3438,22 @@ def step_front(job, win, old, obj):
                                     ans = {"ok": False, "reason": "no_way", "did": False, "detail": "The field didn't become empty; nothing was typed.", "value": _shown_of(cur, seen)}
                                 elif not text:
                                     ans = {"ok": ok, "did": True, "value": _shown_of(cur, seen), "left": None, "detail": ""}
-                    for i in range(0, len(text), 5):
-                        if ans is not None:
+                    for i in range(len(text)):
+                        if ans is not None or not ok:
                             break
                         if _stop(job):
                             ans = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped.", "value": _shown_of(obj, before)}
                             break
                         if _abandoned(job):
                             return given_up_out()
+                        if i % 5 == 0 and not focused_now():
+                            ok = False
+                            break
                         if (guard and guard.came) or _in_front() != wid:
                             ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": _shown_of(obj, before)}
                             break
-                        if not focused_now():
-                            ok = False
-                            break
                         _may_have_sent(job)
-                        r = subprocess.run(["xdotool", "type", "--delay", "20", text[i:i + 5]], capture_output=True, text=True, timeout=10)
+                        r = subprocess.run(["xdotool", "type", "--delay", "20", text[i]], capture_output=True, text=True, timeout=10)
                         if r.returncode != 0:
                             ok = False
                             break
@@ -3472,10 +3478,10 @@ def step_front(job, win, old, obj):
                         if job.get("enter") and did and not _stop(job):
                             if _abandoned(job):
                                 return given_up_out()
-                            if (guard and guard.came) or _in_front() != wid:
-                                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": _shown_of(cur, seen)}
-                            elif not focused_now():
+                            if not focused_now():
                                 ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The field didn't say it had the focus; no Enter was sent."}
+                            elif (guard and guard.came) or _in_front() != wid:
+                                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": _shown_of(cur, seen)}
                             else:
                                 _may_have_sent(job)
                                 r = subprocess.run(["xdotool", "key", "Return"], capture_output=True, text=True, timeout=5)
@@ -3730,30 +3736,44 @@ def _front_hyprland(job, win, old, obj):
                     if clear:
                         if _abandoned(job):
                             return given_up_out()
-                        _may_have_sent(job)
-                        subprocess.run(["wtype", "-M", "ctrl", "a", "-m", "ctrl"], capture_output=True, text=True, timeout=5)
-                        time.sleep(0.06)
-                        if _abandoned(job):
-                            return given_up_out()
-                        _may_have_sent(job)
-                        subprocess.run(["wtype", "-k", "BackSpace"], capture_output=True, text=True, timeout=5)
-                        seen = None
-                        end = time.monotonic() + see / 1000.0
-                        while True:
+                        if not focused_now():
+                            ok = False
+                        elif not front():
+                            ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
+                        else:
+                            _may_have_sent(job)
+                            subprocess.run(["wtype", "-M", "ctrl", "a", "-m", "ctrl"], capture_output=True, text=True, timeout=5)
+                            time.sleep(0.06)
                             if _abandoned(job):
                                 return given_up_out()
-                            cur = _resolve(old["id"])
-                            seen = _raw_text_of(cur) if cur is not None else None
-                            empty = _field_empty(cur, seen)
-                            if empty or time.monotonic() >= end:
-                                break
-                            time.sleep(0.08)
-                        if not empty:
-                            ans = {"ok": False, "reason": "no_way", "did": False, "detail": "The field didn't become empty; nothing was typed.", "value": _shown_of(cur, seen)}
-                        elif not text:
-                            ans = {"ok": ok, "did": True, "value": _shown_of(cur, seen), "left": None, "detail": ""}
-                    for i in range(0, len(text), 40):
-                        if ans is not None:
+                            if not focused_now():
+                                ok = False
+                            elif not front():
+                                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
+                            else:
+                                _may_have_sent(job)
+                                subprocess.run(["wtype", "-k", "BackSpace"], capture_output=True, text=True, timeout=5)
+                                seen = None
+                                empty = False
+                                end = time.monotonic() + see / 1000.0
+                                while True:
+                                    if _abandoned(job):
+                                        return given_up_out()
+                                    cur = _resolve(old["id"])
+                                    seen = _raw_text_of(cur) if cur is not None else None
+                                    empty = _field_empty(cur, seen)
+                                    if empty or time.monotonic() >= end:
+                                        break
+                                    time.sleep(0.08)
+                                if not empty:
+                                    ans = {"ok": False, "reason": "no_way", "did": False, "detail": "The field didn't become empty; nothing was typed.", "value": _shown_of(cur, seen)}
+                                elif not text:
+                                    ans = {"ok": ok, "did": True, "value": _shown_of(cur, seen), "left": None, "detail": ""}
+                    for i in range(len(text)):
+                        if ans is not None or not ok:
+                            break
+                        if i % 5 == 0 and not focused_now():
+                            ok = False
                             break
                         if _stop(job) or not front():
                             ok = False
@@ -3761,7 +3781,7 @@ def _front_hyprland(job, win, old, obj):
                         if _abandoned(job):
                             return given_up_out()
                         _may_have_sent(job)
-                        r = subprocess.run(["wtype", "--delay", "20", text[i:i + 40]], capture_output=True, text=True, timeout=10)
+                        r = subprocess.run(["wtype", "--delay", "20", text[i]], capture_output=True, text=True, timeout=10)
                         if r.returncode != 0:
                             ok = False
                             break
@@ -3785,7 +3805,7 @@ def _front_hyprland(job, win, old, obj):
                     if job.get("enter") and did and not _stop(job):
                         if _abandoned(job):
                             return given_up_out()
-                        if not front() or not focused_now():
+                        if not focused_now() or not front():
                             ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The window or the field lost the focus; no Enter was sent."}
                         else:
                             _may_have_sent(job)
@@ -3952,14 +3972,19 @@ def _front_gnome(job, win, old, obj):
                             elif not text:
                                 ans = {"ok": ok, "did": True, "value": _shown_of(cur, seen), "left": None, "detail": ""}
                     if ans is None:
-                        for i in range(0, len(text), 40):
+                        for i in range(len(text)):
+                            if ans is not None or not ok:
+                                break
+                            if i % 5 == 0 and not focused_now():
+                                ok = False
+                                break
                             if _stop(job) or not active():
                                 ok = False
                                 break
                             if _abandoned(job):
                                 return given_up_out()
                             _may_have_sent(job)
-                            rp = _portal_ask({"id": 2, "do": "text", "text": text[i:i + 40]})
+                            rp = _portal_ask({"id": 2, "do": "text", "text": text[i]})
                             if not rp.get("ok"):
                                 ans = {"ok": False, "reason": rp.get("reason") or "not_allowed", "did": False, "detail": rp.get("detail") or "GNOME's portal didn't allow typing.", "value": _shown_of(obj, before)}
                                 break
@@ -3984,7 +4009,7 @@ def _front_gnome(job, win, old, obj):
                             if job.get("enter") and did and not _stop(job):
                                 if _abandoned(job):
                                     return given_up_out()
-                                if not active() or not focused_now():
+                                if not focused_now() or not active():
                                     ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The window or the field lost the focus; no Enter was sent."}
                                 else:
                                     _may_have_sent(job)
