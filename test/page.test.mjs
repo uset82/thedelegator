@@ -13,7 +13,7 @@ import { assignTask, deliverAssignment } from "../lib/assignments.mjs";
 import { allowedNow, isAllowed, readPauses } from "../lib/cases.mjs";
 import { postMessage } from "../lib/chat.mjs";
 import { CODEX_CONNECTOR } from "../lib/connectors/codex-app-server.mjs";
-import { grantConsent, ownSkywakeOn, readConsent, readWakeMode } from "../lib/consent.mjs";
+import { grantConsent, ownSkywakeOn, readConsent, readWakeMode, setWakeMode } from "../lib/consent.mjs";
 import { correct } from "../lib/guidance.mjs";
 import { createPage } from "../lib/page.mjs";
 import { ANSWERS, openPermission, readPermission } from "../lib/permissions.mjs";
@@ -287,7 +287,7 @@ test("deleting every message is yours alone, and the history file goes too", asy
   assert.deepEqual(project.messages(), []);
 });
 
-test("waking: Codex only, only where you allowed it, one turn at a time", async (t) => {
+test("waking: Codex goes through SkyWake first, codex-app-server stays as closed-window reserve when allowed", async (t) => {
   const manifest = led();
   manifest.agents.codex = { role: "builder", branch: "main", owns: ["codex/**"] };
   const project = makeProject(t, { manifest });
@@ -295,21 +295,49 @@ test("waking: Codex only, only where you allowed it, one turn at a time", async 
   const started = [];
   const fake = Object.assign(new EventEmitter(), { closed: 0, startTurn: async (turn) => (started.push(turn), { turnId: "t1" }), close: async () => void fake.closed++ });
   const connect = () => fake;
+  const openEngine = {
+    skywakeFly: async (_c, { mode }) => ({ ok: true, sent: mode === "wake", flew: true, pointerFlown: true, way: "direct", detail: "Wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true }),
+    skywakeStatus: async () => ({ ready: true }),
+    skywakeFlights: () => ({ now: [], last: {} }),
+    stopFlight: () => ({ stopped: 0 }),
+    buildSafeWakeText: (who) => `[TheDelegator] Wake up ${who}. Call delegator_next with agent "${who}".`,
+  };
+  const closedEngine = {
+    ...openEngine,
+    skywakeFly: async () => ({ ok: false, sent: false, flew: false, pointerFlown: false, reason: "window_closed", detail: "No Codex window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: false }),
+  };
 
-  await assert.rejects(wake(ctx, "ada", { connect }), /can't be woken from outside/);
-  assert.equal(canWake(ctx, "codex"), false);
-  await assert.rejects(wake(ctx, "codex", { connect }), /haven't allowed/);
+  await assert.rejects(wake(ctx, "ada", { connect, engine: openEngine }), /can't be woken from outside/);
+  assert.equal(canWake(ctx, "codex"), true, "Codex follows Auto-Wake like all other IDEs");
+
+  // SkyWake first when open; without start permission a closed window returns window_closed.
+  const viaWindow = await wake(ctx, "codex", { connect, engine: openEngine });
+  assert.equal(viaWindow.ok, true);
+  assert.equal(viaWindow.tier, "skywake");
   assert.equal(started.length, 0);
 
+  const closedNoPerm = await wake(ctx, "codex", { connect, engine: closedEngine });
+  assert.equal(closedNoPerm.ok, false);
+  assert.equal(closedNoPerm.reason, "window_closed");
+  assert.equal(started.length, 0);
+
+  // Manual only blocks waking.
+  setWakeMode({ ...ctx, agent: "codex", mode: "off" });
+  assert.equal(canWake(ctx, "codex"), false);
+  await assert.rejects(wake(ctx, "codex", { connect, engine: openEngine }), /haven't allowed/);
+
+  // With start permission granted: closed window falls back to codex-app-server and closes with the turn.
   grantConsent({ ...ctx, agent: "codex", connector: CODEX_CONNECTOR, threadId: "thread-1" });
   assert.equal(canWake(ctx, "codex"), true);
-  assert.deepEqual(await wake(ctx, "codex", { connect }), { agent: "codex", turnId: "t1" });
+  const reserve = await wake(ctx, "codex", { connect, engine: closedEngine });
+  assert.equal(reserve.ok, true);
+  assert.equal(reserve.state, "sent");
+  assert.equal(reserve.turnId, "t1");
   assert.equal(started[0].threadId, "thread-1");
   assert.match(started[0].text, /delegator_next/);
-  await assert.rejects(wake(ctx, "codex", { connect }), /woken already/);
   fake.emit("turn_completed", { turnId: "t1" });
   assert.equal(fake.closed, 1, "the connection ends with the turn");
-  await wake(ctx, "codex", { connect });
+  await wake(ctx, "codex", { connect, engine: closedEngine });
   assert.equal(started.length, 2);
   fake.emit("exit");
 });

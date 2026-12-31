@@ -33,6 +33,7 @@ import { createEngineEnvelope, dispatchEngineEnvelope, listenEngineNodeOnce } fr
 import { initDevice, pairDevice } from "../lib/device-transport.mjs";
 import { recordReceipt } from "../lib/receipts.mjs";
 import {
+  ASKS_REASON_WARN_MS,
   DEFERRED_RETRY_MS,
   EVEN_BUSY_MS,
   REASONS,
@@ -2525,7 +2526,7 @@ test("SW20-33 p2: Codex goes through SkyWake first; wakeCodex is reserve only wh
   await assert.rejects(wake(ctx, "codex", { engine, connect: fakeConnect, now: t0 + 6 }), /haven't allowed/i);
 });
 
-test("SW20-33 p3: after three failed tries an owed answer (including lead-asked and private chat) or review moves to the lead once, stops calling that IDE, and leaves assigned work with it", async (t) => {
+test("SW20-33 p3: after three failed tries an owed answer in Everyone (including lead-asked) or review moves to the lead once, private chats stay private, an unmovable lead question keeps retrying, and assigned work stays", async (t) => {
   const failEngine = pretendEngine({
     skywakeFly: async () => ({ ok: false, sent: false, reason: "no_chat_box", detail: "Its chat box wasn't found", way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true }),
   });
@@ -2581,23 +2582,52 @@ test("SW20-33 p3: after three failed tries an owed answer (including lead-asked 
     assert.equal(p.said("warning").length, 1);
   }
 
-  // 3) Private-chat question (the other half of passOn line 154): hands over to lead and stops calling.
+  // 3) Private-chat question stays private: no handover, no word of it in Everyone, and the IDE keeps being called.
   {
     const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
     noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
     noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working" });
-    const q = p.say("grace", "Side-chat question for Ada?", { to: ["ada"], type: "question", chat: "ada" });
+    const secretText = "My private words: the log is broken";
+    const q = p.say("human", secretText, { to: ["ada"], type: "question", chat: "ada" });
     const t0 = Date.now() + 60_000;
     const { run, thirdAt } = await failThreeTimes(p, t0);
 
-    const moved = p.said("moved");
-    assert.equal(moved.length, 1, "private-chat question moves to the lead");
-    assert.deepEqual(moved[0].metadata.handover, { message: q.id, from: "ada", to: "linus" });
-    assert.equal(stepsFor(p.look(), "ada").some((s) => s.messageId === q.id), false);
-    assert.equal((await run(thirdAt + 30 * 60_000)).woken.some((w) => w.agent === "ada"), false);
+    assert.equal(p.said("moved").length, 0, "private-chat question is never handed over");
+    assert.equal(
+      p.messages().some((m) => (m.metadata?.chat ?? "everyone") === "everyone" && String(m.content ?? "").includes("My private words")),
+      false,
+      "no word of a private-chat question ever leaks into Everyone",
+    );
+    assert.equal(stepsFor(p.look(), "ada").some((s) => s.messageId === q.id), true, "ada still owes its private-chat question");
+    assert.equal(stepsFor(p.look(), "linus").some((s) => s.messageId === q.id), false, "the lead does not get the private question");
+    const later = await run(thirdAt + WAKE_SCHEDULE_MS[2]);
+    assert.equal(later.woken.some((w) => w.agent === "ada"), true, "ada is still called later on schedule");
+    assert.equal(p.said("warning").length, 1, "still only one warning");
   }
 
-  // 4) Owed review moves to the lead after 3 failed tries; original reviewer is not called again.
+  // 4) User asks the lead directly and 3 tries fail: nobody else to hand it to, so the lead is still called later when new work arrives.
+  {
+    const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+    noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "idle" });
+    noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "working" });
+    const q = p.say("human", "@linus check the build?", { to: ["linus"], type: "question" });
+    const t0 = Date.now() + 60_000;
+    const { run, thirdAt } = await failThreeTimes(p, t0);
+
+    assert.equal(p.said("moved").length, 0, "user's question to the lead cannot be handed to nobody");
+    assert.equal(p.said("warning").length, 1);
+    assert.equal(stepsFor(p.look(), "linus").some((s) => s.messageId === q.id), true);
+
+    // A new question from another IDE arrives later; the lead is NOT silenced permanently.
+    p.say("ada", "@linus which port do we use?", { to: ["linus"], type: "question" });
+    const fourth = await run(thirdAt + WAKE_SCHEDULE_MS[2]);
+    assert.equal(fourth.woken.some((w) => w.agent === "linus"), true, "lead is called again on schedule");
+    const fifth = await run(thirdAt + WAKE_SCHEDULE_MS[2] + WAKE_SCHEDULE_MS[3]);
+    assert.equal(fifth.woken.some((w) => w.agent === "linus"), true, "lead keeps retrying on schedule");
+    assert.equal(p.said("warning").length, 1, "still only one warning for the first question");
+  }
+
+  // 5) Owed review moves to the lead after 3 failed tries; original reviewer is not called again.
   {
     const p = team(t, { repo: true, agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
     noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
@@ -2744,20 +2774,41 @@ test("SW20-33 p4: reason 'out' does not count as a failed try, keeps until besid
     assert.equal(readWakeRecord(p.ctx, "ada").until, null);
   }
 
-  // 3) Reason 'asks' stays non-counting and preserves the core's question detail in the wake record.
+  // 3) Reason 'asks' stays non-counting, preserves the core's question detail, and tells the user after 5 minutes (not 30).
   {
-    const p = team(t, { agents: { ada: { ide: "workbuddy" } } });
-    const ctx = { ...p.now() };
+    assert.equal(ASKS_REASON_WARN_MS, 5 * 60_000);
+    const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+    noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle" });
+    noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working" });
+    assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "A1", content: "Waiting on user dialog" });
     const detail = 'It asks "Send message?" ("Send message", "Clear queue", "Close"). Answer it in its window.';
-    const res = await wake(ctx, "ada", {
-      engine: pretendEngine({ skywakeFly: async () => ({ ok: false, sent: false, reason: "asks", detail, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true }) }),
-      now: Date.now() + 60_000,
-      dutyKey: "d:asks",
-      taskId: "A1",
+    const engine = pretendEngine({
+      skywakeFly: async () => ({ ok: false, sent: false, reason: "asks", detail, way: "direct", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true }),
     });
-    assert.equal(res.state, "deferred");
-    assert.equal(res.reason, "asks");
-    assert.equal(res.failedTries, 0);
-    assert.equal(readWakeRecord(ctx, "ada").detail, detail);
+    const t0 = Date.now() + 60_000;
+    const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 15_000, engine });
+
+    const first = await run(t0);
+    assert.equal(first.woken[0].state, "deferred");
+    assert.equal(first.woken[0].reason, "asks");
+    assert.equal(first.woken[0].failedTries, 0);
+    assert.equal(readWakeRecord(p.ctx, "ada").detail, detail);
+    assert.equal(p.said("warning").length, 0, "no warning immediately");
+
+    // Retries at 2m and just before 5m stay quiet; the next retry after 5m tells the user once (well before 30m).
+    await run(t0 + 2 * 60_000);
+    assert.equal(p.said("warning").length, 0, "no warning at 2 minutes");
+
+    await run(t0 + ASKS_REASON_WARN_MS - 1);
+    assert.equal(p.said("warning").length, 0, "quiet even on a wake just before 5 minutes");
+
+    await run(t0 + ASKS_REASON_WARN_MS + 2 * 60_000);
+    const warnings = p.said("warning");
+    assert.equal(warnings.length, 1, "user is told once after 5 minutes for asks");
+    assert.equal(warnings[0].receiver, "human");
+    assert.ok(warnings[0].content.includes('It asks "Send message?"'));
+
+    await run(t0 + 30 * 60_000);
+    assert.equal(p.said("warning").length, 1, "no second warning at 30 minutes");
   }
 });
