@@ -561,6 +561,23 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.deepEqual([r.ok, r.sent, r.reason, world.sent.length], [false, false, "no_way", 2]);
   });
 
+  test("a box that shows its text twice is not the chat: what stands there was never sent", async () => {
+    // Measured on 31 December: DeepSeek's box has a row inside it with the same text. The wake said "sent", and the line still stood there.
+    const twice = (way) => {
+      const world = desktop([chat({ ways: { direct: way, own: way, front: way } })]);
+      const [box] = world.windows[0].controls;
+      world.windows[0].controls.push(Object.defineProperty(control("text", "", { place: [54, 606, 600, 28] }), "name", { enumerable: true, get: () => box.value }));
+      return world;
+    };
+    const deaf = twice("deaf");
+    let r = await wake(team(deaf));
+    assert.deepEqual([r.ok, r.sent, r.reason, deaf.sent, deaf.windows[0].controls[0].value], [false, false, "not_sent", [], ""], "nothing sent it, so it says so and leaves nothing behind");
+    // In the chat above the box it counts, as before.
+    const blind = twice("blind");
+    r = await wake(team(blind));
+    assert.deepEqual([r.ok, r.sent, blind.sent], [true, true, [LINE]]);
+  });
+
   test("a yes without a measured result is no yes, and the line never goes out twice", async () => {
     const world = desktop([chat()], { answer: (job) => (job.mode === "step" ? { ok: true, way: "direct", flew: true } : null) });
     let r = await wake(team(world));

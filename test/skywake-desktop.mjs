@@ -41,7 +41,7 @@ export function desktop(windows, { answer = () => null } = {}) {
       c.value = (job.clear ? "" : c.value) + job.text;
       if (job.enter && win.ways?.[way] === "late") return bad("no_way");
       if (job.enter && win.ways?.[way] === "blind") {
-        win.controls.push(control("text", c.value));
+        win.controls.push(control("text", c.value, { place: [40, 300, 700, 40] }));
         sent.push(c.value);
         c.value = "";
         return bad("no_way");
