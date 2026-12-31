@@ -93,6 +93,15 @@ test("SW20-01 windows: no SetCursorPos or fixed literal true for flew/did/left/f
   assert.match(cs, /static string CachedValOf\(AutomationElement el, out bool writable\)/);
   assert.match(cs, /r\.raw = r\.secret \? null : val;/);
   assert.match(cs, /r\.value = r\.secret \? null : \(role == "field" \? \(r\.raw == null \? null : ShownValue\(r\.raw, r\.hint\)\) : null\);/);
+  // An unread text is never "empty" inside the steps either: RawOf keeps null, FieldHoldsText says
+  // unread may hold something (true), FieldCleared says unread is not cleared (false unless
+  // ClassicText of a real window handle proves it), and a step's value stays null.
+  assert.match(cs, /static string RawOf\(UiRow r\) \{ return r == null \? null : \(r\.raw != null \? r\.raw : r\.value\); \}/);
+  assert.match(cs, /if \(raw == null\) return true;/);
+  assert.match(cs, /if \(av != null && \(IsEmptyText\(av\) \|\| HintShowing\(r, av\)\)\) return true;/);
+  assert.match(cs, /return classic != null && \(IsEmptyText\(classic\) \|\| HintShowing\(r, classic\)\);/);
+  assert.match(cs, /res\.value = val == null \? null : ShownValue\(val, row\.hint\);/);
+  assert.match(cs, /res\.value = afterVal == null \? null : ShownValue\(afterVal, frontTemplate != null \? frontTemplate\.hint : ""\);/);
 });
 
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";

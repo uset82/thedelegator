@@ -1172,7 +1172,8 @@ namespace SkyWake
       if (hint != null && NormText(hint).Length > 0 && SameText(v, hint)) return "";
       return v;
     }
-    static string RawOf(UiRow r) { return r == null ? "" : (r.raw ?? r.value ?? ""); }
+    // An unread text is null, never "": raw and value are both null when the field could not be read.
+    static string RawOf(UiRow r) { return r == null ? null : (r.raw != null ? r.raw : r.value); }
     string stepHint = "";
     void ApplyStepHint(UiRow r)
     {
@@ -1187,11 +1188,13 @@ namespace SkyWake
     }
     bool FieldCleared(IntPtr hwnd, UiRow r, string av)
     {
-      if (IsEmptyText(av) || HintShowing(r, av)) return true;
+      // Unread is not "cleared": only a readable value, or ClassicText of a real window handle,
+      // can prove the field was emptied.
+      if (av != null && (IsEmptyText(av) || HintShowing(r, av))) return true;
       if (r != null && r.native != IntPtr.Zero && Native.ClassOf(r.native).IndexOf("Chrome", StringComparison.OrdinalIgnoreCase) < 0)
       {
         string classic = ClassicText(r.native);
-        return IsEmptyText(classic) || HintShowing(r, classic);
+        return classic != null && (IsEmptyText(classic) || HintShowing(r, classic));
       }
       return false;
     }
@@ -1199,6 +1202,8 @@ namespace SkyWake
     {
       ApplyStepHint(r);
       string raw = RawOf(r);
+      // Unread means it may hold something: clearing is not skipped.
+      if (raw == null) return true;
       if (!IsEmptyText(raw)) return true;
       if (r != null && r.native != IntPtr.Zero && Native.ClassOf(r.native).IndexOf("Chrome", StringComparison.OrdinalIgnoreCase) < 0)
         return !IsEmptyText(ClassicText(r.native));
@@ -2039,7 +2044,7 @@ namespace SkyWake
             }
           }
           finally { OwnCleanup(hwnd); }
-          res.value = ShownValue(val, row.hint);
+          res.value = val == null ? null : ShownValue(val, row.hint);
           res.did = seen;
           if (enterKey)
           {
@@ -2152,7 +2157,7 @@ namespace SkyWake
             UiRow afterRow = FindFresh(hwnd, wanted);
             if (afterRow != null) afterVal = RawOf(afterRow);
             bool changed = afterVal != beforeVal;
-            res.value = afterRow != null ? ShownValue(afterVal, afterRow.hint) : afterVal;
+            res.value = afterRow == null || afterVal == null ? null : ShownValue(afterVal, afterRow.hint);
             res.did = accepted && changed;
             res.detail = changed ? "" : "sent, not seen";
           }
@@ -2423,7 +2428,7 @@ namespace SkyWake
           if (enterKey) res.entered = false;
           return res;
         }
-        res.value = ShownValue(afterVal, frontTemplate != null ? frontTemplate.hint : "");
+        res.value = afterVal == null ? null : ShownValue(afterVal, frontTemplate != null ? frontTemplate.hint : "");
         res.did = typed && seen;
         if (enterKey)
         {
