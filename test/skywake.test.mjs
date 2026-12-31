@@ -528,6 +528,15 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.deepEqual(world.steps("type").map((j) => [j.ways[0], j.waitQuietMs]), [["direct", 8000], ["own", 8000], ["front", 20_000]]);
   });
 
+  test("a program that comes to the front by itself is named in the receipt, the borrowed front isn't", async () => {
+    // Measured on 31 December: WorkBuddy stood in front for three seconds after the Enter, and no receipt said so.
+    const jumps = (job) => (job.do === "type" && job.enter ? { ok: true, did: true, left: true, way: job.ways[0], frontStayed: false } : null);
+    const said = async (ways, answer = jumps) => { const world = desktop([chat()], { answer }); world.helper.status = { ways }; return (await wake(team(world))).detail; };
+    assert.match(await said(["own"]), /with keys for that window only\. Its window came to the front by itself for a moment\.$/);
+    assert.match(await said(["front"]), /with its window in front for a moment\.$/);
+    assert.match(await said(["own"], () => null), /with keys for that window only\.$/);
+  });
+
   test("the ways are tried in the order that this system measured", async () => {
     const world = desktop([chat({ ways: { direct: "no", own: "no" } })]);
     world.helper.status = { ways: ["own", "direct", "front"] };
