@@ -1600,6 +1600,27 @@ option {
   font: var(--note);
   color: var(--muted);
 }
+.wake-answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--muted);
+}
+.wake-answer.is-needs-you,
+.wake-control-answer.is-needs-you {
+  color: var(--needs-you);
+}
+.wake-answer-help {
+  color: var(--needs-you);
+}
+.wake-control-answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  font: var(--note);
+  color: var(--muted);
+}
 /* The original SkyWake mark: on the SkyWake card and beside a last wake whose pointer flew. */
 .wake-mark {
   width: 22px;

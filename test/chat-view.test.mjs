@@ -9,7 +9,7 @@ import { writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { markPhase } from "../lib/plans.mjs";
 import { acknowledgeAssignment, assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
-import { chatView, findMessages, forYou, taskStateFor } from "../lib/chat-view.mjs";
+import { REASON_HELP, REASON_SAY, chatView, findMessages, forYou, reasonHelpOf, taskStateFor, wakeAnswerOf } from "../lib/chat-view.mjs";
 import { cancelRequest, markChatRead, postMessage } from "../lib/chat.mjs";
 import { reportTask } from "../lib/guidance.mjs";
 import { situation } from "../lib/obligations.mjs";
@@ -1257,7 +1257,7 @@ test("Each IDE's last wake and last flight read in plain words, with the PC name
   // failed: the reason from the server and when it tries next, plus what helps in a small line.
   const failed = line({ lastWake: { state: "failed", reason: "no_chat_box", reasonSay: "Its chat box wasn't found", pointerFlown: false, at, nextTryAt: next } });
   assert.equal(failed.text, `Not reached at ${hhmm(at)}: its chat box wasn't found. Next try ${hhmm(next)}`);
-  assert.equal(failed.nodes.find((n) => n.attributes?.class === "wake-help")?.textContent, "Open its chat box so SkyWake can find it.");
+  assert.equal(failed.nodes.find((n) => n.attributes?.class === "wake-help")?.textContent, "Open its chat once.");
 
   // deferred: Waiting: you are in that window.
   assert.equal(line({ lastWake: { state: "deferred", reason: "user_active", reasonSay: "You are in that window", pointerFlown: false } }).text, "Waiting: you are in that window");
@@ -1375,4 +1375,71 @@ test("Tasks overview draws each parallel track: main plan, IDE plans with phases
   assert.equal(saved.tracks.second.members.grace.phases[0].done, false, "the second-track IDE phase was ticked");
   assert.equal(saved.main.phases[0].done, false, "the primary main plan was untouched");
   assert.equal(saved.tracks.third.main.phases[0].done, false, "the other track was untouched");
+});
+
+test("one line says whether an IDE can be woken, one test for each state", () => {
+  const hhmm = (iso) => new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+  const at = "2026-12-31T13:12:00Z";
+  const next = "2027-01-03T10:00:00Z";
+  const day = new Intl.DateTimeFormat("en", { day: "numeric", month: "long" }).format(new Date(next));
+  const cases = [
+    ["ready", null, { state: "ready", say: "Can be woken", help: null }],
+    ["ready", { state: "verified_awake" }, { state: "ready", say: "Can be woken", help: null }],
+    ["working", { state: "deferred", reason: "user_active" }, { state: "working", say: "At work. It gets the message after that", help: null }],
+    ["working", { state: "deferred", reason: "busy" }, { state: "working", say: "At work. It gets the message after that", help: null }],
+    ["closed", { state: "failed", reason: "window_closed" }, { state: "closed", say: "Closed. SkyWake opens it when work is waiting", help: null }],
+    ["hidden", { state: "failed", reason: "no_chat_box", at }, { state: "hidden", say: `Not reached since ${hhmm(at)}: its chat isn't open`, help: "Open its chat once." }],
+    ["asks", { state: "deferred", reason: "asks", detail: "Press Delete note in Edge, because it can't be taken back." }, { state: "asks", say: "Waits for you: it asks something", help: "Press Delete note in Edge, because it can't be taken back." }],
+    ["out", { state: "failed", reason: "out", nextTryAt: next }, { state: "out", say: `Out until ${day}`, help: null }],
+    ["out", { state: "out", at }, { state: "out", say: `Out. SkyWake looks again at ${hhmm(at)}`, help: null }],
+    ["draft", { state: "deferred", reason: "draft_waiting" }, { state: "draft", say: "Your half-written text stands in its chat box", help: "Send it or clear it." }],
+    ["manual", { state: "failed", reason: "no_chat_box" }, { state: "manual", say: "Nobody wakes it. You chose that", help: null }],
+  ];
+  for (const [name, wake, want] of cases) {
+    const mode = name === "manual" ? "off" : "skywake";
+    assert.deepEqual(wakeAnswerOf(wake, mode), want, name);
+  }
+  assert.deepEqual(wakeAnswerOf(null), { state: "ready", say: "Can be woken", help: null }, "no wake yet");
+  assert.equal(wakeAnswerOf({ state: "deferred", reason: "asks", detail: "A whole sentence from the core, with: a colon and 'quotes'." }).help, "A whole sentence from the core, with: a colon and 'quotes'.", "detail is shown whole, never cut apart");
+  assert.equal(wakeAnswerOf({ state: "failed", reason: "out" }).help, null, "out asks nothing of the user");
+});
+
+test("the Team card shows the wake line under the name, with its help when the user is needed", (t) => {
+  domStub();
+  const { view } = start(t);
+  const engine = { version: "2.0", system: "windows", systemLabel: "Windows", pc: "DESKTOP-1", ready: true, ways: ["direct"], missing: [] };
+  const v = view({
+    skywakeEngine: engine,
+    wakeStatus: {
+      ada: { wakeMode: "skywake", lastWake: { state: "failed", reason: "no_chat_box", at: "2026-12-31T13:12:00Z" } },
+      grace: { wakeMode: "skywake", lastWake: { state: "verified_awake", pointerFlown: true, at: "2026-12-31T13:12:00Z" } },
+    },
+  });
+  const ui = { editing: null, sure: null, wrong: null, dark: false, open: new Set(), shut: new Set(), found: {}, task: null };
+  const nodes = walk(teamPage(ui, v, { ides: [], tools: {} }));
+  const answer = nodes.find((n) => n.attributes?.class === "wake-answer is-needs-you");
+  assert.ok(answer, "the IDE that needs the user stands out quietly");
+  assert.match(answer.textContent, /Not reached since .*: its chat isn't open/);
+  assert.ok(answer.textContent.includes("Open its chat once."), "its help stands with it");
+  assert.ok(nodes.some((n) => n.attributes?.class === "wake-answer" && n.textContent === "Can be woken"), "the others stay calm");
+  const form = formOf(v, "ada");
+  const line = form.find((n) => n.attributes?.class === "wake-control-answer is-needs-you");
+  assert.ok(line, "the expanded card shows the same line");
+  assert.match(line.textContent, /Not reached since .*: its chat isn't open/);
+  assert.ok(line.textContent.includes("Open its chat once."), "with the hub's help");
+  assert.ok(form.some((n) => n.attributes?.class === "wake-help" && line.children.includes(n)), "the help comes with the answer line, not from a second copy");
+});
+
+function formOf(v, name) {
+  const ui = { editing: name, sure: null, wrong: null, dark: false, open: new Set(), shut: new Set(), found: {}, task: null };
+  return walk(walk(teamPage(ui, v, { ides: [], tools: {} })).find((n) => n.nodeName === "FORM" && n.attributes?.["data-submit"] === "save-member" && n.dataset?.name === name));
+}
+
+test("one place for the help sentences, and busy and out say what they mean", () => {
+  assert.equal(REASON_SAY.busy, "It is busy right now");
+  assert.equal(REASON_SAY.out, "It has reached its limit");
+  assert.equal(REASON_HELP.out, null);
+  assert.equal(reasonHelpOf("out"), null);
+  const src = readFileSync(new URL("../templates/ui/chat-screens.js", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /WAKE_REASON_HELP|Open its chat box so SkyWake can find it\./, "the page keeps no second copy of the help sentences");
 });

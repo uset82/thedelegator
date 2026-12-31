@@ -899,26 +899,8 @@ export const WAKE_TIER_SAY = Object.freeze({ "pure-code": "Code only", skywake: 
 export const WAKE_MARK_SRC = "/ui/logos/skywake.svg";
 const wakeMark = (cls = "") => h("img", { class: `wake-mark ${cls}`.trim(), src: WAKE_MARK_SRC, alt: "" });
 
-/** What helps when a wake did not get through, in one sentence (the same words as lib/chat-view.mjs). */
-export const WAKE_REASON_HELP = Object.freeze({
-  window_closed: "Open its window once, or let SkyWake start it if that is allowed.",
-  screen_locked: "Unlock the screen; it will try again on its own.",
-  not_allowed: "Check that SkyWake is allowed to control windows on this PC (permissions and the program).",
-  user_active: "It will try again when you are not working in that window.",
-  changed: "Try again; the window changed while it was being woken.",
-  no_way: "This program can't be driven from outside; wake it yourself once.",
-  not_in_front: "Keep its window reachable and SkyWake will try again.",
-  no_chat_box: "Open its chat box so SkyWake can find it.",
-  draft_waiting: "Send or clear the half-written draft in its chat box.",
-  not_sent: "Check its chat box; the wake line did not leave the box.",
-  busy: "Another wake is using that window; it will try again shortly.",
-  asks: "Answer the question card in the chat so it can go on.",
-  denied: "You said no; it will not retry that step.",
-  forbidden: "SkyWake never goes there; wake it yourself.",
-  stopped: "You pressed Stop; it will try again while the task is open.",
-  failed: "Check SkyWake on the Team page and try again.",
-});
-export const wakeHelp = (reason) => WAKE_REASON_HELP[String(reason ?? "").trim()] ?? WAKE_REASON_HELP.failed;
+/** Help sentences live in lib/chat-view.mjs; the page uses what the hub sends. */
+export const wakeHelp = (reason, given = null) => (typeof given === "string" ? given.trim() : "");
 
 const lowerFirst = (s) => {
   const t = String(s ?? "").trim();
@@ -978,12 +960,14 @@ function memberRow(ui, v, extra, m) {
   const own = m.skywakeOwn !== false;
   const running = ui.flying?.agent === m.name ? ui.flying.act : null;
   const wakeLine = lastWakeLine(m.lastWake, v.team.skywakeEngine);
+  const answer = m.wakeAnswer ?? null;
+  const needsYou = Boolean(answer && ["asks", "hidden", "draft"].includes(answer.state));
   const flightLine = lastFlightLine(m.lastFlight);
   const wakeButton = (act, label, name) => h("button", { type: "button", class: "button", act, data: { agent: name }, disabled: running ? true : null }, running === act ? "Flying..." : label);
   return h(
     "li",
     { key: m.name },
-    h("button", { type: "button", class: "member", act: "edit-member", data: { name: m.name }, "aria-expanded": String(open), title: m.say || null }, face(m, "big"), h("span", { class: "member-name" }, h("b", null, m.show), h("small", null, m.job || "No job written down yet"), memberMeta(m), memberTags(m)), m.role && badge(m.role), m.availability && h("span", { class: `badge availability-badge ${m.availability === "Busy" ? "is-waiting" : "is-done"}` }, m.availability), h("span", { class: "member-state" }, h("span", { class: `connection ${connection.tier}` }, say)), icon("chevron-down", "turns")),
+    h("button", { type: "button", class: "member", act: "edit-member", data: { name: m.name }, "aria-expanded": String(open), title: m.say || null }, face(m, "big"), h("span", { class: "member-name" }, h("b", null, m.show), h("small", null, m.job || "No job written down yet"), answer && h("small", { class: `wake-answer${needsYou ? " is-needs-you" : ""}` }, answer.say, answer.help && h("span", { class: "wake-answer-help" }, answer.help)), memberMeta(m), memberTags(m)), m.role && badge(m.role), m.availability && h("span", { class: `badge availability-badge ${m.availability === "Busy" ? "is-waiting" : "is-done"}` }, m.availability), h("span", { class: "member-state" }, h("span", { class: `connection ${connection.tier}` }, say)), icon("chevron-down", "turns")),
     open &&
       h(
         "form",
@@ -1004,8 +988,8 @@ function memberRow(ui, v, extra, m) {
         h(
           "div",
           { class: "wake-controls" },
+          answer && h("p", { class: `wake-control-answer${needsYou ? " is-needs-you" : ""}` }, h("span", null, answer.say), answer.help && h("small", { class: "wake-help" }, answer.help)),
           wakeLine && h("p", { class: "wake-last" }, m.lastWake?.pointerFlown === true && wakeMark("wake-last-mark"), h("span", null, wakeLine)),
-          wakeLine && m.lastWake?.state === "failed" && h("small", { class: "wake-help" }, m.lastWake.help || wakeHelp(m.lastWake.reason)),
           flightLine && h("p", { class: "wake-flight" }, flightLine),
           m.name !== "human" && h("div", { class: "acts" }, canWakeMember(m) && wakeButton("wake", "Wake now", m.name), wakeButton("demo", "Show me", m.name)),
         ),
