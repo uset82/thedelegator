@@ -1783,25 +1783,26 @@ test("live: a field's hint text reads empty (GTK); Chromium's placeholder is its
   try {
     procs.push(spawn("python3", [winPy, "SW20-HintG", out], { env, stdio: "ignore" }));
     await sleep(700);
-    procs.push(
-      spawn(
-        chrome,
-        [
-          "--no-sandbox",
-          "--force-renderer-accessibility",
-          "--enable-features=Accessibility",
-          `--user-data-dir=${profile}`,
-          "--no-first-run",
-          "--no-default-browser-check",
-          "--disable-gpu",
-          "--disable-dev-shm-usage",
-          "--window-size=900,600",
-          "--window-position=100,80",
-          `file://${page}`,
-        ],
-        { env, stdio: "ignore" },
-      ),
+    let chromeSaid = "";
+    const chromeProc = spawn(
+      chrome,
+      [
+        "--no-sandbox",
+        "--force-renderer-accessibility",
+        "--enable-features=Accessibility",
+        `--user-data-dir=${profile}`,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+        "--window-size=900,600",
+        "--window-position=100,80",
+        `file://${page}`,
+      ],
+      { env, stdio: ["ignore", "ignore", "pipe"] },
     );
+    chromeProc.stderr.on("data", (chunk) => { chromeSaid = (chromeSaid + chunk.toString()).slice(-2000); });
+    procs.push(chromeProc);
     helper = spawn(mod.helper().command, mod.helper().args, { env: { ...process.env, ...mod.helper().env }, stdio: ["pipe", "pipe", "pipe"] });
     const queue = [];
     createInterface({ input: helper.stdout }).on("line", (line) => queue.push(line));
@@ -1816,14 +1817,18 @@ test("live: a field's hint text reads empty (GTK); Chromium's placeholder is its
       throw new Error("helper gave no answer");
     };
     const find = async (match, label) => {
-      const end = Date.now() + 20000;
+      // A browser's first window on a fresh profile can take a while on a busy runner.
+      const end = Date.now() + (label === "Chromium window" ? 30000 : 20000);
+      let seen = [];
       while (Date.now() < end) {
         const r = await ask({ mode: "windows" });
+        seen = (r.windows ?? []).map((w) => `${w.program}:${w.title}`);
         const w = (r.windows ?? []).find(match);
         if (w) return w;
         await sleep(250);
       }
-      throw new Error(`${label} did not appear`);
+      const said = label === "Chromium window" ? `; chrome stderr: ${JSON.stringify(chromeSaid.slice(-600))}` : "";
+      throw new Error(`${label} did not appear; windows seen: ${JSON.stringify(seen.slice(0, 8))}${said}`);
     };
     const fieldNamed = (look, name) => (look.controls ?? []).find((c) => c.role === "field" && c.name === name);
 
@@ -2368,7 +2373,17 @@ test("live: a program that freezes in the middle of a step is given up at the de
     await waitFor(() => read(state) === "awake", 26000, "the program to wake");
     await sleep(600);
     assert.equal(read(out), "freeze", "the text was typed once, not again after the wake");
-    const back = await ask({ mode: "look", window: win.window, most: 50, hidden: false, picture: null }, 8000);
+    // at-spi2-core 2.60 (Ubuntu 26.04) does not expose an unresponsive program as a
+    // child of the desktop, and puts it back only at its next ping (every 30 s): give
+    // the accessibility tree the time it takes to show the window again. The look
+    // itself also waits a moment for it; the hand must still answer in its budget.
+    let back = null;
+    const backUntil = Date.now() + 40000;
+    while (Date.now() < backUntil) {
+      back = await ask({ mode: "look", window: win.window, most: 50, hidden: false, picture: null }, 8000);
+      if (back.ok) break;
+      await sleep(500);
+    }
     assert.equal(back.ok, true, `look after waking: ${JSON.stringify(back)}`);
     assert.ok((back.controls ?? []).some((c) => c.role === "field" && c.name === "type here"), "the control is back");
     assert.ok(back.ms < 3000, `look after waking took ${back.ms} ms`);
@@ -2786,8 +2801,11 @@ test("live: open finds a browser window under another command name and for a bro
   const bin = join(dir, "bin");
   mkdirSync(bin);
   // The command has another name than the program that owns the window (chrome).
-  writeFileSync(join(bin, "mybrowser"), `#!/bin/sh\nexec "${chrome}" "$@"\n`, { mode: 0o755 });
-  writeFileSync(join(bin, "google-chrome"), `#!/bin/sh\nexec "${chrome}" "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "mybrowser"), `#!/bin/sh\nexec "${chrome}" "$@" 2>"${dir}/chrome.err"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "google-chrome"), `#!/bin/sh\nexec "${chrome}" "$@" 2>"${dir}/chrome.err"\n`, { mode: 0o755 });
+  const chromeErr = () => {
+    try { return readFileSync(join(dir, "chrome.err"), "utf8").slice(-600); } catch { return ""; }
+  };
   const env = { ...process.env, GDK_BACKEND: "x11", PATH: `${bin}:${process.env.PATH || ""}` };
   delete env.WAYLAND_DISPLAY;
   const url = `file://${ROOT}/test/skywake-form.html`;
@@ -2815,7 +2833,7 @@ test("live: open finds a browser window under another command name and for a bro
     // A program whose command name is not the window's program: the window's
     // process comes from the started one (same session).
     const a = await ask({ mode: "open", program: "mybrowser", args: [...switches, `--user-data-dir=${join(dir, "profileA")}`, "--window-position=40,30"], target: url, waitMs: 15000 });
-    assert.equal(a.ok, true, `open mybrowser (session): ${JSON.stringify(a)}`);
+    assert.equal(a.ok, true, `open mybrowser (session): ${JSON.stringify(a)} chrome stderr: ${chromeErr()}`);
     assert.equal(a.reason, null);
     assert.equal(a.started, true, "a new window counts when its process is in the started session");
     const aPid = Number(String(a.window).split(":")[1]);
@@ -2834,9 +2852,9 @@ test("live: open finds a browser window under another command name and for a bro
     pids.push(running.pid);
     await sleep(2500);
     const before = await ask({ mode: "windows" });
-    assert.ok((before.windows ?? []).some((w) => /chrom/i.test(w.program)), "the browser runs already");
+    assert.ok((before.windows ?? []).some((w) => /chrom/i.test(w.program)), "the browser runs already: " + JSON.stringify((before.windows ?? []).map((w) => `${w.program}:${w.title}`).slice(0, 8)) + " chrome stderr: " + chromeErr());
     const b = await ask({ mode: "open", program: "google-chrome", args: ["--new-window", ...switches, `--user-data-dir=${profileB}`, "--window-position=60,90"], target: url, waitMs: 15000 });
-    assert.equal(b.ok, true, `open google-chrome (already running): ${JSON.stringify(b)}`);
+    assert.equal(b.ok, true, `open google-chrome (already running): ${JSON.stringify(b)} chrome stderr: ${chromeErr()}`);
     assert.equal(b.reason, null);
     assert.equal(b.started, true, "the new window of the running chrome counts as new");
     const bPid = Number(String(b.window).split(":")[1]);
@@ -4099,4 +4117,249 @@ print(json.dumps(out))
   assert.equal(got.stop.enter_sent, false, "no Return after Stop");
   assert.deepEqual(got.stop.typed, ["a"], "only the first letter went out");
   assert.deepEqual(got.stop.portal, ["text:a"]);
+});
+
+// ---------------------------------------------------------------------------
+// SW20-37 — what GitHub's real Ubuntu 26.04 run showed (at-spi2-core 2.60).
+// ---------------------------------------------------------------------------
+
+test("linux: a GTK button is a control under its old and its new AT-SPI role name (at-spi2-core 2.60 says 'button')", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class Node:
+    def __init__(self, role, name="Count once", ext=None):
+        self.role, self.name, self.ext = role, name, list(ext or [53, 132, 100, 32])
+        self.states = {"SHOWING", "VISIBLE", "ENABLED", "SENSITIVE"}
+    def get_role_name(self): return self.role
+    def get_name(self): return self.name
+    def get_child_count(self): return 0
+
+mod._state = lambda o, s: s in o.states
+mod._ext = lambda o: list(o.ext)
+mod._attrs = lambda o: {}
+mod._hint_of = lambda o: ""
+mod._is_hint_field = lambda o: False
+out = {}
+for role in ("button", "push button"):
+    c = mod._control(Node(role), 123, [0], [10, 20])
+    out[role] = None if c is None else {"role": c["role"], "name": c["name"], "can": c["can"], "place": c["place"], "on": c["on"]}
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `button roles: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.deepEqual(got.button, { role: "button", name: "Count once", can: ["press"], place: [43, 112, 100, 32], on: true }, "at-spi2-core 2.60's 'button' role is a button");
+  assert.deepEqual(got["push button"], got.button, "older at-spi2-core's 'push button' role still is one");
+});
+
+test("linux: a job without timeoutMs never cuts an open's wait short, and any other job keeps the 12 s default", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+out = {
+    "plain": mod._job_timeout({"mode": "look"}),
+    "open_default": mod._job_timeout({"mode": "open"}),
+    "open_15": mod._job_timeout({"mode": "open", "waitMs": 15000}),
+    "open_40": mod._job_timeout({"mode": "open", "waitMs": 40000}),
+    "open_60": mod._job_timeout({"mode": "open", "waitMs": 60000}),
+    "open_explicit": mod._job_timeout({"mode": "open", "waitMs": 15000, "timeoutMs": 8000}),
+    "step_wait": mod._job_timeout({"mode": "step", "waitMs": 15000}),
+    "garbage": mod._job_timeout({"mode": "open", "waitMs": "soon"}),
+}
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `job timeout: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.plain, 12000, "a look keeps the 12 s default");
+  assert.equal(got.open_default, 18000, "an open with no waitMs gets 15 s of wait plus the margin");
+  assert.equal(got.open_15, 18000, "an open waiting 15 s (test 72's first browser window) is not cut at 12 s");
+  assert.equal(got.open_40, 43000, "an open waiting 40 s gets 43 s");
+  assert.equal(got.open_60, 45000, "the cap is 45 s");
+  assert.equal(got.open_explicit, 8000, "an explicit timeoutMs is honoured");
+  assert.equal(got.step_wait, 12000, "waitMs does not stretch other jobs");
+  assert.equal(got.garbage, 18000, "an unreadable waitMs falls back to the open default");
+});
+
+test("linux: look waits for a program that is not in the accessibility tree yet, and says no_way if it stays away", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+clock = {"t": 100.0}
+mod.time.monotonic = lambda: clock["t"]
+mod.time.sleep = lambda s: clock.__setitem__("t", clock["t"] + s)
+mod.status = lambda: {"display": "x11", "ready": True, "missing": [], "ways": []}
+mod._program_answers = lambda win, limit_s=None: "alive"
+win = {"window": "w:300:700", "program": "python3", "title": "SW20-MidStep", "place": [40, 70, 400, 120], "inFront": True, "minimised": False, "admin": False}
+mod.list_windows = lambda: [win]
+mod._frame_of = lambda w: [40, 70]
+mod._walk_controls = lambda wnode, pid, frame, most, deadline, hidden: ([{"id": "300:700.0.field", "role": "field", "name": "type here", "hint": "type here", "key": "", "value": "", "place": [11, 12, 396, 34], "on": True, "focused": False, "secret": False, "can": ["press", "fill"]}], 0, False)
+calls = {"n": 0}
+state = {"appear_after": 2}
+def app_for_window(w):
+    calls["n"] += 1
+    if calls["n"] <= state["appear_after"]:
+        return None, None
+    return object(), object()
+mod._app_for_window = app_for_window
+
+job = {"mode": "look", "window": win["window"], "most": 50, "hidden": False, "timeoutMs": 12000}
+back = mod.look(job)
+calls_back = calls["n"]
+waited_back = round(clock["t"] - 100.0, 2)
+
+state["appear_after"] = 10 ** 9
+calls["n"] = 0
+clock["t"] = 200.0
+gone = mod.look(dict(job))
+print(json.dumps({"back": back, "calls_back": calls_back, "waited_back": waited_back, "gone": gone, "calls_gone": calls["n"], "waited_gone": round(clock["t"] - 200.0, 2)}))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `look wait: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.back.ok, true, "a program back from a freeze is found after its tree returns: " + JSON.stringify(got.back));
+  assert.equal(got.back.controls[0].name, "type here");
+  assert.equal(got.calls_back, 3, "the look asked again until the window was in the tree");
+  assert.ok(got.waited_back <= 0.6, `not a long wait when it comes back quickly: ${got.waited_back}`);
+  assert.equal(got.gone.ok, false, "an app that never comes back is still an honest answer");
+  assert.equal(got.gone.reason, "no_way");
+  assert.match(got.gone.detail, /doesn't show its controls/);
+  assert.ok(got.waited_gone >= 2.0 && got.waited_gone <= 2.4, `it waits about two seconds before saying so: ${got.waited_gone}`);
+  assert.ok(got.calls_gone >= 3, "it looked more than once");
+});
+
+test("linux: own gives the user's window the keyboard back through the window manager and waits for the box to report FOCUSED", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = `
+import importlib.util, json, sys, time, types
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# The fake GTK: grab_focus on a background window takes the focus and asks the window
+# manager to bring the window to the front (measured on GTK 3).
+gi_mod = types.ModuleType("gi")
+gi_mod.require_version = lambda *a: None
+repo_mod = types.ModuleType("gi.repository")
+atspi_mod = types.ModuleType("gi.repository.Atspi")
+atspi_mod.Component = types.ModuleType("Component")
+repo_mod.Atspi = atspi_mod
+
+USER, TARGET = 111, 300
+UKID, TKID = 1001, 3001
+state = {"focus": UKID, "stack": [TARGET, USER], "active": USER, "front": USER,
+         "text": "old", "focused": False, "focused_at": 0.0, "grabs": 0, "asked": [], "xset": [], "lowered": 0}
+obj = object()
+
+def grab_focus(o):
+    state["grabs"] += 1
+    state["focus"] = TKID
+    state["active"] = TARGET
+    state["stack"] = [USER, TARGET]
+    state["focused"] = True
+    state["focused_at"] = time.monotonic()
+
+atspi_mod.Component.grab_focus = grab_focus
+gi_mod.repository = repo_mod
+sys.modules["gi"] = gi_mod
+sys.modules["gi.repository"] = repo_mod
+sys.modules["gi.repository.Atspi"] = atspi_mod
+
+class Own:
+    def __init__(self): self.ptr = 42
+    def begin(self): state["began"] = True
+    def focus(self, wid): state["own_focus"] = wid
+    def select_all(self): state["text"] = ""
+    def key(self, name): pass
+    def type(self, text):
+        state["text"] = state["text"] + text
+        state["typed"] = state.get("typed", []) + [text]
+        return True
+    def end(self, only=None): state["ended"] = True
+
+def ask_active(wid):
+    state["asked"].append(wid)
+    if wid == USER:
+        state["active"] = USER
+        state["focus"] = UKID
+        state["focused"] = True
+        # the box reports FOCUSED a moment after the window manager gave the user's
+        # window the keyboard back: 0.25 s, longer than the old 0.12 s single check
+        state["focused_at"] = time.monotonic() + 0.25
+
+def set_input_focus(wid):
+    state["xset"].append(wid)
+    # a window manager may put the new window in front again after a raw
+    # XSetInputFocus: this fake leaves the core focus where it is
+
+def window_of(wid):
+    if wid == UKID: return USER
+    if wid == TKID: return TARGET
+    if wid in (USER, TARGET): return wid
+    return 0
+
+def snapshot():
+    return {"focus": state["focus"], "stack": list(state["stack"]), "active": state["active"], "pointer": [0, 0]}
+
+def lower_below(target, user):
+    state["lowered"] += 1
+    state["stack"] = [target, user]
+    return True
+
+mod.status = lambda: {"display": "x11", "ready": True, "missing": [], "ways": []}
+mod.own = lambda: Own()
+mod._frame_of = lambda w: [0, 0]
+mod._snapshot = snapshot
+mod._window_of = window_of
+mod._core_focus_id = lambda: state["focus"]
+mod._ask_active = ask_active
+mod._set_input_focus = set_input_focus
+mod._in_front = lambda: state["front"]
+mod._lower_below = lower_below
+mod._resolve = lambda i: obj
+mod._state = lambda o, s: (state["focused"] and time.monotonic() >= state["focused_at"]) if s == "FOCUSED" else True
+mod._raw_text_of = lambda o: state["text"]
+mod._is_hint_field = lambda o: False
+mod._hint_of = lambda o: ""
+
+win = {"window": "w:300:300", "program": "python3", "title": "SW20-LB", "place": [40, 70, 400, 120], "inFront": False, "minimised": False, "admin": False}
+old = {"id": "300:300.0.field", "role": "field", "name": "type here", "place": [11, 12, 396, 34]}
+job = {"id": 1, "mode": "step", "do": "type", "window": "w:300:300", "control": old, "text": "hi", "clear": False,
+       "enter": False, "ways": ["own"], "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
+       "timeoutMs": 15000, "seeMs": 1200}
+out = mod.step_own(job, win, old, obj)
+print(json.dumps({"out": out, "asked": state["asked"], "xset": state["xset"], "typed": state.get("typed", []),
+                  "text": state["text"], "grabs": state["grabs"], "lowered": state["lowered"], "focus": state["focus"],
+                  "stack": state["stack"]}))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 20000 });
+  assert.equal(r.status, 0, `own focus: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.out.ok, true, "the own step still takes the box after the user's focus was put back: " + JSON.stringify(got.out));
+  assert.equal(got.out.did, true);
+  assert.equal(got.out.way, "own");
+  assert.deepEqual(got.typed, ["h", "i"], "both letters went into the box");
+  assert.equal(got.text, "oldhi");
+  assert.equal(got.grabs, 1, "grab_focus was asked once");
+  assert.ok(got.asked.includes(111), "the user's window was asked back through the window manager (EWMH)");
+  assert.equal(got.focus, 1001, "the core focus is the user's again");
+  assert.equal(got.lowered, 1, "the target window that was raised is put back below the user's window: " + JSON.stringify(got));
+  assert.deepEqual(got.stack, [300, 111], "the user's window stands above the target again");
+  assert.match(got.out.detail, /was raised during the step; it was put back below the user's window/);
 });

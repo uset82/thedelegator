@@ -68,7 +68,9 @@ VERSION = "2.0"
 MODS = {"ctrl": "Control_L", "shift": "Shift_L", "alt": "Alt_L"}
 PRIVATE = re.compile(r"@|://|www\.|(?:\d[ -]?){6}|[\w+=/-]{24}|\b(?:sk-|gh[pousr]_|xox[baprs]-)|\b(?:bearer|otp|password|passcode|secret|token|api[ _-]?key|verification code)\b", re.I)
 ROLES = {
-    "push button": "button", "link": "link", "check box": "check", "radio button": "radio",
+    # at-spi2-core 2.60 renamed the push button role from "push button" to "button"
+    # (ATSPI_ROLE_PUSH_BUTTON -> ATSPI_ROLE_BUTTON, as Ubuntu 26.04 has it); keep both.
+    "button": "button", "push button": "button", "link": "link", "check box": "check", "radio button": "radio",
     "combo box": "combo", "list item": "item", "page tab": "tab", "menu item": "menu",
     "slider": "slider", "password text": "field", "entry": "field", "text": "field",
     "document web": "document", "document frame": "document", "document": "document",
@@ -935,8 +937,15 @@ def look(job):
     except Exception as e:
         return {"ok": False, "reason": "failed", "detail": "AT-SPI couldn't be asked: %s" % str(e)[:120]}
     if wnode is None:
-        if hidden:
-            time.sleep(1.0)
+        # A program that just came back from a freeze is not in the desktop's
+        # accessibility tree for a moment: at-spi2-core 2.60 hides an unresponsive
+        # program until its next ping (up to half a minute). Wait a little for the
+        # window to be back instead of saying at once that it shows no controls.
+        retry_end = time.monotonic() + (1.0 if hidden else 2.0)
+        while wnode is None and time.monotonic() < retry_end:
+            if _abandoned(job):
+                return {"ok": False, "reason": "failed", "detail": _took_too_long_say(win)}
+            time.sleep(0.2)
             try:
                 app, wnode = _app_for_window(win)
             except Exception:
@@ -2229,11 +2238,38 @@ def step_own(job, win, old, obj):
                         break
                     time.sleep(0.06)
                 if focused and not (guard.came if guard else False) and _core_focus_id() != pre["focus"]:
-                    _set_input_focus(pre["focus"] if pre.get("focus") not in (0, 1) else pre["user"])
-                    time.sleep(0.12)
-                    cur = _resolve(old["id"])
-                    back = _window_of(_core_focus_id()) == pre.get("user")
-                    focused = bool(cur is not None and _state(cur, "FOCUSED") and back)
+                    # Give the user's window the keyboard back the same way _own_finish
+                    # does: ask the window manager first (_NET_ACTIVE_WINDOW), then fall
+                    # back to XSetInputFocus. The box may take a moment to report
+                    # FOCUSED again after the swap, so wait for it (up to seeMs).
+                    user_pre = pre.get("user")
+                    want = pre["focus"] if pre.get("focus") not in (0, 1) else user_pre
+                    if user_pre:
+                        _ask_active(user_pre)
+                    end_back = time.monotonic() + 0.35
+                    while time.monotonic() < end_back and _window_of(_core_focus_id()) != user_pre:
+                        time.sleep(0.04)
+                    if _window_of(_core_focus_id()) != user_pre:
+                        _set_input_focus(want)
+                    back_end = time.monotonic() + min(see / 1000.0, 1.0)
+                    reasserted = time.monotonic()
+                    while True:
+                        cur = _resolve(old["id"])
+                        back = _window_of(_core_focus_id()) == user_pre
+                        if cur is not None and _state(cur, "FOCUSED") and back:
+                            focused = True
+                            break
+                        if not back and time.monotonic() - reasserted >= 0.15:
+                            # The window manager may put the new window in front again
+                            # after our first try: ask for the user's window once more.
+                            if user_pre:
+                                _ask_active(user_pre)
+                            _set_input_focus(want)
+                            reasserted = time.monotonic()
+                        if time.monotonic() >= back_end:
+                            focused = False
+                            break
+                        time.sleep(0.06)
             if not focused:
                 state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 return _own_finish(job, win, pre, state, o)
@@ -2246,6 +2282,10 @@ def step_own(job, win, old, obj):
                 return gave_up()
             o.focus(wid)
             cur = _resolve(old["id"])
+            end_focus = time.monotonic() + min(see / 1000.0, 1.0)
+            while (cur is None or not _state(cur, "FOCUSED")) and time.monotonic() < end_focus:
+                time.sleep(0.06)
+                cur = _resolve(old["id"])
             if cur is None or not _state(cur, "FOCUSED"):
                 state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 return _own_finish(job, win, pre, state, o)
@@ -4439,6 +4479,24 @@ def _command_for(program):
     return [exe] if exe else None
 
 
+def _job_timeout(job):
+    """How long the helper waits for one job: timeoutMs as the core gave it, else
+    the default of 12 s. An open without timeoutMs gets at least its own waitMs
+    plus a moment for the window to show, so a slow start is not cut off."""
+    try:
+        timeout_ms = int(job.get("timeoutMs") or 0)
+    except Exception:
+        timeout_ms = 0
+    if timeout_ms > 0:
+        return timeout_ms
+    if job.get("mode") == "open":
+        try:
+            return max(12000, min(45000, int(job.get("waitMs") or 15000) + 3000))
+        except Exception:
+            return 18000
+    return 12000
+
+
 def _serve(job):
     """Run one job, and never hold the helper past its budget.
 
@@ -4450,10 +4508,7 @@ def _serve(job):
     """
     if not isinstance(job, dict):
         return {"v": 2, "id": None, "ok": False, "reason": "failed", "detail": "That isn't a job."}
-    try:
-        timeout_ms = int(job.get("timeoutMs") or 12000)
-    except Exception:
-        timeout_ms = 12000
+    timeout_ms = _job_timeout(job)
     wait_s = max(0.25, (timeout_ms - 1000) / 1000.0)
     job["_deadline"] = time.monotonic() + wait_s
     box = {}
