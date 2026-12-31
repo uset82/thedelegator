@@ -990,6 +990,30 @@ def _may_have_sent(job):
         pass
 
 
+def _too_long(job, text, way):
+    """Is this text too long for the time of its step? Then the sentence that
+    says so, else "".
+
+    A step answers at the latest one second before its timeoutMs (docs/skywake.md,
+    "How the core talks to a helper"), and 1.5 seconds stay free for reading the
+    text back. One letter takes 0.037 s with own and 0.02 s with front (measured
+    in Ubuntu on 31 December 2026). A text that can't fit isn't begun: half a
+    text and a wrong reason are worse than none.
+    """
+    try:
+        n = len(text)
+        end = job.get("_deadline")
+        if not n or not end:
+            return ""
+        seconds = max(0.0, float(end) - time.monotonic() - 1.5)
+        fits = int(seconds / (0.037 if way == "own" else 0.02))
+        if n <= fits:
+            return ""
+        return "This text has %d letters, and only %d can be typed in the time of this step. Nothing was typed." % (n, fits)
+    except Exception:
+        return ""
+
+
 def _abandoned(job):
     """True once the helper gave this job up: no more keys, clicks or flights.
 
@@ -2175,6 +2199,10 @@ def step_own(job, win, old, obj):
             before = _type_before(obj)
             if before is None:
                 return _answer(job, {"ok": False, "reason": "failed", "did": False, "left": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}, base)
+            too_long = _too_long(job, text, "own")
+            if too_long:
+                # Nothing is selected, deleted or typed: the master isn't even made.
+                return _answer(job, {"ok": False, "reason": "failed", "did": False, "left": False if job.get("enter") else None, "value": _shown_of(obj, before), "detail": too_long}, base)
             see = _see_ms(job)
             # The field itself must say it has the focus (AT-SPI FOCUSED is the
             # focus inside the program). When it already does, nothing is asked.
@@ -2250,7 +2278,10 @@ def step_own(job, win, old, obj):
                 if not text:
                     state["result"] = {"ok": ok, "did": True, "value": _shown_of(cur, seen), "left": None, "detail": ""}
                     return _own_finish(job, win, pre, state, o)
-            for i in range(0, len(text), 40):
+            # One letter at a time, so that stop, the deadline and the user are
+            # asked before every letter: no letter comes after the answer. The
+            # focus of the field is asked every 40th letter; that question is slow.
+            for i in range(len(text)):
                 if _stop(job):
                     state["result"] = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped.", "value": _shown_of(obj, before)}
                     return _own_finish(job, win, pre, state, o)
@@ -2259,12 +2290,13 @@ def step_own(job, win, old, obj):
                 if guard.came if guard else False:
                     state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": _shown_of(obj, before)}
                     return _own_finish(job, win, pre, state, o)
-                cur = _resolve(old["id"])
-                if cur is None or not _state(cur, "FOCUSED"):
-                    ok = False
-                    break
+                if i % 40 == 0:
+                    cur = _resolve(old["id"])
+                    if cur is None or not _state(cur, "FOCUSED"):
+                        ok = False
+                        break
                 _may_have_sent(job)
-                if not o.type(text[i:i + 40]):
+                if not o.type(text[i]):
                     ok = False
                     break
             end = time.monotonic() + see / 1000.0
@@ -3410,8 +3442,12 @@ def step_front(job, win, old, obj):
                 text = str(job.get("text") or "")
                 clear = bool(job.get("clear"))
                 before = _type_before(obj)
+                too_long = _too_long(job, text, "front")
                 if before is None:
                     ans = {"ok": False, "reason": "failed", "did": False, "left": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
+                elif too_long:
+                    # Nothing is selected, deleted or typed. The front is given back below.
+                    ans = {"ok": False, "reason": "failed", "did": False, "left": False if job.get("enter") else None, "value": _shown_of(obj, before), "detail": too_long}
                 elif _abandoned(job):
                     return given_up_out()
                 elif (guard and guard.came) or _in_front() != wid:
@@ -3741,8 +3777,12 @@ def _front_hyprland(job, win, old, obj):
                 text = str(job.get("text") or "")
                 clear = bool(job.get("clear"))
                 before = _type_before(obj)
+                too_long = _too_long(job, text, "front")
                 if before is None:
                     ans = {"ok": False, "reason": "failed", "did": False, "left": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
+                elif too_long:
+                    # Nothing is selected, deleted or typed. The front is given back below.
+                    ans = {"ok": False, "reason": "failed", "did": False, "left": False if job.get("enter") else None, "value": _shown_of(obj, before), "detail": too_long}
                 elif _abandoned(job):
                     return given_up_out()
                 elif not grab():
@@ -3958,8 +3998,12 @@ def _front_gnome(job, win, old, obj):
                 text = str(job.get("text") or "")
                 clear = bool(job.get("clear"))
                 before = _type_before(obj)
+                too_long = _too_long(job, text, "front")
                 if before is None:
                     ans = {"ok": False, "reason": "failed", "did": False, "left": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
+                elif too_long:
+                    # Nothing is selected, deleted or typed. The front is given back below.
+                    ans = {"ok": False, "reason": "failed", "did": False, "left": False if job.get("enter") else None, "value": _shown_of(obj, before), "detail": too_long}
                 elif _abandoned(job):
                     return given_up_out()
                 elif not grab():

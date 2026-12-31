@@ -3477,3 +3477,39 @@ print(json.dumps({"came": g.came, "jumped": g.jumped, "asked": asked, "user": g.
   assert.deepEqual(got.asked, [], "no window is put back");
   assert.equal(got.user, 3, "the guard follows the user on to the next window");
 });
+
+
+test("linux: a text that is too long for the time of its step says so, with both numbers, before anything is typed", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+T0 = 1000.0
+mod.time.monotonic = lambda: T0          # the clock stands, so both numbers are exact
+soon = {"_deadline": T0 + 9.0}            # a step of 10 s answers after 9 s
+out = {
+    "own_100": mod._too_long(soon, "a" * 100, "own"),
+    "own_500": mod._too_long(soon, "a" * 500, "own"),
+    "front_300": mod._too_long(soon, "b" * 300, "front"),
+    "front_400": mod._too_long(soon, "b" * 400, "front"),
+    "no_deadline": mod._too_long({}, "a" * 5000, "own"),
+    "empty": mod._too_long(soon, "", "own"),
+    "over": mod._too_long({"_deadline": T0 - 2.0}, "abc", "front"),
+}
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `too long: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.own_100, "", "100 letters fit into 9 s with own");
+  assert.equal(got.own_500, "This text has 500 letters, and only 202 can be typed in the time of this step. Nothing was typed.", "500 letters with own: the sentence with both numbers");
+  assert.equal(got.front_300, "", "300 letters fit into 9 s with front");
+  assert.equal(got.front_400, "This text has 400 letters, and only 375 can be typed in the time of this step. Nothing was typed.", "400 letters with front: the sentence with both numbers");
+  assert.equal(got.no_deadline, "", "a job without a deadline is never too long");
+  assert.equal(got.empty, "", "no letters, no sentence");
+  assert.equal(got.over, "This text has 3 letters, and only 0 can be typed in the time of this step. Nothing was typed.", "a step whose time is up fits no letter");
+});
