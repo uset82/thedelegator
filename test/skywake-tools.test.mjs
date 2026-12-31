@@ -399,6 +399,23 @@ describe("working in a window", { concurrency: true }, () => {
     air.land({ record: false });
   });
 
+  test("a long text gets more time, and one that doesn't fit is said in plain words", async () => {
+    const { world, ctx } = await flying();
+    const time = async (step) => {
+      await act(ctx, [step]);
+      return world.steps().at(-1).timeoutMs;
+    };
+    const plain = await time({ do: "click", on: SAVE });
+    assert.equal((await time({ do: "type", on: NOTES, text: "a".repeat(300) })) - plain, 12_000, "40 ms for a letter");
+    assert.equal((await time({ do: "type", on: NOTES, text: "b".repeat(4000) })) - plain, 30_000, "and never more than half a minute");
+
+    const detail = "This text has 4000 letters, and only 900 can be typed in the time of this step. Nothing was typed.";
+    const full = await flying([form()], { answer: (job) => (job.do === "type" ? { ok: false, did: false, reason: "failed", detail } : null) });
+    const r = await act(full.ctx, [{ do: "type", on: NOTES, text: "c".repeat(4000) }]);
+    assert.deepEqual([r.ok, r.reason, r.steps[0].ok], [false, "failed", false]);
+    assert.ok(JSON.stringify(r).includes(detail), "the IDE reads how much fits, so it can give the text in parts");
+  });
+
   test("a call that makes no sense touches nothing and says why", async () => {
     const { world, ctx, first } = await flying();
     const before = world.jobs.length;

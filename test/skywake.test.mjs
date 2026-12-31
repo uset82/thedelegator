@@ -920,7 +920,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     let r = await wake(team(slow));
     assert.deepEqual([r.ok, r.sent, r.way, slow.steps().map((j) => j.do)], [true, true, "direct", ["type", "click"]]);
     const [job] = slow.steps("type");
-    assert.deepEqual([job.seeMs, job.timeoutMs], [15_000, 10_000 + 8000 + 12_500], "and the core doesn't end the hands before");
+    assert.deepEqual([job.seeMs, job.timeoutMs], [15_000, 10_000 + 8000 + 12_500 + 40 * LINE.length], "and the core doesn't end the hands before");
 
     const stuck = shows([LINE.slice(0, 9), LINE.slice(0, 9), LINE.slice(0, 9)]);
     stuck.helper.status = { ways: ["own"] };

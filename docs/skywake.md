@@ -99,7 +99,8 @@ export function helper({ env = process.env } = {}) {}
 - **Read only what is on the screen.** A long chat keeps thousands of rows out of sight: VS Code had 4,898 controls on 31 December 2026, and 525 of them could be seen. Ask the system for those only, instead of reading all and dropping the rest. That took 0.4 seconds instead of 2.2. The core gives a look 20 seconds.
 - Something the helper can't understand gets `ok: false, reason: "failed"`. It never crashes and never prints anything else to standard output. Notes for the builder go to standard error.
 - `stop` in a job is the path of a file. If that file exists, stop at once with `stopped`. Look for it between pieces of text and before each press.
-- After `timeoutMs` the core ends the helper. Without waiting for the user, no step takes longer than 10 seconds, plus what `seeMs` is above 2500.
+- After `timeoutMs` the core ends the helper. Without waiting for the user, no step takes longer than 10 seconds, plus what `seeMs` is above 2500, plus 40 ms for every letter to type, at most 30 seconds.
+- **A text that doesn't fit into that time isn't begun.** Half of it would stand in the field, and what was there before would be gone. Nothing is deleted and nothing is typed: `failed`, with the detail "This text has 5000 letters, and only 900 can be typed in the time of this step. Nothing was typed." The IDE can then give it in parts.
 - Whatever a step switched on (a pressed key, a window told it is active, a second pointer) is switched off again in every case, also after an error.
 
 ## The jobs
