@@ -13,6 +13,7 @@ import { applyPlan, connectionDiagnostics, isConnected, isTemporaryCopy, planHoo
 import { opencodePluginSource } from "../lib/hooks/opencode-plugin.mjs";
 import { writeAnswer } from "../lib/hooks/dialects.mjs";
 import { installSwarmFiles } from "../lib/hooks/swarms-dialect.mjs";
+import { usableRea } from "../lib/ide-settings.mjs";
 import { childEnv } from "./helpers.mjs";
 import { CLI, atEnd, cli, git, makeProject, removeDir, stop } from "./team-helpers.mjs";
 
@@ -640,6 +641,18 @@ test("a tracked .mcp.json keeps its fallback and snippet wired with REA too", (t
   assert.equal(p.read(".mcp.json"), tracked);
   assert.ok(!p.has(".codebuddy/mcp.json") && !p.has(".delegator/mcp-snippet.json"));
   assert.equal(p.status(), "");
+});
+
+test("usableRea rejects another system's absolute path but keeps a bare name", () => {
+  // A Windows path is not a program on Linux or Mac.
+  assert.equal(usableRea({ command: "C:\\Tools\\missing-rea.exe", args: ["mcp"] }), false);
+  // A bare program name stays usable on every system.
+  assert.equal(usableRea({ command: "rea", args: ["mcp"] }), true);
+  // An absolute path that exists stays usable.
+  assert.equal(usableRea({ command: process.execPath, args: ["mcp"] }), true);
+  // Nothing without a command is usable.
+  assert.equal(usableRea({ args: ["mcp"] }), false);
+  assert.equal(usableRea(null), false);
 });
 
 test("reinstalling hooks keeps swarm files excluded from git", (t) => {
