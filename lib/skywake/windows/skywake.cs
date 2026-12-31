@@ -220,8 +220,14 @@ namespace SkyWake
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] public delegate uint PowerCall(IntPtr context, uint type, IntPtr setting);
+    [StructLayout(LayoutKind.Sequential)] public struct PowerNote { public PowerCall call; public IntPtr context; }
+    [DllImport("powrprof.dll")] public static extern uint PowerSettingRegisterNotification(ref Guid setting, uint flags, ref PowerNote to, out IntPtr handle);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern void NotifyWinEvent(uint what, IntPtr h, int part, int child);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int idx);
     [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int idx, int value);
@@ -382,7 +388,7 @@ namespace SkyWake
       try { pointer.Dispose(); } catch {}
       foreach (IntPtr h in minimized)
       {
-        try { if (Native.IsWindow(h)) Native.ShowWindow(h, 7); } catch {}
+        try { if (Native.IsWindow(h) && Native.GetForegroundWindow() != h) Native.ShowWindow(h, 7); } catch {}
       }
       minimized.Clear();
     }
@@ -873,11 +879,16 @@ namespace SkyWake
     const uint LwaAlpha = 2;
     const uint SwpNoSize = 0x0001;
     const uint SwpNoMove = 0x0002;
+    const uint SwpNoZOrder = 0x0004;
     const uint SwpNoActivate = 0x0010;
     const uint SwpFrameChanged = 0x0020;
     const uint SwpShowWindow = 0x0040;
+    const uint SwpNoOwnerZOrder = 0x0200;
+    const uint GaRoot = 2, GaRootOwner = 3;
     static readonly IntPtr HwndTopmost = new IntPtr(-1);
     static readonly IntPtr HwndNoTopmost = new IntPtr(-2);
+    const int WsExTopmost = 0x0008;
+    const uint EventStateChange = 0x800A;
 
     static bool HasDocument(List<UiRow> rows)
     {
@@ -896,35 +907,363 @@ namespace SkyWake
       return alpha == 1 && (flags & LwaAlpha) != 0;
     }
 
+    static bool AlwaysOnTop(IntPtr hwnd) { return (Native.GetWindowLong(hwnd, GwlExStyle) & WsExTopmost) != 0; }
+
+    // Left over by a helper that was stopped while a window was lifted: it can be seen again, and
+    // it stands behind the user's window.
     static void RestoreGhost(IntPtr hwnd)
     {
       if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd) || !GhostStyle(hwnd)) return;
+      if (AlwaysOnTop(hwnd)) PutBehindFront(hwnd);
       int ex = Native.GetWindowLong(hwnd, GwlExStyle);
       Native.SetWindowLong(hwnd, GwlExStyle, ex & ~WsExLayered & ~WsExTransparent);
     }
 
+    // Behind a window that is always on top Windows makes ours one too, for good. The first place
+    // among the normal windows is behind it as well.
     static void PutBehindFront(IntPtr hwnd)
     {
       IntPtr fg = Native.GetForegroundWindow();
-      if (fg == IntPtr.Zero || fg == hwnd || !Native.IsWindow(fg)) return;
+      if (fg == IntPtr.Zero || fg == hwnd || !Native.IsWindow(fg) || AlwaysOnTop(fg)) fg = HwndNoTopmost;
       Native.SetWindowPos(hwnd, fg, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
     }
 
-    bool PaintPage(IntPtr hwnd, DateTime lookDeadline)
+    // A covered page draws only while nothing solid lies over it. So its window is lifted above
+    // all others, nearly see-through, and clicks go through it to the user's window. It stays up
+    // there until the page has drawn: under a window that is always on top it never would.
+    // Down puts it back while it still can't be seen, exactly to its old place: behind every
+    // window that was over it, and behind the one that the user has in front by now.
+    class Lifted
     {
-      RestoreGhost(hwnd);
-      int oldEx = Native.GetWindowLong(hwnd, GwlExStyle);
-      bool painted = false;
-      try
+      // Alone: a dialog that belongs to the window would come up with it, and that one can be seen.
+      // Without this Windows also says yes and leaves a window down whose program has just lost the
+      // front (a full-size browser that starts: 6 of 8 times, with it 0 of 16).
+      const uint Stay = SwpNoMove | SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder;
+      readonly IntPtr hwnd;
+      readonly HashSet<IntPtr> over = new HashSet<IntPtr>();
+      readonly int oldEx;
+      readonly uint oldKey, oldFlags;
+      readonly byte oldAlpha;
+      readonly bool styled;
+      public bool Up { get; private set; }
+
+      public Lifted(IntPtr hwnd)
       {
+        this.hwnd = hwnd;
+        RestoreGhost(hwnd);
+        oldEx = Native.GetWindowLong(hwnd, GwlExStyle);
+        // A window that draws its own see-through shape would lose it. It stays as it is.
+        if ((oldEx & WsExLayered) != 0 && !Native.GetLayeredWindowAttributes(hwnd, out oldKey, out oldAlpha, out oldFlags)) return;
+        bool found = false;
+        Native.EnumWindows(delegate(IntPtr h, IntPtr l) { found = h == hwnd; if (!found) over.Add(h); return !found; }, IntPtr.Zero);
+        if (!found) over.Clear();
+        styled = true;
         Native.SetWindowLong(hwnd, GwlExStyle, oldEx | WsExLayered | WsExTransparent);
         Native.SetLayeredWindowAttributes(hwnd, 0, 1, LwaAlpha);
-        Native.SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
-        Thread.Sleep(400);
-        Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
-        DateTime until = DateTime.UtcNow.AddMilliseconds(3000);
-        while (DateTime.UtcNow < until && DateTime.UtcNow < lookDeadline)
+        Raise();
+      }
+
+      // Also again, while somebody waits for the page: another window may have come over it.
+      public void Raise()
+      {
+        if (!styled) return;
+        Native.SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, Stay | SwpShowWindow);
+        Up = AlwaysOnTop(hwnd);
+        Tell();
+      }
+
+      // Chromium asks again who covers its window only when Windows reports a change, and coming
+      // up is none: the page would sleep on. This is such a report. The window stays as it is.
+      void Tell() { Native.NotifyWinEvent(EventStateChange, hwnd, 0, 0); }
+
+      public void Down()
+      {
+        if (!styled || !Native.IsWindow(hwnd)) return;
+        bool top = (oldEx & WsExTopmost) != 0;
+        if (!top) Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, Stay);
+        // A window that the user brought forward meanwhile stays there. One that closes just now
+        // is no place: look again.
+        for (int i = 0; i < 3 && Native.GetForegroundWindow() != hwnd; i++)
         {
+          IntPtr last = LastOver(top);
+          if (last == IntPtr.Zero || Native.SetWindowPos(hwnd, last, 0, 0, 0, 0, Stay)) break;
+        }
+        int topmost = Native.GetWindowLong(hwnd, GwlExStyle) & WsExTopmost;
+        Native.SetWindowLong(hwnd, GwlExStyle, (oldEx & ~WsExTopmost) | topmost);
+        if ((oldEx & WsExLayered) != 0) Native.SetLayeredWindowAttributes(hwnd, oldKey, oldAlpha, oldFlags);
+        Native.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, Stay | SwpNoZOrder | SwpFrameChanged);
+        Tell(); // covered again, so it needn't go on painting
+      }
+
+      // The lowest window that ours has to stay behind, among those of its own kind.
+      IntPtr LastOver(bool top)
+      {
+        IntPtr fg = Native.GetForegroundWindow(), last = IntPtr.Zero;
+        Native.EnumWindows(delegate(IntPtr h, IntPtr l)
+        {
+          if (h != hwnd && (h == fg || over.Contains(h)) && Native.IsWindowVisible(h) && !Native.IsIconic(h) && AlwaysOnTop(h) == top) last = h;
+          return true;
+        }, IntPtr.Zero);
+        return last;
+      }
+    }
+
+    // The front window belongs to the user (docs/skywake.md, "Give back only what the step itself
+    // took" and "Your hands win"). While a job runs, one guard looks about 20 times a second who is
+    // in front:
+    // - a window of somebody else: the user is there. It is remembered and left alone;
+    // - ours, and the user brought it there with their own hand: it is theirs now (UserIn).
+    //   Nothing is given back, and the step ends with user_active;
+    // - ours, and it came by itself (OursCame): the user's window is back at once.
+    // The way front keeps ours in front on purpose (KeepFront), until the user leaves it (UserMoved).
+    class FrontGuard
+    {
+      const int HandMs = 700;      // this long after the user's own click or keys a window is their choice
+      const int LateMs = 1000;     // a program may still come forward this long after an Enter or a click
+      readonly object gate = new object();
+      readonly IntPtr target;
+      readonly string program;
+      readonly HashSet<IntPtr> before = new HashSet<IntPtr>();
+      readonly DateTime began = DateTime.UtcNow;
+      readonly Thread watcher;
+      volatile bool stop;
+      bool keepFront, inFront, theirs, oursCame, userIn, userMoved, wasClick, onTaskbar, switching;
+      IntPtr user;
+      DateTime oursAt, switchAt, pressAt, sentAt;
+
+      // target is the window of the step. With open there is none yet, only the started program.
+      public FrontGuard(IntPtr target, string program)
+      {
+        this.target = target;
+        this.program = program ?? ProgramOf(target);
+        Native.EnumWindows(delegate(IntPtr h, IntPtr l) { before.Add(h); return true; }, IntPtr.Zero);
+        IntPtr fg = Native.GetForegroundWindow();
+        inFront = IsOurs(fg);
+        if (!inFront) user = fg;
+        WatchHand();                                       // what was pressed before doesn't count
+        oursAt = switchAt = pressAt = DateTime.MinValue;
+        watcher = new Thread(delegate() { while (!stop) { Round(); Thread.Sleep(45); } });
+        watcher.IsBackground = true;
+        watcher.Start();
+      }
+
+      public bool OursCame { get { lock (gate) return oursCame; } }
+      public bool UserIn { get { lock (gate) return userIn; } }
+      public bool UserMoved { get { lock (gate) return userMoved; } }
+      public void KeepFront(bool on) { lock (gate) { keepFront = on; if (on) userMoved = false; } }
+      // An Enter, a click or a key went out just now.
+      public void Sent() { lock (gate) sentAt = DateTime.UtcNow; }
+
+      static double Since(DateTime at) { return (DateTime.UtcNow - at).TotalMilliseconds; }
+
+      static bool IsShell(IntPtr h)
+      {
+        string c = Native.ClassOf(h);
+        return c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd" || c == "TaskListThumbnailWnd" || c == "XamlExplorerHostIslandWindow" || c == "MultitaskingViewFrame" || c == "TaskSwitcherWnd" || c == "ForegroundStaging" || c == "Windows.UI.Core.CoreWindow";
+      }
+
+      static bool IsThere(IntPtr h) { return h != IntPtr.Zero && Native.IsWindow(h) && Native.IsWindowVisible(h) && !Native.IsIconic(h); }
+
+      static string ProgramOf(IntPtr h)
+      {
+        uint pid; Native.GetWindowThreadProcessId(h, out pid);
+        try { return Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); } catch { return ""; }
+      }
+
+      // The window of the step, or a dialog of it. A window that wasn't there before the job counts
+      // too when the job must have opened it: nobody has touched mouse or keyboard since, or it is
+      // of the started program, or of the step's program while the user works in another one and
+      // hasn't clicked anything. In doubt it is the user's.
+      bool IsOurs(IntPtr h)
+      {
+        if (h == IntPtr.Zero) return false;
+        IntPtr root = Native.GetAncestor(h, GaRootOwner);
+        if (target != IntPtr.Zero && (h == target || root == target)) return true;
+        if (before.Contains(h) || before.Contains(root)) return false;
+        if (Native.IdleMs() > Since(began)) return true;
+        lock (gate) return ProgramOf(h) == program && (target == IntPtr.Zero || (Since(pressAt) > 3000 && ProgramOf(user) != program));
+      }
+
+      // The user's own hand: a click on our window or on the taskbar, Alt+Tab, the Windows key.
+      // Letters are none, because the user may be typing in their own window while ours comes
+      // forward. AltGr is none either: Windows calls it Alt, but it writes @ and # on many keyboards.
+      void WatchHand()
+      {
+        bool click = Native.GetAsyncKeyState(0x01) != 0 | Native.GetAsyncKeyState(0x02) != 0;
+        bool alt = Native.GetAsyncKeyState(0x12) != 0, tab = Native.GetAsyncKeyState(0x09) != 0 | Native.GetAsyncKeyState(0x1B) != 0;
+        bool win = Native.GetAsyncKeyState(0x5B) != 0 | Native.GetAsyncKeyState(0x5C) != 0, enter = Native.GetAsyncKeyState(0x0D) != 0;
+        DateTime now = DateTime.UtcNow;
+        if (click && !wasClick)
+        {
+          Native.POINT p; Native.GetCursorPos(out p);
+          IntPtr on = Native.GetAncestor(Native.WindowFromPoint(p), GaRoot);
+          bool ours = IsOurs(on);
+          onTaskbar = !ours && IsShell(on);
+          if (ours) oursAt = now;
+          else if (keepFront) userMoved = true;
+        }
+        wasClick = click;
+        if (alt && tab) switching = true;
+        else if (!alt) switching = false;
+        if (switching || win || (click && onTaskbar)) switchAt = now;
+        if (click || enter || switching || win) pressAt = now;
+      }
+
+      // One look. True when ours is in front. The front window is read before the hand, so the press
+      // that brought it there is never missed.
+      public bool Round()
+      {
+        IntPtr back = IntPtr.Zero;
+        lock (gate)
+        {
+          IntPtr fg = Native.GetForegroundWindow();
+          WatchHand();
+          if (fg == IntPtr.Zero) return false;
+          bool ours = IsOurs(fg);
+          // A started program can also show its new page in a window that was there already.
+          if (!ours && target == IntPtr.Zero && user != IntPtr.Zero && fg != user && Since(pressAt) > HandMs) ours = ProgramOf(fg) == program;
+          if (!ours)
+          {
+            if (keepFront && (inFront || (user != IntPtr.Zero && fg != user))) userMoved = true;
+            if (user == IntPtr.Zero || !IsShell(fg))                  // nobody works in the taskbar
+            {
+              if (fg != user) switchAt = DateTime.MinValue;           // that is where their hand led
+              user = fg;
+            }
+            inFront = theirs = false;
+            return false;
+          }
+          bool came = !inFront;
+          inFront = true;
+          // The user closed or minimised their window, and Windows put ours in front: it didn't come by itself.
+          if (user != IntPtr.Zero && !IsThere(user)) { user = IntPtr.Zero; came = false; }
+          if (Since(oursAt) < HandMs || (came && Since(switchAt) < HandMs)) theirs = userIn = true;
+          if (theirs) return true;
+          if (came) oursCame = true;
+          if (!keepFront) back = user;
+        }
+        if (back != IntPtr.Zero) Native.Activate(back);
+        return true;
+      }
+
+      // A program may come forward late. So the watch goes on for a second after an Enter or a click.
+      public void WatchOn(DateTime latest)
+      {
+        DateTime until; lock (gate) until = sentAt == DateTime.MinValue ? sentAt : sentAt.AddMilliseconds(LateMs);
+        WatchUntil(until < latest ? until : latest);
+      }
+      public void WatchUntil(DateTime until) { while (DateTime.UtcNow < until && !UserIn) Thread.Sleep(20); }
+
+      // At the end: ours is in front, or nobody for 0.1 seconds, then the user's window comes back.
+      // Any other window: the user went there. True when a window of the user is in front.
+      public bool GiveBack()
+      {
+        for (int i = 0; i < 10; i++)
+        {
+          bool ours = Round(); IntPtr last;
+          lock (gate) { if (theirs) return false; last = user; }
+          if (Native.GetForegroundWindow() != IntPtr.Zero && !ours) return true;
+          if (!IsThere(last)) return false;
+          if (!ours && i >= 3) Native.Activate(last);
+          Thread.Sleep(35);
+        }
+        return false;
+      }
+
+      public void Dispose()
+      {
+        stop = true;
+        try { if (watcher != Thread.CurrentThread) watcher.Join(300); } catch {}
+      }
+    }
+
+    FrontGuard guard;   // of the job that runs now
+
+    // Starts the guard of a job. False when it has one already.
+    bool Watch(IntPtr target, string program)
+    {
+      if (guard != null) return false;
+      guard = new FrontGuard(target, program);
+      return true;
+    }
+
+    void Release()
+    {
+      if (guard == null) return;
+      try { guard.GiveBack(); }
+      finally { guard.Dispose(); guard = null; }
+    }
+
+    const string UserHere = "The user came to this window.";
+    const string UserAway = "The user went to another window, so this one didn't come to the front.";
+    const string NoEnter = " The text is in the field, Enter was not sent.";
+
+    // The user came into the window of this step while it ran: with their own hand, or with their
+    // letters when it stood in front already. Then nothing more is pressed, typed or taken back.
+    bool UserCame(IntPtr hwnd)
+    {
+      guard.Round();
+      return guard.UserIn || (Native.GetForegroundWindow() == hwnd && Native.IdleMs() < 400);
+    }
+
+    // The same for the way front, where the keys are real ones: also over when the user goes away.
+    bool FrontOver(IntPtr target) { return guard.UserMoved || guard.UserIn || Native.GetForegroundWindow() != target; }
+
+    static StepResult ForUser(StepResult res, string detail)
+    {
+      res.reason = "user_active"; res.did = false; res.hardStop = true; res.detail = detail;
+      return res;
+    }
+
+    // Stop was pressed: from here on no letter, no Enter and no press.
+    static StepResult Halted(StepResult res, string more)
+    {
+      res.reason = "stopped"; res.did = false; res.hardStop = true; res.detail = "Stopped by stop file" + more;
+      return res;
+    }
+
+    // Half-written text or a password may stand in a field that can't be read. So nothing is typed
+    // or deleted there, with any way.
+    static StepResult Unread(StepResult res)
+    {
+      res.reason = "failed"; res.did = false; res.value = null; res.hardStop = true;
+      res.detail = "The field's text can't be read, so nothing was typed.";
+      return res;
+    }
+
+    // Is there nothing to see of this window? Then its page has stopped painting. A window that
+    // stands beside the user's goes on painting, so nobody has to touch it for a picture. The
+    // front window can be covered too, by one that is always on top.
+    static bool Covered(IntPtr hwnd)
+    {
+      Native.RECT r;
+      if (!Native.GetWindowRect(hwnd, out r)) return true;
+      for (int i = 0; i < 256; i++)
+      {
+        Native.POINT p; p.X = r.Left + (r.Right - r.Left) * (2 * (i % 16) + 1) / 32; p.Y = r.Top + (r.Bottom - r.Top) * (2 * (i / 16) + 1) / 32;
+        if (Native.GetAncestor(Native.WindowFromPoint(p), GaRoot) == hwnd) return false;
+      }
+      return true;
+    }
+
+    // Waits until the page is there, at most `most` ms from the moment it can draw. A window that
+    // is covered only later, or was from the start, is lifted.
+    bool PaintPage(IntPtr hwnd, DateTime lookDeadline, int most)
+    {
+      RestoreGhost(hwnd);
+      bool painted = false, mine = Watch(hwnd, null);
+      Lifted lift = null;
+      try
+      {
+        DateTime until = DateTime.UtcNow.AddMilliseconds(most);
+        while (DateTime.UtcNow < until && DateTime.UtcNow < lookDeadline && !guard.UserIn)
+        {
+          if (lift == null && Covered(hwnd))
+          {
+            lift = new Lifted(hwnd);
+            until = DateTime.UtcNow.AddMilliseconds(most);
+          }
+          else if (lift != null) lift.Raise();
           AskReader(hwnd);
           int rem = Math.Max(1, (int)(lookDeadline - DateTime.UtcNow).TotalMilliseconds);
           List<UiRow> rows = Snap(hwnd, rem);
@@ -934,12 +1273,8 @@ namespace SkyWake
       }
       finally
       {
-        if (Native.IsWindow(hwnd))
-        {
-          Native.SetWindowLong(hwnd, GwlExStyle, oldEx);
-          Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
-          PutBehindFront(hwnd);
-        }
+        if (lift != null) lift.Down();
+        if (mine) Release();
       }
       return painted;
     }
@@ -986,10 +1321,14 @@ namespace SkyWake
       // Covered, WorkBuddy's page sits in a hidden window and is old (it once showed a Stop button
       // for hours). Before a look with hidden:true (the one before every wake) draw it first, nearly
       // see-through and on top, without the keyboard; read, and put it back always.
-      bool wbLift = false; int wbOldEx = 0; IntPtr wbFront = IntPtr.Zero;
-      if (workBuddy && hidden) wbLift = LiftWorkBuddy(hwnd, lookDeadline, out wbOldEx, out wbFront);
+      Lifted wbLift = null;
       try
       {
+      if (workBuddy && hidden)
+      {
+        Watch(hwnd, null);
+        wbLift = LiftWorkBuddy(hwnd, lookDeadline);
+      }
       if (!workBuddy && (hidden || IsWebWindow(hwnd) || chromium)) AskReader(hwnd);
       if (!workBuddy && IsWebWindow(hwnd))
       {
@@ -1019,7 +1358,7 @@ namespace SkyWake
       }
       if (chromium && !workBuddy && !HasDocument(rows) && DateTime.UtcNow < lookDeadline)
       {
-        PaintPage(hwnd, lookDeadline);
+        PaintPage(hwnd, lookDeadline, 3000);
         int rem = Math.Max(1, (int)(lookDeadline - DateTime.UtcNow).TotalMilliseconds);
         List<UiRow> paintedRows = Snap(hwnd, rem);
         if (paintedRows != null) rows = paintedRows;
@@ -1054,12 +1393,13 @@ namespace SkyWake
       if (picPath != null)
       {
         int pw, ph; string err;
-        // A covered web page stops painting: draw it first and take the picture only if it really
-        // painted something new; else no old picture without the word (see FreshCoveredPicture).
+        // A covered web page stops painting, so it is drawn first (see FreshCoveredPicture). One that
+        // can be seen beside the user's window paints as always: nobody touches it.
         bool picWeb = chromium || IsWebWindow(hwnd);
-        bool picCovered = Native.GetForegroundWindow() != hwnd;
         bool picSaved;
-        if (picWeb && picCovered && !wbLift)
+        if (picWeb && MonitorOff()) { pw = ph = 0; err = MonitorOffSay; picSaved = false; }
+        else if (wbLift != null && FindRenderHost(hwnd) == IntPtr.Zero) { pw = ph = 0; err = CoveredOldSay; picSaved = false; }
+        else if (picWeb && wbLift == null && Covered(hwnd))
           picSaved = FreshCoveredPicture(hwnd, picPath, lookDeadline, out pw, out ph, out err);
         else
           picSaved = SavePicture(hwnd, picPath, out pw, out ph, out err);
@@ -1077,7 +1417,8 @@ namespace SkyWake
       }
       finally
       {
-        if (wbLift) DropWorkBuddy(hwnd, wbOldEx, wbFront);
+        if (wbLift != null) wbLift.Down();
+        Release();
       }
     }
 
@@ -1128,25 +1469,6 @@ namespace SkyWake
       catch (Exception ex) { error = ex.Message; return false; }
     }
 
-    static bool SamePixels(Bitmap a, Bitmap b)
-    {
-      if (a == null || b == null) return false;
-      if (a.Width != b.Width || a.Height != b.Height) return false;
-      Rectangle rect = new Rectangle(0, 0, a.Width, a.Height);
-      BitmapData da = a.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-      BitmapData db = b.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-      try
-      {
-        int len = Math.Abs(da.Stride) * a.Height;
-        byte[] ba = new byte[len], bb = new byte[len];
-        Marshal.Copy(da.Scan0, ba, 0, len);
-        Marshal.Copy(db.Scan0, bb, 0, len);
-        for (int i = 0; i < len; i++) if (ba[i] != bb[i]) return false;
-        return true;
-      }
-      finally { a.UnlockBits(da); b.UnlockBits(db); }
-    }
-
     bool SavePicture(IntPtr hwnd, string path, out int width, out int height, out string error)
     {
       width = 0; height = 0;
@@ -1159,67 +1481,38 @@ namespace SkyWake
       }
     }
 
-    // SW20-01 p33: a covered web page stops painting: its lines come fresh from the page's
-    // controls, but its pixels are the last frame Chromium painted (WorkBuddy's flight saw an old
-    // picture of a covered page). Draw it first as PaintPage does - nearly see-through, on top,
-    // no keyboard - and keep the picture only when the page really painted something new; else
-    // leave it out and say "The window is covered, so a picture would be old." Never an old
-    // picture without a word.
+    // SW20-01 p33: a covered web page stops painting, so its picture is old (up to a minute).
+    // Measured cure: lift the window as PaintPage does until the page is back (its own child window
+    // is there then, after 0.25 to 0.4 s), wait for its first frames and take ONE capture. Leave
+    // the picture out with the word if the page doesn't come back or the time is up. In finally:
+    // back to its place (Lifted), and the front given back only if ours took it (FrontGuard).
     bool FreshCoveredPicture(IntPtr hwnd, string path, DateTime until, out int width, out int height, out string error)
     {
       width = 0; height = 0; error = null;
-      string e;
-      Bitmap first = CaptureWindow(hwnd, out e);
-      if (first == null) { error = e ?? "PrintWindow failed"; return false; }
-      int oldEx = Native.GetWindowLong(hwnd, GwlExStyle);
-      IntPtr front = Native.GetForegroundWindow();
-      bool styled = false;
-      Bitmap good = null;
+      bool mine = Watch(hwnd, null);
+      Lifted lift = null;
       try
       {
-        RestoreGhost(hwnd);
-        Native.SetWindowLong(hwnd, GwlExStyle, oldEx | WsExLayered | WsExTransparent);
-        styled = true;
-        Native.SetLayeredWindowAttributes(hwnd, 0, 1, LwaAlpha);
-        Native.SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
-        Thread.Sleep(380);
-        Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
-        DateTime cap = DateTime.UtcNow.AddMilliseconds(2600);
-        if (cap > until) cap = until;
-        bool changed = false;
-        int stable = 0;
-        while (DateTime.UtcNow < cap)
+        lift = new Lifted(hwnd);
+        DateTime cap = DateTime.UtcNow.AddMilliseconds(2000);
+        Thread.Sleep(300);
+        while (FindRenderHost(hwnd) == IntPtr.Zero && DateTime.UtcNow < cap && DateTime.UtcNow < until) { lift.Raise(); Thread.Sleep(100); }
+        if (!lift.Up || FindRenderHost(hwnd) == IntPtr.Zero) { error = CoveredOldSay; return false; }
+        Thread.Sleep(300);
+        if (DateTime.UtcNow > until) { error = CoveredOldSay; return false; }
+        string e;
+        Bitmap shot = CaptureWindow(hwnd, out e);
+        if (shot == null) { error = e ?? "PrintWindow failed"; return false; }
+        using (shot)
         {
-          Thread.Sleep(150);
-          string e2;
-          Bitmap now = CaptureWindow(hwnd, out e2);
-          if (now == null) { if (good != null) { good.Dispose(); good = null; } stable = 0; continue; }
-          if (!SamePixels(first, now)) changed = true;
-          if (good != null && SamePixels(good, now)) stable++; else stable = 0;
-          if (good != null) good.Dispose();
-          good = now;
-          if (changed && stable >= 1) break;
+          width = shot.Width; height = shot.Height;
+          return SaveBitmap(shot, path, out error);
         }
-        if (!changed || good == null) { error = CoveredOldSay; return false; }
-        width = good.Width; height = good.Height;
-        if (!SaveBitmap(good, path, out error)) return false;
-        return true;
       }
       finally
       {
-        try
-        {
-          if (styled && Native.IsWindow(hwnd))
-          {
-            Native.SetWindowLong(hwnd, GwlExStyle, oldEx);
-            Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
-            PutBehindFront(hwnd);
-          }
-          if (front != IntPtr.Zero && front != hwnd && Native.IsWindow(front) && Native.GetForegroundWindow() != front) Native.Activate(front);
-        }
-        catch {}
-        if (first != null) first.Dispose();
-        if (good != null) good.Dispose();
+        if (lift != null) lift.Down();
+        if (mine) Release();
       }
     }
 
@@ -1252,6 +1545,12 @@ namespace SkyWake
       try { return File.Exists(path); } catch { return false; }
     }
 
+    // Was Stop pressed for the step that runs now? Asked before every real letter and every Enter,
+    // and always before the look at the front window: between that look and the key nothing may
+    // take time.
+    string stepStop = "";
+    bool StopNow { get { return StopHit(stepStop); } }
+
     bool UserActive(IntPtr hwnd, int quietMs, int waitQuietMs, string stopPath)
     {
       DateTime until = Cap(DateTime.UtcNow.AddMilliseconds(Math.Max(0, waitQuietMs)));
@@ -1267,7 +1566,7 @@ namespace SkyWake
 
     class StepResult
     {
-      public bool did, frontStayed, gaveBack, hardStop, broughtFront;
+      public bool did, gaveBack, hardStop;
       public bool? entered;
       public string way, reason, detail = "", value;
       public object left;
@@ -1451,6 +1750,27 @@ namespace SkyWake
     const string WbHint = "Ask anything. Use @ to add context and / for skills and commands.";
     const string WbNoPage = "WorkBuddy's inner page could not be read.";
     const string CoveredOldSay = "The window is covered, so a picture would be old.";
+    const string MonitorOffSay = "The monitor is off, so a picture would be old.";
+
+    // While the monitor is off, web pages draw nothing at all, covered or not. Windows tells its
+    // state (0 off, 1 on, 2 dimmed) right after one asks to be told, and then with every change.
+    static volatile int monitor = -1;
+    static Native.PowerNote monitorNote;
+    static bool MonitorOff()
+    {
+      try
+      {
+        if (monitorNote.call == null)
+        {
+          monitorNote.call = delegate(IntPtr context, uint type, IntPtr setting) { monitor = Marshal.ReadByte(setting, 20); return 0; };
+          Guid display = new Guid("6fe69556-704a-47a0-8f24-c28d936fda47"); IntPtr handle;
+          Native.PowerSettingRegisterNotification(ref display, 2, ref monitorNote, out handle);
+          for (int i = 0; i < 25 && monitor < 0; i++) Thread.Sleep(20);
+        }
+      }
+      catch {}
+      return monitor == 0;
+    }
     static readonly Guid IID_IAccessible = new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");
 
     static List<KeyValuePair<int, IAccessible>> MsaaKids(IAccessible a, int max)
@@ -1589,56 +1909,28 @@ namespace SkyWake
       return rows;
     }
 
-    // Covered, WorkBuddy's page sits in a hidden window and is old: draw it first, nearly
-    // see-through and on top, without the keyboard. Returns true while lifted (Drop always puts
-    // it back, also after an error).
-    bool LiftWorkBuddy(IntPtr hwnd, DateTime until, out int oldEx, out IntPtr front)
+    // Covered, WorkBuddy's page sits in a hidden window and is old: draw it first, lifted as
+    // PaintPage does. Null when its page is drawn already. Whoever calls it calls Down, always.
+    Lifted LiftWorkBuddy(IntPtr hwnd, DateTime until)
     {
-      oldEx = Native.GetWindowLong(hwnd, GwlExStyle);
-      front = Native.GetForegroundWindow();
-      if (FindRenderHost(hwnd) != IntPtr.Zero) return false;
       RestoreGhost(hwnd);
-      Native.SetWindowLong(hwnd, GwlExStyle, oldEx | WsExLayered | WsExTransparent);
-      Native.SetLayeredWindowAttributes(hwnd, 0, 1, LwaAlpha);
-      Native.SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
-      // Raise it for a moment to give the page a chance to draw, but never wait long for that: a
-      // window fully covered by another one does not move its render host back just because it is
-      // raised (measured 04:32-04:34: 4.5 s above the cover, still parked); bringing it to the
-      // front does. So the lift waits at most ~0.55 s for the drawn page; the MSAA read itself
-      // comes from the page's own tree (which tracked idle/busy in real time while covered).
-      DateTime cap = DateTime.UtcNow.AddMilliseconds(550);
-      if (cap > until) cap = until;
-      DateTime lifted = DateTime.UtcNow;
-      DateTime lowerAt = lifted.AddMilliseconds(120);
-      bool lowered = false;
-      while (DateTime.UtcNow < cap)
-      {
-        bool here = FindRenderHost(hwnd) != IntPtr.Zero;
-        if (!lowered && (here || DateTime.UtcNow >= lowerAt))
-        {
-          Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
-          lowered = true;
-        }
-        if (here && lowered) { Thread.Sleep(90); break; }
-        Thread.Sleep(25);
-      }
-      if (!lowered) Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
-      return true;
-    }
-
-    void DropWorkBuddy(IntPtr hwnd, int oldEx, IntPtr front)
-    {
+      if (FindRenderHost(hwnd) != IntPtr.Zero) return null;
+      Lifted lift = new Lifted(hwnd);
+      // Its page is there after 0.25 to 0.4 s. If it doesn't come, the read goes on without it: the
+      // tree of the page tells idle and busy also while it is covered.
       try
       {
-        if (Native.IsWindow(hwnd))
+        DateTime cap = DateTime.UtcNow.AddMilliseconds(1000);
+        if (cap > until) cap = until;
+        for (int i = 1; DateTime.UtcNow < cap; i++)
         {
-          Native.SetWindowLong(hwnd, GwlExStyle, oldEx);
-          Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
-          PutBehindFront(hwnd);
+          if (FindRenderHost(hwnd) != IntPtr.Zero) { Thread.Sleep(90); break; }
+          if (i % 8 == 0) lift.Raise();
+          Thread.Sleep(25);
         }
-        if (front != IntPtr.Zero && front != hwnd && Native.IsWindow(front) && Native.GetForegroundWindow() != front) Native.Activate(front);
+        return lift;
       }
-      catch {}
+      catch { lift.Down(); throw; }
     }
 
     IAccessible MsaaAt(IntPtr hwnd, string id)
@@ -1765,19 +2057,18 @@ namespace SkyWake
       List<string> ways = new List<string>();
       foreach (object w in waysL) { string s = Convert.ToString(w, CultureInfo.InvariantCulture).ToLowerInvariant(); if (s == "own" || s == "front" || s == "direct") ways.Add(s); }
       if (ways.Count == 0) { ways.Add("own"); ways.Add("front"); }
-      int oldEx = 0; IntPtr oldFront = IntPtr.Zero;
-      bool lifted = false;
+      Lifted lift = null;
       Dictionary<string, object> lastFail = null;
       Dictionary<string, object> result = null;
       bool gaveBack = false;
       try
       {
-        lifted = LiftWorkBuddy(hwnd, stepDeadline, out oldEx, out oldFront);
+        lift = LiftWorkBuddy(hwnd, stepDeadline);
         if (doWhat == "fly")
         {
           Dictionary<string, object> fly = Ok(id);
           fly["way"] = null; fly["did"] = false; fly["flew"] = false; fly["at"] = null; fly["value"] = null; fly["left"] = null;
-          fly["frontStayed"] = oldFront != IntPtr.Zero && Native.GetForegroundWindow() == oldFront; fly["ms"] = (int)sw.ElapsedMilliseconds;
+          fly["ms"] = (int)sw.ElapsedMilliseconds;
           return fly;
         }
         Native.RECT wr; RealRect(hwnd, out wr);
@@ -1791,11 +2082,13 @@ namespace SkyWake
           if (row == null || row.role != "button") return Fail(id, "no_way", "That control is not a button.");
           IAccessible a = MsaaAt(hwnd, row.id);
           bool pressed = false;
+          if (UserCame(hwnd)) return Fail(id, "user_active", UserHere);
           if (a != null) { try { a.accDoDefaultAction(0); pressed = true; } catch { pressed = false; } }
+          guard.Sent();
           if (!pressed) return Fail(id, "no_way", "The button did not answer a press.");
+          guard.WatchOn(stepDeadline);
           Dictionary<string, object> okc = Ok(id);
           okc["way"] = ways.Count > 0 ? ways[0] : "own"; okc["did"] = pressed; okc["flew"] = false; okc["at"] = null; okc["value"] = null; okc["left"] = null;
-          okc["frontStayed"] = Native.GetForegroundWindow() != hwnd || oldFront == Native.GetForegroundWindow();
           okc["ms"] = (int)sw.ElapsedMilliseconds;
           return okc;
         }
@@ -1810,10 +2103,8 @@ namespace SkyWake
         {
           if (way == "direct") { lastFail = Fail(id, "no_way", "A text set from outside doesn't count in WorkBuddy; only keys do."); lastFail["way"] = "direct"; continue; }
           if (StopHit(stopPath)) { Dictionary<string, object> st = Fail(id, "stopped", "Stopped by stop file"); st["way"] = way; return st; }
+          if (guard.UserIn) { lastFail = Fail(id, "user_active", UserHere); lastFail["way"] = way; return lastFail; }
           if (DateTime.UtcNow >= stepDeadline) break;
-          IntPtr userFront = Native.GetForegroundWindow();
-          bool tookFront = false;
-          bool frontStayed = oldFront != IntPtr.Zero && Native.GetForegroundWindow() == oldFront;
           gaveBack = false;
           try
           {
@@ -1825,20 +2116,24 @@ namespace SkyWake
               // HARM: the front way takes the real keyboard for a moment. Wait for a pause
               // ANYWHERE (not only in WorkBuddy's own window), then prove WorkBuddy is the front
               // window before every real key below (SendCtrlA/SendBackspace/SendUnicode/SendEnterKey).
-              DateTime pauseUntil = DateTime.UtcNow.AddMilliseconds(Math.Max(0, waitQuietMs));
+              DateTime pauseUntil = Cap(DateTime.UtcNow.AddMilliseconds(Math.Max(0, waitQuietMs)));
               while (Native.IdleMs() < (uint)Math.Max(1, quietMs))
               {
                 if (StopHit(stopPath)) { Dictionary<string, object> stw = Fail(id, "stopped", "Stopped by stop file"); stw["way"] = way; return stw; }
                 if (DateTime.UtcNow >= pauseUntil) { lastFail = Fail(id, "user_active", "User is active; no pause in time"); lastFail["way"] = way; return lastFail; }
                 Thread.Sleep(100);
               }
+              guard.KeepFront(true);
               if (Native.IsIconic(hwnd)) Native.ShowWindow(hwnd, 9);
               Native.Activate(hwnd);
               DateTime takeUntil = DateTime.UtcNow.AddMilliseconds(1500);
               while (DateTime.UtcNow < takeUntil && Native.GetForegroundWindow() != hwnd) Thread.Sleep(40);
+              if (guard.UserMoved || guard.UserIn) { lastFail = Fail(id, "user_active", guard.UserIn ? UserHere : UserAway); lastFail["way"] = "front"; return lastFail; }
               if (Native.GetForegroundWindow() != hwnd) { lastFail = Fail(id, "no_way", "Windows kept the window in the background."); lastFail["way"] = "front"; continue; }
-              tookFront = true; frontStayed = false;
             }
+            // Told that it is active, its page takes letters behind other windows. Without that it asks
+            // for the front itself when it gets the focus, and the letters are lost.
+            else OwnActivate(hwnd);
             IAccessible fa = MsaaAt(hwnd, fieldRow.id);
             if (fa != null) { try { fa.accSelect(1, 0); } catch {} }
             Thread.Sleep(120);
@@ -1863,8 +2158,10 @@ namespace SkyWake
               string av = before;
               while (true)
               {
-                if (Native.GetForegroundWindow() != hwnd) { lastFail = Fail(id, "user_active", "The front window changed before taking back."); lastFail["way"] = way; return lastFail; }
-                SendCtrlA(); Thread.Sleep(70); SendBackspace();
+                if (StopNow) { lastFail = Fail(id, "stopped", "Stopped by stop file"); lastFail["way"] = way; return lastFail; }
+                if (!FrontOver(hwnd)) { SendCtrlA(); Thread.Sleep(70); }
+                if (FrontOver(hwnd)) { lastFail = Fail(id, "user_active", "The front window changed before taking back."); lastFail["way"] = way; return lastFail; }
+                SendBackspace();
                 Thread.Sleep(140);
                 string h2;
                 av = WbFieldNow(hwnd, control, out h2);
@@ -1886,8 +2183,10 @@ namespace SkyWake
               {
                 if (way == "front")
                 {
-                  if (Native.GetForegroundWindow() != hwnd) { lastFail = Fail(id, "user_active", "The front window changed before typing."); lastFail["way"] = way; return lastFail; }
-                  typed = SendUnicode(text);
+                  int sent = SendUnicode(text, hwnd);
+                  typed = sent == text.Length;
+                  if (!typed && StopNow) { lastFail = Fail(id, "stopped", WbTypedSay("Stopped by stop file", text, sent)); lastFail["way"] = way; return lastFail; }
+                  if (!typed && FrontOver(hwnd)) { lastFail = Fail(id, "user_active", OnlySent(sent, text)); lastFail["way"] = way; return lastFail; }
                 }
                 else
                 {
@@ -1930,13 +2229,16 @@ namespace SkyWake
               bool gone = false, entered = false;
               if (enterKey)
               {
+                if (way == "front") Thread.Sleep(70);
+                if (StopNow) { lastFail = Fail(id, "stopped", "Stopped by stop file." + NoEnter); lastFail["way"] = way; return lastFail; }
+                if (guard.UserIn) { lastFail = Fail(id, "user_active", UserHere + NoEnter); lastFail["way"] = way; return lastFail; }
                 if (way == "front")
                 {
-                  Thread.Sleep(70);
-                  if (Native.GetForegroundWindow() != hwnd) { lastFail = Fail(id, "user_active", "The front window changed before Enter; Enter was not sent."); lastFail["way"] = way; return lastFail; }
+                  if (FrontOver(hwnd)) { lastFail = Fail(id, "user_active", "The front window changed before Enter; Enter was not sent."); lastFail["way"] = way; return lastFail; }
                   entered = SendEnterKey();
                 }
                 else { Native.Send(hwnd, 0x0100, new IntPtr(0x0D), new IntPtr(0x001C0001), 500); Native.Send(hwnd, 0x0101, new IntPtr(0x0D), unchecked((IntPtr)(int)0xC01C0001), 500); entered = true; }
+                guard.Sent();
                 DateTime leftUntil = DateTime.UtcNow.AddMilliseconds(1500);
                 while (DateTime.UtcNow < leftUntil)
                 {
@@ -1945,13 +2247,18 @@ namespace SkyWake
                   string now = WbFieldNow(hwnd, control, out h4);
                   if (now != null && (text.Length == 0 ? WbIsEmpty(now) : !now.Contains(text))) { gone = true; break; }
                 }
+                // The agreement says value is what stands in the field afterwards: read it again
+                // after Enter, null when it can't be read.
+                string hAfter;
+                string afterEnter = WbFieldNow(hwnd, control, out hAfter);
+                afterVal = afterEnter;
+                hint = hAfter;
               }
               Dictionary<string, object> okr = Ok(id);
               okr["way"] = way; okr["did"] = seen; okr["flew"] = false; okr["at"] = null;
               okr["value"] = afterVal == null ? null : ShownValue(afterVal, hint);
               okr["left"] = enterKey ? (object)gone : null;
               if (enterKey) okr["entered"] = entered;
-              okr["frontStayed"] = way == "front" ? false : frontStayed;
               okr["ms"] = (int)sw.ElapsedMilliseconds;
               result = okr;
               break;
@@ -1961,23 +2268,22 @@ namespace SkyWake
             string nowVal = WbFieldNow(hwnd, control, out hNow);
             bool clearedOk = clear && WbIsEmpty(nowVal);
             okt["way"] = way; okt["did"] = clearedOk; okt["flew"] = false; okt["at"] = null; okt["value"] = nowVal == null ? null : ShownValue(nowVal, hNow); okt["left"] = null;
-            okt["frontStayed"] = way == "front" ? false : frontStayed;
             okt["ms"] = (int)sw.ElapsedMilliseconds;
             result = okt;
             break;
           }
           finally
           {
-            if (tookFront && userFront != IntPtr.Zero && userFront != hwnd && Native.IsWindow(userFront))
-            {
-              Native.Activate(userFront);
-              gaveBack = Native.GetForegroundWindow() == userFront;
-            }
+            if (way == "front") guard.KeepFront(false);
+            else OwnCleanup(hwnd);
+            gaveBack = guard.GiveBack();
+            if (way == "front" && result != null) result["gaveBack"] = gaveBack;
+            else if (way == "front" && lastFail != null) lastFail["gaveBack"] = gaveBack;
           }
         }
         if (result != null)
         {
-          if (result["way"] != null && Convert.ToString(result["way"], CultureInfo.InvariantCulture) == "front") result["gaveBack"] = gaveBack;
+          guard.WatchOn(stepDeadline);
           return result;
         }
         if (lastFail != null) return lastFail;
@@ -1985,7 +2291,7 @@ namespace SkyWake
       }
       finally
       {
-        if (lifted) DropWorkBuddy(hwnd, oldEx, oldFront);
+        if (lift != null) lift.Down();
       }
     }
 
@@ -2138,9 +2444,10 @@ namespace SkyWake
 
     string ValueOf(UiRow r) { return r == null || r.secret ? null : r.value; }
 
-    bool WaitLeft(IntPtr hwnd, string controlId, string text, bool secret, string role, string name, out string why)
+    // Has the text left the field? `now` is what stands there then, null when it can't be read.
+    bool WaitLeft(IntPtr hwnd, string controlId, string text, bool secret, string role, string name, out string why, out string now)
     {
-      why = "";
+      why = ""; now = null;
       if (secret) { why = "Password field is never read."; return false; }
       DateTime until = Cap(DateTime.UtcNow.AddMilliseconds(1500));
       bool everFound = false;
@@ -2155,22 +2462,15 @@ namespace SkyWake
           foreach (UiRow x in list) if (x.role == role && !x.secret && (x.name == name || IsEmptyText(name))) return x;
           return null;
         });
-        if (r == null || r.value == null) { Thread.Sleep(80); continue; }
+        ApplyStepHint(r);
+        now = r == null || RawOf(r) == null ? null : ShownValue(RawOf(r), r.hint);
+        if (now == null) { Thread.Sleep(80); continue; }
         everFound = true;
-        string v = r.value;
-        if (IsEmptyText(v) || (text != null && text.Length > 0 && !v.Contains(text))) return true;
+        if (IsEmptyText(now) || (text != null && text.Length > 0 && !now.Contains(text))) return true;
         Thread.Sleep(80);
       }
       why = DateTime.UtcNow >= stepDeadline ? "Reading this window took too long." : (everFound ? "Text stayed in the field after Enter." : "The field could not be found again after Enter.");
       return false;
-    }
-
-    bool RestoreFront(IntPtr userFront)
-    {
-      if (userFront == IntPtr.Zero) return false;
-      if (Native.GetForegroundWindow() == userFront) return false;
-      if (Native.IsWindow(userFront)) Native.Activate(userFront);
-      return true;
     }
 
     static string TickOfElement(AutomationElement el, bool web)
@@ -2220,7 +2520,7 @@ namespace SkyWake
       return b.ToString();
     }
 
-    int DirectScrollWindow(IntPtr hwnd, List<UiRow> rows, int amount, int seeMs, IntPtr userFront, StepResult res)
+    int DirectScrollWindow(IntPtr hwnd, List<UiRow> rows, int amount, int seeMs, StepResult res)
     {
       AutomationElement root = UiaRoot(hwnd);
       if (root == null) { res.reason = "no_way"; res.detail = uiaNoWay.Length > 0 ? uiaNoWay : "WorkBuddy has no inner page to read."; res.hardStop = true; return 0; }
@@ -2255,7 +2555,6 @@ namespace SkyWake
       string sv;
       bool moved = TryScroll(best, amount, out sv);
       res.value = sv;
-      if (RestoreFront(userFront)) res.broughtFront = true;
       DateTime until = Cap(DateTime.UtcNow.AddMilliseconds(seeMs));
       while (!moved && DateTime.UtcNow < until)
       {
@@ -2267,7 +2566,7 @@ namespace SkyWake
       return 0;
     }
 
-    StepResult DirectStep(IntPtr hwnd, Dictionary<string, object> control, string doWhat, string text, bool clear, bool enterKey, int times, int amount, int seeMs, IntPtr userFront, bool frontAsked)
+    StepResult DirectStep(IntPtr hwnd, Dictionary<string, object> control, string doWhat, string text, bool clear, bool enterKey, int times, int amount, int seeMs)
     {
       StepResult res = new StepResult();
       res.way = "direct";
@@ -2280,7 +2579,7 @@ namespace SkyWake
           if (rows == null) { res.reason = "failed"; res.detail = TooSlow; res.hardStop = true; return 0; }
           if (doWhat == "scroll" && (control == null || Str(control, "id").Length == 0))
           {
-            return DirectScrollWindow(hwnd, rows, amount, seeMs, userFront, res);
+            return DirectScrollWindow(hwnd, rows, amount, seeMs, res);
           }
           if (control == null) { res.reason = "changed"; res.detail = "The control isn't the same any more."; res.hardStop = true; return 0; }
           string wanted = Str(control, "id");
@@ -2304,6 +2603,7 @@ namespace SkyWake
           if (target == null) { res.reason = "changed"; res.detail = "Control disappeared."; res.hardStop = true; return 0; }
           if (doWhat == "type")
           {
+            if (RawOf(row) == null) { Unread(res); return 0; }
             try
             {
               if (target.Current.ControlType == ControlType.Document)
@@ -2325,8 +2625,9 @@ namespace SkyWake
             if (ro) { res.detail = "Field is read only"; return 0; }
             string before = clear ? cur : TypeBefore(cur, hint);
             string want = clear ? text : before + text;
+            if (UserCame(hwnd)) { ForUser(res, UserHere); return 0; }
             try { vp.SetValue(want); } catch (Exception ex) { res.detail = ex.Message; return 0; }
-            if (RestoreFront(userFront)) res.broughtFront = true;
+            guard.Round();
             string after = "";
             DateTime readUntil = Cap(DateTime.UtcNow.AddMilliseconds(seeMs));
             while (DateTime.UtcNow < readUntil)
@@ -2345,9 +2646,10 @@ namespace SkyWake
             }
             res.value = ShownValue(after, hint);
             res.did = clear ? (text.Length == 0 ? (IsEmptyText(after) || SameText(after, hint)) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, before));
+            if ((!res.did || enterKey) && UserCame(hwnd)) { ForUser(res, UserHere + (res.did ? NoEnter : "")); return 0; }
             if (!res.did && clear && text.Length > 0 && after != null && NormText(after).EndsWith(NormText(text)))
             {
-              try { vp.SetValue(TypeBefore(cur, hint)); RestoreFront(userFront); res.detail = "Text not replaced exactly; old text put back with ValuePattern"; }
+              try { vp.SetValue(TypeBefore(cur, hint)); res.detail = "Text not replaced exactly; old text put back with ValuePattern"; }
               catch { res.detail = "Text not replaced exactly; old text could not be put back"; }
               return 0;
             }
@@ -2356,7 +2658,7 @@ namespace SkyWake
             {
               bool focusOk = false;
               DateTime fUntil = Cap(DateTime.UtcNow.AddMilliseconds(seeMs));
-              while (true)
+              while (!guard.UserIn)
               {
                 try
                 {
@@ -2364,7 +2666,7 @@ namespace SkyWake
                   if (target.TryGetCurrentPattern(ScrollItemPattern.Pattern, out sp)) ((ScrollItemPattern)sp).ScrollIntoView();
                   Thread.Sleep(150);
                   target.SetFocus();
-                  if (RestoreFront(userFront)) res.broughtFront = true;
+                  guard.Round();
                   Thread.Sleep(120);
                   AutomationElement fe = AutomationElement.FocusedElement;
                   if (fe != null && IdOf(fe) == wanted) { focusOk = true; break; }
@@ -2387,6 +2689,7 @@ namespace SkyWake
               res.did = beforeTick == "on"; res.value = "on"; res.detail = "";
               return 0;
             }
+            if (UserCame(hwnd)) { ForUser(res, UserHere); return 0; }
             int repeat = Math.Max(1, Math.Min(2, times));
             bool did = false;
             for (int k = 0; k < repeat && !did; k++)
@@ -2401,7 +2704,8 @@ namespace SkyWake
               if (accepted) { did = accepted; break; }
             }
             if (!did) { res.detail = "No press pattern"; return 0; }
-            if (RestoreFront(userFront)) res.broughtFront = true;
+            guard.Sent();
+            guard.Round();
             if (tick)
             {
               string afterTick;
@@ -2421,7 +2725,7 @@ namespace SkyWake
             bool moved = TryScroll(target, amount, out sv);
             res.value = sv;
             if (!moved) TryScrollIntoView(target);
-            if (RestoreFront(userFront)) res.broughtFront = true;
+            guard.Round();
       DateTime until = Cap(DateTime.UtcNow.AddMilliseconds(seeMs));
       while (!moved && DateTime.UtcNow < until)
       {
@@ -2438,15 +2742,19 @@ namespace SkyWake
         });
       }
       catch (Exception ex) { res.detail = ex.Message; if (ex is TimeoutException || ex.Message == HungSay) { res.reason = "failed"; res.hardStop = true; } }
-      if (doWhat == "type" && enterKey)
+      if (doWhat == "type" && enterKey && res.reason != "user_active")
       {
+        if (res.did && UserCame(hwnd)) return ForUser(res, UserHere + NoEnter);
+        if (res.did && StopNow) return Halted(res, "." + NoEnter);
         if (res.did && directEnterFocus)
         {
           bool es = SendEnterOwn(hwnd, null);
+          guard.Sent();
           res.entered = es;
-          string why;
-          bool left = WaitLeft(hwnd, Str(control, "id"), text, false, Str(control, "role"), Str(control, "name"), out why);
+          string why, now;
+          bool left = WaitLeft(hwnd, Str(control, "id"), text, false, Str(control, "role"), Str(control, "name"), out why, out now);
           res.left = left;
+          res.value = now;
           if (!left && why.Length > 0) res.detail = (res.detail.Length > 0 ? res.detail + "; " : "") + why;
         }
         else
@@ -2468,8 +2776,11 @@ namespace SkyWake
       return kd && ku;
     }
 
+    // Afterwards the window hears that it isn't active any more. One that stands in front is
+    // active: told otherwise, it would throw the user's letters away.
     void OwnCleanup(IntPtr hwnd)
     {
+      if (Native.GetForegroundWindow() == hwnd) return;
       Native.Send(hwnd, 0x0008, IntPtr.Zero, IntPtr.Zero, 400);
       Native.Send(hwnd, 0x0006, IntPtr.Zero, IntPtr.Zero, 400);
       Native.Send(hwnd, 0x0086, IntPtr.Zero, IntPtr.Zero, 400);
@@ -2507,9 +2818,10 @@ namespace SkyWake
       while (i < text.Length)
       {
         if (StopHit(stopPath)) throw new OperationCanceledException("stopped");
+        if (UserCame(hwnd)) throw new InvalidOperationException("user_active");
         if (DateTime.UtcNow >= stepDeadline) break;
         int chunk = Math.Min(40, text.Length - i);
-        for (int k = 0; k < chunk; k++)
+        for (int k = 0; k < chunk && !guard.UserIn; k++)
         {
           ushort u = text[i + k];
           Native.Send(hwnd, 0x0100, new IntPtr(0xE7), new IntPtr(1), 500);
@@ -2518,9 +2830,9 @@ namespace SkyWake
           ownTypedCount = i + k + 1;
         }
         i += chunk;
-        if (Native.GetForegroundWindow() == hwnd && Native.IdleMs() < 400) throw new InvalidOperationException("user_active");
         Thread.Sleep(5);
       }
+      if (UserCame(hwnd)) throw new InvalidOperationException("user_active");
     }
 
     string ClassicText(IntPtr h)
@@ -2573,6 +2885,7 @@ namespace SkyWake
     {
       StepResult res = new StepResult();
       res.way = "own";
+      ownTypedCount = 0;
       List<UiRow> rows = Snap(hwnd);
       if (rows == null) { res.reason = "failed"; res.detail = TooSlow; res.hardStop = true; return res; }
       if (doWhat == "scroll" && (control == null || Str(control, "id").Length == 0))
@@ -2593,6 +2906,8 @@ namespace SkyWake
           if (classic)
           {
             IntPtr t = row.native;
+            if (RawOf(row) == null) return Unread(res);
+            if (UserCame(hwnd)) return ForUser(res, UserHere);
             string classicBefore = ClassicText(t);
             string classicStart = clear ? classicBefore : TypeBefore(classicBefore, row.hint);
             if (clear) Native.Send(t, 0x00B1, IntPtr.Zero, new IntPtr(-1), 500);
@@ -2606,28 +2921,34 @@ namespace SkyWake
             string after = ClassicText(t);
             res.value = ShownValue(after, row.hint);
             res.did = clear ? (text.Length == 0 ? (IsEmptyText(after) || SameText(after, row.hint)) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, classicStart));
+            if ((!res.did || enterKey) && UserCame(hwnd)) return ForUser(res, UserHere + (res.did ? NoEnter : ""));
             if (!res.did && text.Length > 0)
             {
+              // What stood there before comes back. It may be the user's, so the field isn't just emptied.
               Native.Send(t, 0x00B1, IntPtr.Zero, new IntPtr(-1), 500);
-              Native.Send(t, 0x00C2, new IntPtr(1), "", 800);
-              res.detail = "Text not seen in field before Enter; typed text removed";
+              Native.Send(t, 0x00C2, new IntPtr(1), classicBefore, 800);
+              res.detail = "Text not seen in field before Enter; the old text was put back";
             }
             else if (!res.did) res.detail = "Text not seen in field before Enter";
             if (enterKey)
             {
               if (res.did)
               {
+                if (StopNow) return Halted(res, "." + NoEnter);
                 bool es = SendEnterOwn(hwnd, row);
+                guard.Sent();
                 res.entered = es;
-                string why;
-                bool left = WaitLeft(hwnd, wanted, text, row.secret, row.role, row.name, out why);
+                string why, now;
+                bool left = WaitLeft(hwnd, wanted, text, row.secret, row.role, row.name, out why, out now);
                 res.left = left;
+                res.value = now;
                 if (!left && why.Length > 0) res.detail = (res.detail.Length > 0 ? res.detail + "; " : "") + why;
               }
               else { res.entered = false; res.left = false; }
             }
             return res;
           }
+          if (UserCame(hwnd)) return ForUser(res, UserHere);
           OwnActivate(hwnd);
           string val = null;
           bool seen = false;
@@ -2656,12 +2977,7 @@ namespace SkyWake
             // null after the kick: a password field, or a provider that gives no value), nothing
             // is typed and nothing is deleted. Clearing "may hold something" would destroy text
             // nobody could read.
-            if (RawOf(curRow ?? row) == null)
-            {
-              res.reason = "failed"; res.did = false; res.value = null; res.hardStop = true;
-              res.detail = "The field's text can't be read, so nothing was typed.";
-              return res;
-            }
+            if (RawOf(curRow ?? row) == null) return Unread(res);
             if (clear)
             {
               if (FieldHoldsText(hwnd, curRow ?? row))
@@ -2670,6 +2986,7 @@ namespace SkyWake
                 bool emptied = false;
                 while (true)
                 {
+                  if (UserCame(hwnd)) throw new InvalidOperationException("user_active");
                   SelectAllUia(hwnd, wanted);
                   KickControl(hwnd, wanted, 200);
                   Thread.Sleep(100);
@@ -2704,11 +3021,13 @@ namespace SkyWake
               }
               Thread.Sleep(80);
             }
+            if ((enterKey || !seen) && UserCame(hwnd)) throw new InvalidOperationException("user_active");
             if (enterKey && seen)
             {
               if (StopHit(stopPath)) throw new OperationCanceledException("stopped");
               bool kd = Native.Send(hwnd, 0x0100, new IntPtr(0x0D), new IntPtr(0x001C0001), 500);
               bool ku = Native.Send(hwnd, 0x0101, new IntPtr(0x0D), unchecked((IntPtr)(int)0xC01C0001), 500);
+              guard.Sent();
               res.entered = kd && ku;
             }
             else if (!seen)
@@ -2721,9 +3040,10 @@ namespace SkyWake
                 res.detail = "Letters were still arriving when seeMs ended; left as is";
                 res.hardStop = true;
               }
-              else if (text.Length > 0 && shown.Contains(text))
+              // Without `clear` the field holds what it held before: the same words in it are the user's.
+              else if (clear && text.Length > 0 && shown.Contains(text))
               {
-                for (int k = 0; k < text.Length; k++)
+                for (int k = 0; k < text.Length && !guard.UserIn; k++)
                 {
                   Native.Send(hwnd, 0x0100, new IntPtr(0x08), new IntPtr(1), 400);
                   Native.Send(hwnd, 0x0101, new IntPtr(0x08), unchecked((IntPtr)(int)0xC0000001), 400);
@@ -2740,9 +3060,10 @@ namespace SkyWake
           {
             if (seen)
             {
-              string why;
-              bool left = WaitLeft(hwnd, wanted, text, row.secret, row.role, row.name, out why);
+              string why, now;
+              bool left = WaitLeft(hwnd, wanted, text, row.secret, row.role, row.name, out why, out now);
               res.left = left;
+              res.value = now;
               if (!left && why.Length > 0) res.detail = (res.detail.Length > 0 ? res.detail + "; " : "") + why;
             }
             else res.left = false;
@@ -2761,9 +3082,11 @@ namespace SkyWake
             res.did = beforeTick == "on"; res.value = "on";
             return res;
           }
+          if (UserCame(hwnd)) return ForUser(res, UserHere);
           if (classic)
           {
             bool accepted = Native.Send(row.native, 0x00F5, IntPtr.Zero, IntPtr.Zero, 800);
+            guard.Sent();
             if (!accepted) { res.detail = "The press message was refused."; return res; }
             if (tick)
             {
@@ -2783,6 +3106,7 @@ namespace SkyWake
           {
             int[] pt = ClientCenter(hwnd, row);
             delivered = OwnClickAt(hwnd, pt[0], pt[1]);
+            guard.Sent();
           }
           finally { OwnCleanup(hwnd); }
           if (!delivered) { res.detail = "The click message was refused."; return res; }
@@ -2811,6 +3135,7 @@ namespace SkyWake
           string beforeVal = "";
           UiRow beforeRow = FindFresh(hwnd, wanted);
           if (beforeRow != null) beforeVal = RawOf(beforeRow);
+          if (UserCame(hwnd)) return ForUser(res, UserHere);
           OwnActivate(hwnd);
           bool accepted = false;
           try
@@ -2836,6 +3161,7 @@ namespace SkyWake
               bool ku = Native.Send(t, 0x0101, new IntPtr((int)vk), unchecked((IntPtr)(int)0xC0000001), 500);
               accepted = kd && ku;
             }
+            guard.Sent();
             Thread.Sleep(90);
           }
           finally { OwnCleanup(hwnd); }
@@ -2884,9 +3210,8 @@ namespace SkyWake
       catch (OperationCanceledException) { res.reason = "stopped"; res.hardStop = true; res.detail = "Stopped by stop file"; return res; }
       catch (InvalidOperationException ex)
       {
-        if (ex.Message == "user_active") { res.reason = "user_active"; res.hardStop = true; res.detail = "User is active in this window"; }
-        else res.detail = ex.Message;
-        return res;
+        if (ex.Message != "user_active") { res.detail = ex.Message; return res; }
+        return ForUser(res, UserHere + (ownTypedCount > 0 ? " " + ownTypedCount + " of " + text.Length + " letters are in the field." : ""));
       }
       catch (Exception ex) { res.detail = ex.Message; if (ex is TimeoutException) { res.reason = "failed"; res.hardStop = true; } return res; }
     }
@@ -2898,17 +3223,28 @@ namespace SkyWake
       Native.SendInput(1, new Native.INPUT[] { i }, Marshal.SizeOf(typeof(Native.INPUT)));
     }
 
-    bool SendUnicode(string text)
+    // Real letters go to whoever is in front. So each one only while that is still our window: when
+    // the user goes away in the middle of a long text, it ends there. Only a letter that is on its
+    // way in that moment can still land in theirs, because Windows has no call that looks and sends
+    // in one. So everything is ready before the look. Stop ends the text, too. Says how many went out.
+    int SendUnicode(string text, IntPtr target)
     {
-      bool all = true;
+      int sent = 0, size = Marshal.SizeOf(typeof(Native.INPUT));
       foreach (char c in text)
       {
         Native.INPUT d = new Native.INPUT(); d.type = 1; d.u.ki.wVk = 0; d.u.ki.wScan = (ushort)c; d.u.ki.dwFlags = 0x0004;
         Native.INPUT u = new Native.INPUT(); u.type = 1; u.u.ki.wVk = 0; u.u.ki.wScan = (ushort)c; u.u.ki.dwFlags = 0x0004 | 0x0002;
-        uint sent = Native.SendInput(2, new Native.INPUT[] { d, u }, Marshal.SizeOf(typeof(Native.INPUT)));
-        if (sent != 2) all = false;
+        Native.INPUT[] letter = new Native.INPUT[] { d, u };
+        if (StopNow) break;
+        if (FrontOver(target) || Native.SendInput(2, letter, size) != 2) break;
+        sent++;
       }
-      return all;
+      return sent;
+    }
+
+    static string OnlySent(int sent, string text)
+    {
+      return "The front window changed while typing; " + sent + " of " + text.Length + " letters were sent.";
     }
 
     bool SendEnterKey()
@@ -2946,7 +3282,6 @@ namespace SkyWake
     {
       StepResult res = new StepResult();
       res.way = "front";
-      res.frontStayed = false;
       if (doWhat != "type") { res.reason = "no_way"; res.detail = "front is only for waking type"; res.hardStop = true; return res; }
       if (Native.Locked()) { res.reason = "screen_locked"; res.detail = "The Windows screen is locked."; res.hardStop = true; return res; }
       uint tpid; Native.GetWindowThreadProcessId(hwnd, out tpid);
@@ -2958,13 +3293,17 @@ namespace SkyWake
         if (DateTime.UtcNow >= until) { res.reason = "user_active"; res.detail = "User is active; no pause in time"; res.hardStop = true; return res; }
         Thread.Sleep(100);
       }
-      IntPtr userFront = Native.GetForegroundWindow();
+      try
+      {
+      guard.KeepFront(true);
       if (Native.IsIconic(hwnd)) Native.ShowWindow(hwnd, 9);
       IntPtr target = Native.GetLastActivePopup(hwnd);
       if (target == IntPtr.Zero) target = hwnd;
       bool front = false;
       for (int round = 0; round < 3 && !front; round++)
       {
+        guard.Round();
+        if (guard.UserMoved || guard.UserIn) return ForUser(res, UserAway);
         IntPtr fg = Native.GetForegroundWindow();
         uint fp; uint ft = fg != IntPtr.Zero ? Native.GetWindowThreadProcessId(fg, out fp) : 0;
         uint ct = Native.GetCurrentThreadId();
@@ -2984,11 +3323,22 @@ namespace SkyWake
         finally { if (att) Native.AttachThreadInput(ct, ft, false); }
       }
       if (!front) { res.reason = "not_in_front"; res.detail = "Windows kept the window in the background."; res.hardStop = true; return res; }
+      guard.Round();
+      // No field and no text: the core only wants the window to draw itself. No key and no click.
+      if (control == null && text.Length == 0 && !clear && !enterKey)
+      {
+        DateTime drawn = Cap(DateTime.UtcNow.AddMilliseconds(seeMs));
+        while (!FrontOver(target))
+        {
+          if (StopHit(stopPath)) { res.reason = "stopped"; res.detail = "Stopped by stop file"; res.hardStop = true; return res; }
+          if (DateTime.UtcNow >= drawn) { res.did = front; return res; }
+          Thread.Sleep(50);
+        }
+        return ForUser(res, "The user is at work, so the window didn't stay in front.");
+      }
         string ctrlId = control != null ? Str(control, "id") : "";
         UiRow frontTemplate = ctrlId.Length > 0 ? FindFresh(hwnd, ctrlId) : null;
         ApplyStepHint(frontTemplate);
-      try
-      {
         if (ctrlId.Length > 0)
         {
           bool focused = Mta(delegate()
@@ -3033,6 +3383,7 @@ namespace SkyWake
           bool focusedNow = false;
           while (true)
           {
+            if (StopNow) return Halted(res, "");
             KickControl(hwnd, ctrlId, 300);
             if (FieldFocused(hwnd, ctrlId)) { focusedNow = true; break; }
             if (DateTime.UtcNow >= focusUntil) break;
@@ -3054,12 +3405,7 @@ namespace SkyWake
         // SW20-01: right before the first key: an unread field (RawOf null after the kick) is never
         // cleared and nothing is typed into it. The answer is failed, not "could not be removed"
         // after Ctrl+A and Backspace already deleted the text nobody could read.
-        if (ctrlId.Length > 0 && RawOf(curRow ?? frontTemplate) == null)
-        {
-          res.reason = "failed"; res.did = false; res.value = null; res.hardStop = true;
-          res.detail = "The field's text can't be read, so nothing was typed.";
-          return res;
-        }
+        if (ctrlId.Length > 0 && RawOf(curRow ?? frontTemplate) == null) return Unread(res);
         if (clear)
         {
           if (FieldHoldsText(hwnd, curRow ?? frontTemplate) && ctrlId.Length > 0)
@@ -3068,12 +3414,16 @@ namespace SkyWake
             bool emptied = false;
             while (true)
             {
-              if (Native.GetForegroundWindow() != target) { res.reason = "user_active"; res.detail = "The front window changed before taking back."; res.hardStop = true; return res; }
+              if (StopNow) return Halted(res, "");
+              if (FrontOver(target)) return ForUser(res, "The front window changed before taking back.");
               // Select the whole text through the field's own TextPattern (as the own way does):
               // SendInput's Ctrl+A does not select in every WinForms/Chromium field. Fall back to
               // real Ctrl+A when the field has no TextPattern.
-              if (!SelectAllUia(hwnd, ctrlId)) SendCtrlA();
+              bool all = SelectAllUia(hwnd, ctrlId);
+              if (FrontOver(target)) return ForUser(res, "The front window changed before taking back.");
+              if (!all) SendCtrlA();
               Thread.Sleep(80);
+              if (FrontOver(target)) return ForUser(res, "The front window changed before taking back.");
               SendBackspace();
               KickControl(hwnd, ctrlId, 300);
               UiRow afterClear = FindFreshLoose(hwnd, ctrlId, frontTemplate);
@@ -3089,23 +3439,24 @@ namespace SkyWake
             }
           }
         }
-        if (Native.GetForegroundWindow() != target)
-        {
-          res.reason = "user_active";
-          res.detail = "The front window changed before typing.";
-          res.hardStop = true;
-          return res;
-        }
+        if (StopNow) return Halted(res, "");
+        if (FrontOver(target)) return ForUser(res, "The front window changed before typing.");
         bool typed = false;
         if (text.Length == 0)
         {
           if (clear) typed = SendBackspace();
         }
-        else typed = SendUnicode(text);
+        else
+        {
+          int sent = SendUnicode(text, target);
+          typed = sent == text.Length;
+          if (!typed && StopNow) return Halted(res, "; " + sent + " of " + text.Length + " letters were sent.");
+          if (!typed && FrontOver(target)) return ForUser(res, OnlySent(sent, text));
+        }
         string afterVal = null;
         bool seen = false;
         DateTime readUntil = Cap(DateTime.UtcNow.AddMilliseconds(seeMs));
-        while (DateTime.UtcNow < readUntil)
+        while (DateTime.UtcNow < readUntil && !guard.UserMoved && !guard.UserIn && !StopNow)
         {
           if (ctrlId.Length > 0)
           {
@@ -3122,9 +3473,11 @@ namespace SkyWake
           Thread.Sleep(80);
         }
         if (text.Length == 0) seen = clear && afterVal != null && (IsEmptyText(afterVal) || (frontTemplate != null && SameText(afterVal, frontTemplate.hint ?? "")));
+        if (!seen && StopNow) return Halted(res, " while the text was read back; what was typed stays there.");
+        if (!seen && FrontOver(target)) return ForUser(res, typed ? "The front window changed while the text was read back; what was typed stays there." : "The front window changed.");
         if (!seen && clear && text.Length > 0 && afterVal != null && NormText(afterVal).EndsWith(NormText(text)))
         {
-          if (Native.GetForegroundWindow() == target) { for (int k = 0; k < text.Length; k++) SendBackspace(); }
+          for (int k = 0; k < text.Length && !FrontOver(target); k++) SendBackspace();
           res.detail = "Text not replaced exactly; typed letters taken back";
           res.did = false;
           res.left = false;
@@ -3138,19 +3491,15 @@ namespace SkyWake
           if (seen)
           {
             Thread.Sleep(70);
-            if (Native.GetForegroundWindow() != target)
-            {
-              res.reason = "user_active";
-              res.detail = "The front window changed before Enter; Enter was not sent.";
-              res.left = null;
-              res.hardStop = true;
-              return res;
-            }
+            if (StopNow) return Halted(res, "." + NoEnter);
+            if (FrontOver(target)) return ForUser(res, "The front window changed before Enter; Enter was not sent.");
             bool es = SendEnterKey();
+            guard.Sent();
             res.entered = es;
-            string why;
-            bool left = WaitLeft(hwnd, ctrlId, text, false, Str(control, "role"), Str(control, "name"), out why);
+            string why, now;
+            bool left = WaitLeft(hwnd, ctrlId, text, false, Str(control, "role"), Str(control, "name"), out why, out now);
             res.left = left;
+            res.value = now;
             if (!left && why.Length > 0) res.detail = (res.detail.Length > 0 ? res.detail + "; " : "") + why;
           }
           else
@@ -3162,9 +3511,9 @@ namespace SkyWake
               res.detail = "Letters were still arriving when seeMs ended; left as is";
               res.hardStop = true;
             }
-            else if (text.Length > 0 && shown.Contains(text) && Native.GetForegroundWindow() == target)
+            else if (clear && text.Length > 0 && shown.Contains(text)) // see the own way
             {
-              for (int k = 0; k < text.Length; k++) SendBackspace();
+              for (int k = 0; k < text.Length && !FrontOver(target); k++) SendBackspace();
               res.detail = "Text not seen in field before Enter; typed letters taken back";
             }
             else res.detail = "Text not seen in field before Enter; typed text left as is";
@@ -3175,9 +3524,8 @@ namespace SkyWake
       }
       finally
       {
-        res.frontStayed = userFront != IntPtr.Zero && Native.GetForegroundWindow() == userFront;
-        if (userFront != IntPtr.Zero && Native.IsWindow(userFront)) Native.Activate(userFront);
-        res.gaveBack = userFront != IntPtr.Zero && Native.GetForegroundWindow() == userFront;
+        guard.KeepFront(false);
+        res.gaveBack = guard.GiveBack();
       }
       return res;
     }
@@ -3187,6 +3535,7 @@ namespace SkyWake
       Stopwatch sw = Stopwatch.StartNew();
       string doWhat = Str(job, "do").ToLowerInvariant();
       if (doWhat.Length == 0) return Fail(id, "failed", "Missing do");
+      stepStop = Str(job, "stop", "");
       int timeoutMsJob = Int(job, "timeoutMs", 10000);
       stepDeadline = DateTime.UtcNow.AddMilliseconds(Math.Max(1, timeoutMsJob - 2000));
       if (Native.Locked()) return Fail(id, "screen_locked", "The Windows screen is locked.");
@@ -3206,13 +3555,20 @@ namespace SkyWake
           return Fail(id, "user_active", "The user is in that window right now.");
         }
         stepDeadline = DateTime.UtcNow.AddMilliseconds(Math.Max(1, timeoutMsJob - 1000));
-        return WorkBuddyStep(id, hwnd, job, doWhat, timeoutMsJob, stopW);
+        Watch(hwnd, null);
+        try
+        {
+          Dictionary<string, object> r = WorkBuddyStep(id, hwnd, job, doWhat, timeoutMsJob, stopW);
+          if (!r.ContainsKey("did")) r["did"] = false;
+          r["frontStayed"] = !guard.OursCame;     // every answer says it, also after an error
+          return r;
+        }
+        finally { StepOver(hwnd); }
       }
       uiaMs = Math.Max(1, Math.Min(4000, (int)(stepDeadline - DateTime.UtcNow).TotalMilliseconds - 100));
       if (!IsWorkBuddy(hwnd) && !UiaAnswers(hwnd, Math.Max(1, uiaMs))) return Fail(id, "failed", HungSay);
       string rootWhy;
       if (AskRoot(hwnd, out rootWhy) == IntPtr.Zero) return Fail(id, "no_way", rootWhy);
-      IntPtr frontStart = Native.GetForegroundWindow();
       string stopPath = Str(job, "stop", "");
       int quietMs = Int(job, "quietMs", 2000);
       int waitQuietMs = Int(job, "waitQuietMs", 0);
@@ -3228,6 +3584,7 @@ namespace SkyWake
       object co;
       if (job.TryGetValue("control", out co) && co is Dictionary<string, object>) control = (Dictionary<string, object>)co;
       stepHint = control != null ? Str(control, "hint") : "";
+      Watch(hwnd, null);
       try {
       string text = Str(job, "text", "");
       bool clear = Flag(job, "clear", false);
@@ -3261,7 +3618,7 @@ namespace SkyWake
         if (row == null || !Matches(row, control))
         {
           Dictionary<string, object> ch = Fail(id, "changed", "The control isn't the same any more.");
-          ch["way"] = null; ch["did"] = false; ch["flew"] = false; ch["at"] = null; ch["value"] = null; ch["left"] = null; ch["frontStayed"] = Native.GetForegroundWindow() == frontStart; ch["ms"] = sw.ElapsedMilliseconds;
+          ch["way"] = null; ch["did"] = false; ch["flew"] = false; ch["at"] = null; ch["value"] = null; ch["left"] = null; ch["frontStayed"] = !guard.OursCame; ch["ms"] = sw.ElapsedMilliseconds;
           return ch;
         }
       }
@@ -3277,16 +3634,12 @@ namespace SkyWake
       if (doWhat == "fly")
       {
         Dictionary<string, object> a = Ok(id, "Pointer flown");
-        a["way"] = null; a["did"] = flew; a["flew"] = flew; a["at"] = flownAt; a["value"] = null; a["left"] = null; a["frontStayed"] = Native.GetForegroundWindow() == frontStart; a["ms"] = sw.ElapsedMilliseconds;
+        a["way"] = null; a["did"] = flew; a["flew"] = flew; a["at"] = flownAt; a["value"] = null; a["left"] = null; a["frontStayed"] = !guard.OursCame; a["ms"] = sw.ElapsedMilliseconds;
         return a;
       }
       if (StopHit(stopPath)) return Fail(id, "stopped", "Stopped by stop file");
-      IntPtr frontBefore = Native.GetForegroundWindow();
-      bool frontEverChanged = false;
       List<object> ways = Arr(job.ContainsKey("ways") ? job["ways"] : null);
       if (ways.Count == 0) { ways.Add("direct"); ways.Add("own"); }
-      bool frontAsked = false;
-      foreach (object wObj in ways) if (Convert.ToString(wObj, CultureInfo.InvariantCulture).ToLowerInvariant() == "front") frontAsked = true;
       StepResult chosen = null;
       string lastDetail = "";
       foreach (object wObj in ways)
@@ -3294,6 +3647,8 @@ namespace SkyWake
         string way = Convert.ToString(wObj, CultureInfo.InvariantCulture).ToLowerInvariant();
         if (DateTime.UtcNow >= stepDeadline) { lastDetail = "Reading this window took too long."; break; }
         if (StopHit(stopPath)) { chosen = new StepResult(); chosen.way = way; chosen.reason = "stopped"; chosen.detail = "Stopped by stop file"; chosen.hardStop = true; break; }
+        // The way front waits for the user's pause by itself.
+        if (way == "front" ? guard.UserIn : UserCame(hwnd)) { chosen = ForUser(new StepResult(), UserHere); chosen.way = way; break; }
         StepResult att;
         if (way == "direct")
         {
@@ -3309,7 +3664,7 @@ namespace SkyWake
           }
           if (StopHit(stopPath)) { att = new StepResult(); att.way = "direct"; att.reason = "stopped"; att.detail = "Stopped by stop file"; att.hardStop = true; }
           else if (!pauseOk) { att = new StepResult(); att.way = "direct"; att.reason = "user_active"; att.detail = "User is active; direct needs a pause anywhere in the keyboard/mouse"; att.hardStop = true; }
-          else att = DirectStep(hwnd, control, doWhat, text, clear, enterKey, times, amount, seeMs, frontBefore, frontAsked);
+          else att = DirectStep(hwnd, control, doWhat, text, clear, enterKey, times, amount, seeMs);
         }
         else if (way == "own")
         {
@@ -3321,17 +3676,6 @@ namespace SkyWake
           att = FrontStep(hwnd, control, doWhat, text, clear, enterKey, quietMs, waitQuietMs, stopPath, seeMs);
         }
         else { lastDetail = "Unknown way: " + way; continue; }
-        if (way != "front")
-        {
-          bool fgSame = frontBefore != IntPtr.Zero && Native.GetForegroundWindow() == frontBefore;
-          if (!fgSame)
-          {
-            frontEverChanged = true;
-            if (frontBefore != IntPtr.Zero && Native.IsWindow(frontBefore)) Native.Activate(frontBefore);
-          }
-          if (att.broughtFront) frontEverChanged = true;
-          att.frontStayed = fgSame && !att.broughtFront;
-        }
         if (att.did)
         {
           if (att.reason == null) { chosen = att; break; }
@@ -3339,26 +3683,36 @@ namespace SkyWake
         if (att.hardStop) { chosen = att; break; }
         if (!string.IsNullOrEmpty(att.detail)) lastDetail = att.detail;
       }
+      guard.WatchOn(stepDeadline);
+      guard.GiveBack();
       if (chosen == null)
       {
         Dictionary<string, object> a = Fail(id, "no_way", lastDetail.Length > 0 ? lastDetail : "No allowed way worked.");
-        a["way"] = null; a["did"] = false; a["flew"] = flew; a["at"] = flownAt; a["value"] = null; a["left"] = null; a["frontStayed"] = !frontEverChanged && frontBefore != IntPtr.Zero && Native.GetForegroundWindow() == frontBefore; a["ms"] = sw.ElapsedMilliseconds;
+        a["way"] = null; a["did"] = false; a["flew"] = flew; a["at"] = flownAt; a["value"] = null; a["left"] = null; a["frontStayed"] = !guard.OursCame; a["ms"] = sw.ElapsedMilliseconds;
         return a;
       }
       if (chosen.reason != null)
       {
         Dictionary<string, object> a = Fail(id, chosen.reason, chosen.detail);
-        a["way"] = chosen.way; a["did"] = false; a["flew"] = flew; a["at"] = flownAt; a["value"] = null; a["left"] = null; a["frontStayed"] = chosen.frontStayed; a["ms"] = sw.ElapsedMilliseconds;
+        a["way"] = chosen.way; a["did"] = false; a["flew"] = flew; a["at"] = flownAt; a["value"] = null; a["left"] = null; a["frontStayed"] = !guard.OursCame; a["ms"] = sw.ElapsedMilliseconds;
         if (chosen.entered.HasValue) a["entered"] = chosen.entered;
         if (chosen.way == "front") a["gaveBack"] = chosen.gaveBack;
         return a;
       }
       Dictionary<string, object> outp = Ok(id, chosen.detail ?? "");
-      outp["way"] = chosen.way; outp["did"] = chosen.did; outp["flew"] = flew; outp["at"] = flownAt; outp["value"] = chosen.value; outp["left"] = chosen.left; outp["frontStayed"] = chosen.frontStayed; outp["ms"] = sw.ElapsedMilliseconds;
+      outp["way"] = chosen.way; outp["did"] = chosen.did; outp["flew"] = flew; outp["at"] = flownAt; outp["value"] = chosen.value; outp["left"] = chosen.left; outp["frontStayed"] = !guard.OursCame; outp["ms"] = sw.ElapsedMilliseconds;
       if (chosen.entered.HasValue) outp["entered"] = chosen.entered;
       if (chosen.way == "front") outp["gaveBack"] = chosen.gaveBack;
       return outp;
-      } finally { stepHint = ""; }
+      } finally { stepHint = ""; StepOver(hwnd); }
+    }
+
+    // The end of every step, also after an error. A window the user came to is theirs: it isn't
+    // minimised again when the helper ends.
+    void StepOver(IntPtr hwnd)
+    {
+      if (guard.UserIn) minimized.Remove(hwnd);
+      Release();
     }
 
     string FindProgram(string program)
@@ -3439,18 +3793,19 @@ namespace SkyWake
       string program = Str(job, "program", "");
       string target = Str(job, "target", "");
       int waitMs = Int(job, "waitMs", 15000);
-      IntPtr openFront = Native.GetForegroundWindow();
+      bool started = false;
       string exe = FindProgram(program);
       if (exe == null)
       {
         Dictionary<string, object> nf = Fail(id, "failed", "Program not found: " + program);
-        nf["window"] = null; nf["started"] = false; nf["frontStayed"] = Native.GetForegroundWindow() == openFront;
+        nf["window"] = null; nf["started"] = started; nf["frontStayed"] = !started;
         return nf;
       }
       string progName = Path.GetFileNameWithoutExtension(exe).ToLowerInvariant();
       HashSet<IntPtr> before = new HashSet<IntPtr>();
       foreach (IntPtr h in TopWindows()) before.Add(h);
-      IntPtr frontBefore = Native.GetForegroundWindow();
+      Watch(IntPtr.Zero, progName);
+      try {
       Native.STARTUPINFO si = new Native.STARTUPINFO();
       si.cb = Marshal.SizeOf(typeof(Native.STARTUPINFO));
       si.dwFlags = 1; si.wShowWindow = 4;
@@ -3464,11 +3819,11 @@ namespace SkyWake
         cmd.Append(" \"").Append(arg.Replace("\"", "")).Append('"');
       }
       if (!string.IsNullOrEmpty(target)) cmd.Append(" \"").Append(target.Replace("\"", "")).Append('"');
-      bool started = Native.CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref si, out pi);
+      started = Native.CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref si, out pi);
       if (!started)
       {
         Dictionary<string, object> a = Fail(id, "failed", "Could not start " + program + " (error " + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture) + ")");
-        a["window"] = null; a["started"] = false; a["frontStayed"] = Native.GetForegroundWindow() == openFront;
+        a["window"] = null; a["started"] = false; a["frontStayed"] = !guard.OursCame;
         return a;
       }
       try { if (pi.hThread != IntPtr.Zero) Native.CloseHandle(pi.hThread); if (pi.hProcess != IntPtr.Zero) Native.CloseHandle(pi.hProcess); } catch {}
@@ -3498,27 +3853,12 @@ namespace SkyWake
           if (pn == progName) { found = h; break; }
         }
       }
-      bool frontStayed = frontBefore != IntPtr.Zero && Native.GetForegroundWindow() == frontBefore;
-      if (!frontStayed && frontBefore != IntPtr.Zero && Native.IsWindow(frontBefore)) Native.Activate(frontBefore);
-      DateTime giveUntil = DateTime.UtcNow.AddSeconds(2);
-      while (DateTime.UtcNow < giveUntil)
-      {
-        if (frontBefore != IntPtr.Zero && Native.GetForegroundWindow() != frontBefore)
-        {
-          frontStayed = false;
-          if (Native.IsWindow(frontBefore)) Native.Activate(frontBefore);
-        }
-        Thread.Sleep(80);
-      }
-      if (frontBefore != IntPtr.Zero && Native.GetForegroundWindow() != frontBefore)
-      {
-        frontStayed = false;
-        if (Native.IsWindow(frontBefore)) Native.Activate(frontBefore);
-      }
+      // A new window often comes forward a moment after it is there.
+      DateTime lateUntil = DateTime.UtcNow.AddSeconds(2);
       if (found == IntPtr.Zero)
       {
         Dictionary<string, object> a = Fail(id, "failed", "Program started but no window appeared in time.");
-        a["window"] = null; a["started"] = true; a["frontStayed"] = frontStayed;
+        a["window"] = null; a["started"] = true; a["frontStayed"] = !guard.OursCame;
         return a;
       }
       RestoreGhost(found);
@@ -3527,20 +3867,18 @@ namespace SkyWake
         DateTime paintUntil = DateTime.UtcNow.AddMilliseconds(8000);
         AskReader(found);
         List<UiRow> openRows = Snap(found, 3000);
-        if (!HasDocument(openRows)) PaintPage(found, paintUntil);
-        if (frontBefore != IntPtr.Zero && Native.IsWindow(frontBefore) && Native.GetForegroundWindow() != frontBefore)
-        {
-          frontStayed = false;
-          Native.Activate(frontBefore);
-        }
-        PutBehindFront(found);
+        if (!HasDocument(openRows)) PaintPage(found, paintUntil, 5000); // a browser that just starts
+        if (!AlwaysOnTop(found)) PutBehindFront(found);
       }
+      guard.WatchUntil(lateUntil);
+      guard.GiveBack();
       uint fpid; Native.GetWindowThreadProcessId(found, out fpid);
       Dictionary<string, object> ok = Ok(id);
       ok["window"] = Token(found, fpid);
       ok["started"] = newWindow;
-      ok["frontStayed"] = frontBefore != IntPtr.Zero && Native.GetForegroundWindow() == frontBefore;
+      ok["frontStayed"] = !guard.OursCame;
       return ok;
+      } finally { Release(); }
     }
 
     // __PART3C__

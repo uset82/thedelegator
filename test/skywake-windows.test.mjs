@@ -54,7 +54,7 @@ test("SW20-01 windows: status parses ready and missing answers from a pretend ru
 });
 
 test("SW20-01 windows: no SetCursorPos or fixed literal true for flew/did/left/frontStayed in helper source", () => {
-  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8");
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   assert.doesNotMatch(cs, /SetCursorPos/);
   for (const field of ["flew", "did", "left", "frontStayed"]) {
     const fixed = new RegExp(`(?:res\\.${field}|["']${field}["']\\s*\\]|\\b${field})\\s*=\\s*true\\b`);
@@ -92,10 +92,10 @@ test("SW20-01 windows: no SetCursorPos or fixed literal true for flew/did/left/f
   assert.match(cs, /AccessibleObjectFromWindow/);
   assert.match(cs, /AccessibleChildren/);
   assert.match(cs, /List<UiRow> MsaaSnap\(IntPtr hwnd, int budgetMs\)/);
-  assert.match(cs, /bool LiftWorkBuddy\(IntPtr hwnd, DateTime until, out int oldEx, out IntPtr front\)/);
-  assert.match(cs, /void DropWorkBuddy\(IntPtr hwnd, int oldEx, IntPtr front\)/);
+  assert.match(cs, /Lifted LiftWorkBuddy\(IntPtr hwnd, DateTime until\)/);
+  assert.match(cs, /if \(wbLift != null\) wbLift\.Down\(\);/);
   assert.match(cs, /r\.id = "msaa:" \+ path;/);
-  assert.match(cs, /if \(workBuddy && hidden\) wbLift = LiftWorkBuddy\(hwnd, lookDeadline, out wbOldEx, out wbFront\);/);
+  assert.match(cs, /if \(workBuddy && hidden\)\n\s*\{\n\s*Watch\(hwnd, null\);\n\s*wbLift = LiftWorkBuddy\(hwnd, lookDeadline\);/);
   assert.match(cs, /List<UiRow> rows = workBuddy \? MsaaSnap\(hwnd, leftMs\) : Snap\(hwnd, leftMs\);/);
   assert.match(ps, /'Accessibility'/);
   // SW20-01 fields: the cache holds the Value pattern's own properties (without them the cached
@@ -116,28 +116,19 @@ test("SW20-01 windows: no SetCursorPos or fixed literal true for flew/did/left/f
 });
 
 test("SW20-01 windows: a WorkBuddy step guards every real key, waits for a pause anywhere before the front, proves the focus, and keeps stopped/user_active", () => {
-  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8");
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const from = cs.indexOf("Dictionary<string, object> WorkBuddyStep(");
   const to = cs.indexOf("AutomationElement UiaRoot(", from);
   assert.ok(from > 0 && to > from, "WorkBuddyStep is there");
   const wb = cs.slice(from, to);
 
-  // 1. HARM: the front way sends real keys (SendInput). Before every one of them WorkBuddy must
-  // still be the front window; if the user came back, stop with user_active and no key.
+  // 1. HARM: the front way sends real keys (SendInput). What it does when the user went away or came
+  // in: stop with user_active and no key. (Every key looks right before it: the next test.)
   for (const said of [
     "The front window changed before taking back.",
-    "The front window changed before typing.",
     "The front window changed before Enter; Enter was not sent.",
+    "OnlySent(sent, text)",
   ]) assert.ok(wb.includes(said), `WorkBuddyStep says: ${said}`);
-  let pos = 0;
-  for (const key of ["SendCtrlA()", "SendUnicode(text)", "SendEnterKey()"]) {
-    const at = wb.indexOf(key, pos);
-    assert.ok(at >= pos, `the front way calls ${key}`);
-    const guard = wb.lastIndexOf("if (Native.GetForegroundWindow() != hwnd)", at);
-    assert.ok(guard >= pos && guard < at, `a fresh front check stands before ${key}`);
-    assert.ok(at - guard < 260, `the front check before ${key} is right at the key`);
-    pos = at + key.length;
-  }
 
   // 2. HARM: before the front is taken the step waits for a pause ANYWHERE (GetLastInputInfo by
   // Native.IdleMs), not only for the user to leave WorkBuddy's own window.
@@ -161,6 +152,11 @@ test("SW20-01 windows: a WorkBuddy step guards every real key, waits for a pause
   const helperTo = cs.indexOf("    }", cs.indexOf("return false;", helperFrom));
   assert.match(cs.slice(helperFrom, helperTo), /r\.focused/, "the proof reads the MSAA focused flag");
 
+  // Behind other windows its page is told first that the window is active, and in every case
+  // afterwards that it isn't any more.
+  assert.match(wb, /else OwnActivate\(hwnd\);\n\s*IAccessible fa = [^\n]*\n\s*if \(fa != null\) \{ try \{ fa\.accSelect\(1, 0\);/);
+  assert.match(wb, /finally\n\s*\{\n\s*if \(way == "front"\) guard\.KeepFront\(false\);\n\s*else OwnCleanup\(hwnd\);/);
+
   // 4. OwnType throws stopped / user_active; the WorkBuddy answer keeps the reason and says in
   // detail what was typed so far (count and letters), and gaveBack is measured after the front is
   // given back instead of being written false into the answer first.
@@ -175,65 +171,157 @@ test("SW20-01 windows: a WorkBuddy step guards every real key, waits for a pause
   assert.ok(wb.includes("Fail(id, \"user_active\""), "user activity answers user_active");
   assert.ok(!wb.includes('okr["gaveBack"] = false'), "gaveBack is not written false before it is measured");
   assert.ok(!wb.includes('okt["gaveBack"] = false'), "gaveBack is not written false before it is measured");
-  assert.match(wb, /result\["gaveBack"\] = gaveBack;/);
+  assert.match(wb, /if \(way == "front" && result != null\) result\["gaveBack"\] = gaveBack;\n\s*else if \(way == "front" && lastFail != null\) lastFail\["gaveBack"\] = gaveBack;/, "only with front, also after an error");
 });
 
-test("SW20-01 windows: neither own nor front deletes or types into a field whose text can't be read", () => {
-  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8");
-  const say = 'res.detail = "The field\'s text can\'t be read, so nothing was typed.";';
-  const ownFrom = cs.indexOf("StepResult OwnStep(");
-  const ownTo = cs.indexOf("void SendEmptyMouse()", ownFrom);
-  assert.ok(ownFrom > 0 && ownTo > ownFrom, "OwnStep is there");
-  const own = cs.slice(ownFrom, ownTo);
-  // The unread check stands after the fresh kick and before clear (and before any key).
-  const ownCheck = own.indexOf("if (RawOf(curRow ?? row) == null)");
-  assert.ok(ownCheck > 0, "OwnStep refuses a field whose text it can't read");
-  assert.ok(own.includes(say), "OwnStep says why: " + say);
-  assert.ok(own.slice(ownCheck, ownCheck + 320).includes('res.reason = "failed"'));
-  assert.ok(own.slice(ownCheck, ownCheck + 320).includes("res.value = null;"));
-  assert.ok(own.slice(ownCheck, ownCheck + 320).includes("res.did = false;"));
-  assert.ok(ownCheck < own.indexOf("if (FieldHoldsText(hwnd, curRow ?? row))"), "the unread check comes before the clear block (so also with clear:false)");
-  assert.ok(ownCheck < own.indexOf("SelectAllUia(hwnd, wanted)"), "the unread check comes before Ctrl+A (SelectAllUia)");
-  assert.ok(ownCheck < own.indexOf("OwnType(hwnd, text, stopPath)"), "the unread check comes before any typed letter");
+test("SW20-01 windows: a real key looks who is in front right before it goes out, every letter too", () => {
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  // Who it was 80 ms ago says nothing: the user may be in another window by now, and there a
+  // Backspace takes out their own words. So nothing that takes time stands between look and key.
+  const keys = [...cs.matchAll(/(?<!void |bool )Send(?:CtrlA|Backspace|EnterKey)\(\)/g)];
+  assert.ok(keys.length >= 8, `all of them are found: ${keys.length}`);
+  for (const { index, 0: key } of keys) {
+    const before = cs.slice(0, index), look = before.lastIndexOf("FrontOver("), line = before.split("\n").length;
+    assert.ok(look > 0 && !/Thread\.Sleep|SelectAllUia|KickControl|FindFresh|WbFieldNow|SendCtrlA|SendUnicode/.test(before.slice(look)), `line ${line}: a fresh look stands right before ${key}`);
+  }
+  const from = cs.indexOf("int SendUnicode(string text, IntPtr target)"), letters = cs.slice(from, cs.indexOf("return sent;", from));
+  assert.match(letters, /foreach \(char c in text\)[^]*if \(FrontOver\(target\) \|\| Native\.SendInput\(2, [^\n]*\) != 2\) break;/);
+  assert.match(cs, /bool FrontOver\(IntPtr target\) \{ return guard\.UserMoved \|\| guard\.UserIn \|\| Native\.GetForegroundWindow\(\) != target; \}/);
+});
 
-  const frontFrom = cs.indexOf("StepResult FrontStep(");
-  const frontTo = cs.indexOf("Dictionary<string, object> Step(", frontFrom);
-  assert.ok(frontFrom > 0 && frontTo > frontFrom, "FrontStep is there");
-  const front = cs.slice(frontFrom, frontTo);
-  const frontCheck = front.indexOf("if (ctrlId.Length > 0 && RawOf(curRow ?? frontTemplate) == null)");
-  assert.ok(frontCheck > 0, "FrontStep refuses a field whose text it can't read");
-  assert.ok(front.includes(say), "FrontStep says why: " + say);
-  assert.ok(front.slice(frontCheck, frontCheck + 320).includes('res.reason = "failed"'));
-  assert.ok(front.slice(frontCheck, frontCheck + 320).includes("res.value = null;"));
-  assert.ok(front.slice(frontCheck, frontCheck + 320).includes("res.did = false;"));
-  assert.ok(frontCheck < front.indexOf("if (clear)"), "the unread check comes before clear (so also with clear:false)");
-  assert.ok(frontCheck < front.indexOf("if (!SelectAllUia(hwnd, ctrlId)) SendCtrlA();"), "the unread check comes before Ctrl+A");
-  assert.ok(frontCheck < front.indexOf("typed = SendUnicode(text);"), "the unread check comes before the typed letters");
+test("SW20-01 windows: Stop is asked before every real letter and every Enter, with each way", () => {
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  assert.match(cs, /bool StopNow \{ get \{ return StopHit\(stepStop\); \} \}/);
+  assert.match(cs, /stepStop = Str\(job, "stop", ""\);\n\s*int timeoutMsJob/, "every step has its own stop file, WorkBuddy's too");
+  // Before the look at the front window, because nothing that takes time may stand after that one.
+  assert.match(cs, /if \(StopNow\) break;\n\s*if \(FrontOver\(target\) \|\| Native\.SendInput\(2,/);
+  const enters = [...cs.matchAll(/(?<!bool )SendEnter(?:Key|Own)\(|Native\.Send\(hwnd, 0x0100, new IntPtr\(0x0D\)/g)];
+  assert.equal(enters.length, 6, "WorkBuddy in front and behind, direct, a classic field, a web field, front");
+  for (const { index } of enters) {
+    const before = cs.slice(0, index), asked = Math.max(before.lastIndexOf("StopNow)"), before.lastIndexOf("StopHit(stopPath))")), line = before.split("\n").length;
+    assert.ok(asked > 0 && !/Thread\.Sleep|SendUnicode\(|OwnType\(|SetValue\(|0x00C2|KickControl|FindFresh|WbFieldNow/.test(before.slice(asked)), `line ${line}: Stop is asked after the text and right before this Enter`);
+  }
+  // The way front holds the user's place, so it asks in each of its waits: for the pause, while a
+  // window only draws, for the focus, in each round of clearing, before the first letter, while
+  // reading back, and before Enter.
+  const front = cs.slice(cs.indexOf("StepResult FrontStep("), cs.indexOf("Dictionary<string, object> Step("));
+  for (const wait of [
+    /IdleMs\(\) < [^\n]*\n\s*\{\n\s*if \(StopHit\(stopPath\)\)/,
+    /while \(!FrontOver\(target\)\)\n\s*\{\n\s*if \(StopHit\(stopPath\)\)/,
+    /if \(StopNow\) return Halted\(res, ""\);\n\s*KickControl\(hwnd, ctrlId, 300\);\n\s*if \(FieldFocused/,
+    /if \(StopNow\) return Halted\(res, ""\);\n\s*if \(FrontOver\(target\)\) return ForUser\(res, "The front window changed before taking back\."\);/,
+    /if \(StopNow\) return Halted\(res, ""\);\n\s*if \(FrontOver\(target\)\) return ForUser\(res, "The front window changed before typing\."\);/,
+    /if \(!typed && StopNow\) return Halted\(res, "; " \+ sent \+ " of " \+ text\.Length \+ " letters were sent\."\);/,
+    /&& !guard\.UserIn && !StopNow\)/,
+    /if \(!seen && StopNow\) return Halted\(/,
+  ]) assert.match(front, wait);
+  const wb = cs.slice(cs.indexOf("Dictionary<string, object> WorkBuddyStep("), cs.indexOf("AutomationElement UiaRoot("));
+  assert.match(wb, /while \(true\)\n\s*\{\n\s*if \(StopNow\)[^\n]*\n\s*if \(!FrontOver\(hwnd\)\) \{ SendCtrlA\(\);/);
+  assert.match(wb, /if \(!typed && StopNow\) \{ lastFail = Fail\(id, "stopped", WbTypedSay\("Stopped by stop file", text, sent\)\);/);
+});
+
+test("SW20-01 windows: no way deletes or types into a field whose text can't be read", () => {
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const part = (from, to) => {
+    const a = cs.indexOf(from), b = cs.indexOf(to, a);
+    assert.ok(a > 0 && b > a, `${from} is there`);
+    return cs.slice(a, b);
+  };
+  const say = part("static StepResult Unread(StepResult res)", "\n    }\n");
+  assert.ok(say.includes('res.reason = "failed"; res.did = false; res.value = null; res.hardStop = true;'));
+  assert.ok(say.includes('res.detail = "The field\'s text can\'t be read, so nothing was typed.";'));
+  // The check stands before the clear block (so also with clear:false), before Ctrl+A and before
+  // the first letter. The web field is read again right before that.
+  const own = part("StepResult OwnStep(", "void SendEmptyMouse()");
+  const web = own.slice(own.indexOf("OwnActivate(hwnd);"));
+  for (const [name, code, check, later] of [
+    ["direct", part("StepResult DirectStep(", "StepResult OwnStep("), "if (RawOf(row) == null) { Unread(res); return 0; }", ["vp.SetValue("]],
+    ["own, a classic field", own, "if (RawOf(row) == null) return Unread(res);", ["ClassicText(t)", "Native.Send(t, 0x00B1", "Native.Send(t, 0x00C2"]],
+    ["own, a web field", web, "if (RawOf(curRow ?? row) == null) return Unread(res);", ["if (FieldHoldsText(hwnd, curRow ?? row))", "SelectAllUia(hwnd, wanted)", "OwnType(hwnd, text, stopPath)"]],
+    ["front", part("StepResult FrontStep(", "Dictionary<string, object> Step("), "if (ctrlId.Length > 0 && RawOf(curRow ?? frontTemplate) == null) return Unread(res);", ["if (clear)", "SelectAllUia(hwnd, ctrlId)", "SendCtrlA();", "SendUnicode(text, target)"]],
+  ]) {
+    const at = code.indexOf(check);
+    assert.ok(at > 0, `${name} refuses a field whose text it can't read`);
+    for (const key of later) assert.ok(at < code.indexOf(key), `${name}: the check comes before ${key}`);
+  }
 });
 
 test("SW20-01 windows: the picture of a covered web page is drawn first, fresh or left out with a word", () => {
-  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8");
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   assert.ok(cs.includes('const string CoveredOldSay = "The window is covered, so a picture would be old.";'), "the word for an old picture");
   const lookFrom = cs.indexOf("Dictionary<string, object> Look(object id");
   const lookTo = cs.indexOf("bool SavePicture(IntPtr hwnd, string path", lookFrom);
   assert.ok(lookFrom > 0 && lookTo > lookFrom, "Look is there");
   const look = cs.slice(lookFrom, lookTo);
   assert.match(look, /bool picWeb = chromium \|\| IsWebWindow\(hwnd\);/);
-  assert.match(look, /bool picCovered = Native\.GetForegroundWindow\(\) != hwnd;/);
-  assert.match(look, /if \(picWeb && picCovered && !wbLift\)\s*\n\s*picSaved = FreshCoveredPicture\(hwnd, picPath, lookDeadline, out pw, out ph, out err\);/);
+  // A page that can be seen beside the user's window paints by itself: nobody touches it. While
+  // the monitor is off no page paints, so there is no picture then, and the look says why.
+  assert.match(look, /if \(picWeb && wbLift == null && Covered\(hwnd\)\)\s*\n\s*picSaved = FreshCoveredPicture\(hwnd, picPath, lookDeadline, out pw, out ph, out err\);/);
+  assert.match(look, /if \(picWeb && MonitorOff\(\)\) \{ pw = ph = 0; err = MonitorOffSay; picSaved = false; \}/);
+  assert.match(look, /else if \(wbLift != null && FindRenderHost\(hwnd\) == IntPtr\.Zero\) \{ pw = ph = 0; err = CoveredOldSay; picSaved = false; \}/, "WorkBuddy is lifted already and its page didn't come: no old picture");
+  assert.ok(cs.includes('const string MonitorOffSay = "The monitor is off, so a picture would be old.";'), "the word for a dark monitor");
   assert.ok(look.indexOf("picSaved = FreshCoveredPicture(hwnd, picPath") < look.indexOf("picSaved = SavePicture(hwnd, picPath"), "a covered web page is drawn first, not saved straight away");
   const fFrom = cs.indexOf("bool FreshCoveredPicture(IntPtr hwnd, string path, DateTime until, out int width, out int height, out string error)");
   const fTo = cs.indexOf("bool Matches(UiRow r, Dictionary<string, object> control)", fFrom);
   assert.ok(fFrom > 0 && fTo > fFrom, "FreshCoveredPicture is there");
   const fresh = cs.slice(fFrom, fTo);
-  assert.match(fresh, /Native\.SetLayeredWindowAttributes\(hwnd, 0, 1, LwaAlpha\);/);
-  assert.match(fresh, /Native\.SetWindowPos\(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove \| SwpNoSize \| SwpNoActivate \| SwpShowWindow\);/);
-  assert.ok(fresh.includes("if (!SamePixels(first, now)) changed = true;"), "the picture is kept only when the page painted something new");
-  assert.ok(fresh.includes("if (!changed || good == null) { error = CoveredOldSay; return false; }"), "no old picture without the word");
-  assert.match(fresh, /PutBehindFront\(hwnd\);/);
-  assert.match(fresh, /Native\.Activate\(front\)/);
-  assert.match(cs, /static bool SamePixels\(Bitmap a, Bitmap b\)/);
+  assert.match(fresh, /lift = new Lifted\(hwnd\);/);
+  // No old picture without the word: the page's own child window is there only when the page is back.
+  assert.ok(fresh.includes("if (!lift.Up || FindRenderHost(hwnd) == IntPtr.Zero) { error = CoveredOldSay; return false; }"), "no old picture without the word");
+  assert.match(fresh, /finally\n\s*\{\n\s*if \(lift != null\) lift\.Down\(\);/);
   assert.match(cs, /Bitmap CaptureWindow\(IntPtr hwnd, out string error\)/);
+});
+
+test("SW20-01 windows: a lifted window goes back to its own place, and never stays above all others", () => {
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const from = cs.indexOf("    class Lifted\n"), to = cs.indexOf("    class FrontGuard\n");
+  assert.ok(from > 0 && to > from, "the class is there");
+  const lifted = cs.slice(from, to), rest = cs.slice(0, from) + cs.slice(to);
+  // One place lifts, and whoever lifts puts back in a finally.
+  assert.equal(cs.match(/HwndTopmost, 0/g).length, 1);
+  assert.doesNotMatch(rest, /\| WsExLayered/, "nobody else makes a window see-through");
+  assert.equal(rest.match(/new Lifted\(/g).length, 3, "the page, the picture and WorkBuddy");
+  assert.equal(rest.match(/finally\n\s*\{\n\s*if \((lift|wbLift) != null\) \1\.Down\(\);/g).length, 4);
+  // Chromium doesn't notice by itself that nothing covers it any more.
+  assert.match(lifted, /void Tell\(\) \{ Native\.NotifyWinEvent\(EventStateChange, hwnd, 0, 0\); \}/);
+  // Back in this order: the place first, while it can't be seen; its style and its own see-through after that.
+  const down = lifted.slice(lifted.indexOf("public void Down()"));
+  const steps = ["HwndNoTopmost", "LastOver(top)", "Native.SetWindowLong(hwnd, GwlExStyle", "oldKey, oldAlpha, oldFlags", "Tell();"].map((s) => down.indexOf(s));
+  assert.ok(steps[0] > 0 && steps.every((at, i) => i === 0 || at > steps[i - 1]), `the order: ${steps}`);
+  // Behind a window that is always on top Windows would make ours one too.
+  assert.match(cs, /\|\| AlwaysOnTop\(fg\)\) fg = HwndNoTopmost;/);
+  assert.match(down, /AlwaysOnTop\(h\) == top\) last = h;/);
+});
+
+test("SW20-01 windows: one watcher decides about the front window, for every job", () => {
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const part = (from, to) => {
+    const a = cs.indexOf(from), b = cs.indexOf(to, a);
+    assert.ok(a > 0 && b > a, `${from} is there`);
+    return cs.slice(a, b);
+  };
+  const guard = part("class FrontGuard\n", "FrontGuard guard;");
+  // Nobody else brings a window forward: the watcher the user's, the way front its own.
+  const rest = cs.replace(guard, "");
+  assert.equal(rest.match(/Native\.Activate\(/g).length, 1, "only WorkBuddy's way front activates a window");
+  assert.equal(rest.match(/SetForegroundWindow\(target\)/g).length, 1, "and the way front of all others");
+  // frontStayed is what the watcher saw. A program that isn't there wasn't started.
+  const said = [...cs.matchAll(/\["frontStayed"\] = ([^;]+);/g)].map((m) => m[1]);
+  assert.ok(said.length >= 8, "every answer says it");
+  assert.match(cs, /Dictionary<string, object> r = WorkBuddyStep\([^\n]*\);\n\s*if \(!r\.ContainsKey\("did"\)\) r\["did"\] = false;\n\s*r\["frontStayed"\] = !guard\.OursCame;/, "also every one of WorkBuddy's");
+  assert.deepEqual([...new Set(said)].sort(), ["!guard.OursCame", "!started"]);
+  // Every job starts it, and always ends it, also after an error.
+  for (const [from, to] of [["Dictionary<string, object> Step(", "void StepOver("], ["Dictionary<string, object> Open(", "public class PointerFlight"]]) {
+    const job = part(from, to);
+    assert.match(job, /Watch\((hwnd, null|IntPtr\.Zero, progName)\);/);
+    assert.match(job, /finally \{ (stepHint = ""; )?(StepOver\(hwnd\)|Release\(\)); \}/);
+  }
+  // AltGr writes @ and #. Windows calls it Alt, so Alt alone is no change of windows.
+  assert.match(guard, /if \(alt && tab\) switching = true;\n\s*else if \(!alt\) switching = false;/);
+  // Alt+Tab or a click on the taskbar that led to another window says nothing about ours.
+  assert.match(guard, /if \(fg != user\) switchAt = DateTime\.MinValue;[^\n]*\n\s*user = fg;/);
+  // A window that stands in front isn't told that it is inactive: the user's letters would be lost.
+  assert.match(part("void OwnCleanup(IntPtr hwnd)", "void OwnActivate("), /if \(Native\.GetForegroundWindow\(\) == hwnd\) return;/);
 });
 
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";
@@ -242,6 +330,8 @@ if (!LIVE) {
   test("SW20-01 windows live tests (set SKYWAKE_LIVE=1 on Windows to run)", { skip: "live tests need Windows and SKYWAKE_LIVE=1" }, () => {});
 } else {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Three tests need the real WorkBuddy. Where it is installed its window has to be found.
+  const noWorkBuddy = existsSync(join(homedir(), ".workbuddy-ai")) ? false : "WorkBuddy isn't installed on this PC";
   const put = (file, text) => {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, text);
@@ -378,7 +468,8 @@ $hint.Width = 360; $hint.Location = New-Object System.Drawing.Point(20, 160)
 $hint.Add_TextChanged({ try { Add-Content -LiteralPath (Join-Path $env:SW20_OUT 'form-events.txt') -Value ('hint:' + $hint.Text) -Encoding UTF8 } catch {} })
 $pw = New-Object System.Windows.Forms.TextBox
 $pw.Name = 'password'; $pw.AccessibleName = 'Password'; $pw.UseSystemPasswordChar = $true
-$pw.Width = 200; $pw.Location = New-Object System.Drawing.Point(20, 80)
+$pw.Width = 200; $pw.Location = New-Object System.Drawing.Point(20, 80); $pw.Text = 'secret-7'
+$pw.Add_TextChanged({ try { Add-Content -LiteralPath (Join-Path $env:SW20_OUT 'form-events.txt') -Value 'password:changed' -Encoding UTF8 } catch {} })
 $btn = New-Object System.Windows.Forms.Button
 $btn.Name = 'send'; $btn.Text = 'Send'; $btn.AccessibleName = 'Send'
 $btn.Location = New-Object System.Drawing.Point(410, 28); $btn.Width = 70
@@ -416,6 +507,290 @@ $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point
 $form.TopMost = $true
 [System.Windows.Forms.Application]::Run($form)
 `;
+
+  // A small window that can take the front, like a user who changes windows. It listens to files in
+  // its folder: go-A (take the front now), when-B (0.12 seconds after T stands in front), keys (a
+  // user who types all the while: F15, a key that does nothing), under and home (T goes under the
+  // pointer and back; the pointer itself never moves), mid-B and marked-B (B takes the front once
+  // more than 40 letters stand in T, or once T's old text is marked), refuse (T doesn't come to the
+  // front the next time it is asked to, and B takes it then), stop-at (Stop is pressed once so many
+  // letters stand in T) and count (T says how many stand there). Enter in T does what the text says.
+  const stageScript = String.raw`
+param([string]$name, [int]$x, [int]$y, [string]$dir)
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public class SW20Stage {
+  [StructLayout(LayoutKind.Sequential)] public struct PT { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)] struct LII { public uint cbSize, dwTime; }
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  delegate IntPtr Hook(int code, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern IntPtr SetWindowsHookExW(int id, Hook look, IntPtr module, uint thread);
+  [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out PT p);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(PT p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint f, UIntPtr e);
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LII i);
+  public static uint Idle() { LII i = new LII(); i.cbSize = 8; GetLastInputInfo(ref i); return unchecked((uint)Environment.TickCount - i.dwTime); }
+  public static string Front() { var s = new StringBuilder(200); GetWindowTextW(GetForegroundWindow(), s, 200); return s.ToString(); }
+  public static void Take(IntPtr h) {
+    IntPtr f = GetForegroundWindow(); uint p; uint ft = f == IntPtr.Zero ? 0 : GetWindowThreadProcessId(f, out p); uint ct = GetCurrentThreadId();
+    bool a = ft != 0 && ft != ct && AttachThreadInput(ct, ft, true);
+    BringWindowToTop(h); SetForegroundWindow(h);
+    if (a) AttachThreadInput(ct, ft, false);
+  }
+  // The user goes there: input of their own, then the front. Again when a letter of the step came in
+  // between: a real click needs no such right. Never with their thread tied to the one they leave,
+  // as in Take: with letters still waiting, that window could never come to the front again.
+  public static void Go(IntPtr h) { for (int i = 0; i < 60 && GetForegroundWindow() != h; i++) { if (i > 0) System.Threading.Thread.Sleep(1); mouse_event(1, 0, 0, 0, UIntPtr.Zero); SetForegroundWindow(h); } }
+  static Hook refuse; static IntPtr hook = IntPtr.Zero;
+  // The windows of this thread don't come to the front the next time (HCBT_ACTIVATE), and the file says so.
+  public static bool Refuse(string file) {
+    refuse = delegate(int code, IntPtr w, IntPtr l) {
+      if (code != 5) return CallNextHookEx(hook, code, w, l);
+      UnhookWindowsHookEx(hook); System.IO.File.WriteAllText(file, "x"); return new IntPtr(1);
+    };
+    hook = SetWindowsHookExW(5, refuse, IntPtr.Zero, GetCurrentThreadId());
+    return hook != IntPtr.Zero;
+  }
+  public static void Under(IntPtr h) { PT p; GetCursorPos(out p); SetWindowPos(h, new IntPtr(-1), p.X - 200, p.Y - 120, 0, 0, 0x0001 | 0x0010); }
+  public static void Home(IntPtr h, int x, int y) { SetWindowPos(h, new IntPtr(-2), x, y, 0, 0, 0x0001 | 0x0010); }
+  // A real click, but only when this very window lies under the pointer.
+  public static bool Down(IntPtr h) { PT p; GetCursorPos(out p); if (GetAncestor(WindowFromPoint(p), 2) != h) return false; mouse_event(2, 0, 0, 0, UIntPtr.Zero); return true; }
+  public static void Up() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+  public static void Key() { keybd_event(0x7E, 0, 0, UIntPtr.Zero); keybd_event(0x7E, 0, 2, UIntPtr.Zero); }
+}
+"@
+function Now { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+function Told([string]$file) { $f = Join-Path $dir $file; if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f; return $true }; return $false }
+$me = $name.Substring($name.Length - 1)
+$form = New-Object System.Windows.Forms.Form
+$form.Text = $name; $form.Width = 420; $form.Height = 150; $form.StartPosition = 'Manual'
+$form.Location = New-Object System.Drawing.Point($x, $y); $form.ShowInTaskbar = $false
+$script:late = 0; $script:click = -1; $script:since = 0; $script:last = ''; $script:tick = 0; $script:mid = $false; $script:stopAt = 0
+if ($me -eq 'T') {
+  $box = New-Object System.Windows.Forms.TextBox
+  $box.Name = 'note'; $box.AccessibleName = 'Front note'; $box.Width = 340
+  $box.Location = New-Object System.Drawing.Point(20, 30); $form.Controls.Add($box)
+  $box.Add_KeyDown({ if ($_.KeyCode -eq 'Return') {
+    $_.SuppressKeyPress = $true; $said = $box.Text
+    if ($said -like '*come in*') { $script:click = 0; return }
+    $box.Text = ''
+    if ($said -like '*go to B*') { Set-Content -LiteralPath (Join-Path $dir 'go-B') -Value 'x' }
+    if ($said -like '*jump now*') { [SW20Stage]::Take($form.Handle) }
+    if ($said -like '*jump late*') { $script:late = (Now) + 700 }
+  } })
+  # On a letter, not on the timer: that one waits until every letter has been worked off.
+  $box.Add_TextChanged({ if ($script:mid -and $box.TextLength -gt 40) { $script:mid = $false; Set-Content -LiteralPath (Join-Path $dir 'go-B') -Value 'x' }
+    if ($script:stopAt -gt 0 -and $box.TextLength -ge $script:stopAt) { $script:stopAt = 0; Set-Content -LiteralPath (Join-Path $dir 'stop') -Value 'x' } })
+}
+if ($me -eq 'B') {
+  $own = New-Object System.Windows.Forms.TextBox
+  $own.Name = 'own'; $own.AccessibleName = 'Front draft'; $own.Width = 340; $own.Text = 'their own words'; $own.Select($own.TextLength, 0)
+  $own.Location = New-Object System.Drawing.Point(20, 30); $form.Controls.Add($own)
+}
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 15
+$timer.Add_Tick({
+  $script:tick++
+  $front = [SW20Stage]::Front()
+  if ($me -eq 'A') {
+    if ($front -ne $script:last) { $script:last = $front; Add-Content -LiteralPath (Join-Path $dir 'front.log') -Value ([string](Now) + ' ' + $front) -Encoding UTF8 }
+    if (($script:tick % 3) -eq 0 -and (Test-Path -LiteralPath (Join-Path $dir 'keys'))) { [SW20Stage]::Key() }
+  }
+  if (Told "go-$me") { [SW20Stage]::Go($form.Handle) }
+  if ((Test-Path -LiteralPath (Join-Path $dir "when-$me")) -and $front -eq 'SW20 Front T') {
+    if ($script:since -eq 0) { $script:since = Now }
+    elseif ((Now) - $script:since -ge 120) { $script:since = 0; [void](Told "when-$me"); [SW20Stage]::Go($form.Handle) }
+  }
+  if ($me -eq 'T') {
+    if (Told 'mid-B') { $script:mid = $true }
+    if (Told 'refuse') { Set-Content -LiteralPath (Join-Path $dir 'refuses') -Value ([string][SW20Stage]::Refuse((Join-Path $dir 'go-B'))) }
+    if (Test-Path -LiteralPath (Join-Path $dir 'stop-at')) { $script:stopAt = [int](Get-Content -LiteralPath (Join-Path $dir 'stop-at')); [void](Told 'stop-at') }
+    if (Told 'count') { Set-Content -LiteralPath (Join-Path $dir 'counted') -Value ([string]$box.TextLength) }
+    if ($box.SelectionLength -gt 0 -and (Told 'marked-B')) { Set-Content -LiteralPath (Join-Path $dir 'go-B') -Value 'x' }
+    if ($script:late -gt 0 -and (Now) -ge $script:late) { $script:late = 0; [SW20Stage]::Take($form.Handle) }
+    if (Told 'under') { Set-Content -LiteralPath (Join-Path $dir 'idle') -Value ([string][SW20Stage]::Idle()); [SW20Stage]::Under($form.Handle) }
+    if (Told 'home') { [SW20Stage]::Home($form.Handle, $x, $y) }
+    if ($script:click -ge 0) { $script:click++ }
+    if ($script:click -eq 4) { $did = [SW20Stage]::Down($form.Handle); Set-Content -LiteralPath (Join-Path $dir 'clicked') -Value ([string](Now) + ' ' + $did); if (-not $did) { $script:click = -1 } }
+    if ($script:click -eq 8) { [SW20Stage]::Up(); $script:click = -1 }
+  }
+})
+$timer.Start()
+[System.Windows.Forms.Application]::Run($form)
+`;
+  test("SW20-01 windows live: the front window belongs to the user: they change windows, a program jumps forward, they click into the step's window", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "sw20-win-front-"));
+    t.after(() => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch {} });
+    const script = put(join(dir, "stage.ps1"), stageScript);
+    const h = startHelper();
+    t.after(() => h.close());
+    for (const [name, x, y] of [["A", 60, 60], ["B", 500, 60], ["T", 60, 240]]) {
+      const kid = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", script, "-name", `SW20 Front ${name}`, "-x", String(x), "-y", String(y), "-dir", dir], { stdio: "ignore", windowsHide: true });
+      t.after(() => { try { kid.kill(); } catch {} });
+    }
+    const windows = async () => (await h.call({ mode: "windows" })).windows ?? [];
+    const front = async () => String((await windows()).find((w) => w.inFront)?.title ?? "").replace("SW20 Front ", "");
+    const tell = (file) => put(join(dir, file), "x");
+    const said = (file) => { try { return readFileSync(join(dir, file), "utf8").replace(/^\uFEFF/, "").trim(); } catch { return ""; } };
+    /** Who came to the front since then, from the clock of window A: [[ms, name], …]. */
+    const since = (at) => said("front.log").split(/\r?\n/).map((line) => [Number(line.slice(0, line.indexOf(" "))), line.slice(line.indexOf(" ") + 1).replace("SW20 Front ", "")]).filter(([when]) => when >= at);
+    const stood = (at) => { const rows = since(at), i = rows.findIndex(([, who]) => who === "T"); return i < 0 ? 0 : (rows[i + 1]?.[0] ?? Date.now()) - rows[i][0]; };
+    let page = null, other = null;
+    for (let i = 0; i < 80 && !page; i++) {
+      const all = await windows();
+      if (["A", "B", "T"].every((name) => all.some((w) => w.title === `SW20 Front ${name}`))) [page, other] = ["T", "B"].map((name) => all.find((w) => w.title === `SW20 Front ${name}`).window);
+      else await sleep(250);
+    }
+    assert.ok(page, "the three windows are there");
+    const seen = await h.call({ mode: "look", window: page, most: 40, hidden: false, picture: null });
+    const box = (seen.controls ?? []).find((c) => c.role === "field" && c.name === "Front note");
+    assert.ok(box, "the field of T is listed");
+    const step = (more) => h.call({
+      mode: "step", window: page, do: "type", control: { id: box.id, role: box.role, name: box.name, place: box.place },
+      text: "", clear: true, enter: true, ways: ["own"], quietMs: 1, waitQuietMs: 4000, seeMs: 2500, from: null, pointer: null, stop: null, timeoutMs: 15000, ...more,
+    }, 25000);
+    /** The user is in that window when a step begins. */
+    const to = async (name) => {
+      for (let i = 0; i < 5; i++) { tell(`go-${name}`); await sleep(300); if (await front() === name) return Date.now(); }
+      assert.fail(`${name} isn't in front, but ${await front()}`);
+    };
+    const toA = () => to("A");
+    const words = (r) => JSON.stringify(r).slice(0, 300);
+
+    // They go to another window while the text is on its way. They stay there, also in the next step.
+    await toA();
+    let r = await step({ text: "go to B" });
+    assert.deepEqual([r.ok, r.did, r.left, r.frontStayed], [true, true, true, true], words(r));
+    assert.equal(await front(), "B");
+    r = await step({ text: "write on" });
+    assert.equal(r.frontStayed, true, words(r));
+    assert.equal(await front(), "B");
+
+    // The same during the way front: no more key, and the front isn't taken a second time.
+    await toA();
+    tell("when-B");
+    r = await step({ ways: ["front"], text: "front" });
+    assert.deepEqual([r.ok, r.reason, r.did, r.frontStayed, r.gaveBack], [false, "user_active", false, false, true], words(r));
+    assert.equal(await front(), "B");
+
+    // They go away while the window of the step is still on its way: it doesn't come at the first try.
+    // Then there is no second one, because that would throw them out of B.
+    await toA();
+    tell("refuse");
+    for (let i = 0; i < 40 && !said("refuses"); i++) await sleep(25);
+    assert.equal(said("refuses"), "True", "T won't come at the first try");
+    const began = Date.now();
+    r = await step({ ways: ["front"], text: "a second try" });
+    assert.deepEqual([r.ok, r.reason, r.did, r.frontStayed], [false, "user_active", false, true], words(r));
+    assert.equal(await front(), "B");
+    const order = since(began).map(([, who]) => who);
+    assert.ok(order.includes("B") && !order.includes("T"), `B came to the front, T never did: ${order}`);
+
+    // In the middle of a long text, and while the old one is marked but still there: no Backspace
+    // and no Enter lands in the window where they are now, and of the letters at most the one that
+    // was on its way in that moment. No call of Windows looks and sends in one.
+    const draft = async () => String(((await h.call({ mode: "look", window: other, most: 20, hidden: false, picture: null })).controls ?? []).find((c) => c.name === "Front draft")?.value);
+    for (const [when, text] of [["mid-B", "x".repeat(4000)], ["marked-B", "new words"]]) {
+      await toA();
+      const held = await draft();
+      assert.match(held, /^their own words/, when);
+      tell(when);
+      r = await step({ ways: ["front"], text });
+      assert.deepEqual([r.ok, r.reason, r.did, r.gaveBack], [false, "user_active", false, true], `${when}: ${words(r)}`);
+      assert.equal(await front(), "B", when);
+      const now = await draft();
+      assert.ok(now === held || (when === "mid-B" && now === `${held}x`), `${when}: B holds ${now.slice(0, 60)} (${now.length - held.length} letters more), ${words(r)}`);
+      if (now !== held) t.diagnostic("one letter was on its way when the user changed windows");
+    }
+
+    // Stop, in the middle of a long text and right after a short one: no further letter and no
+    // Enter (T would empty its field then), and the user's window is in front again, with its own
+    // words. Letters that T hasn't worked off by then are lost, so fewer can stand there than went out.
+    const stop = join(dir, "stop"), long = "y".repeat(4000), short = "nobody sends this";
+    for (const [way, text, at] of [["front", long, 41], ["front", short, short.length], ["own", short, short.length], ["direct", short, short.length]]) {
+      const what = `Stop at ${at} of ${text.length} letters with ${way}`;
+      await to("B");
+      const held = await draft();
+      put(join(dir, "stop-at"), String(at));
+      for (let i = 0; i < 80 && existsSync(join(dir, "stop-at")); i++) await sleep(25);
+      const pressed = existsSync(stop);
+      r = await step({ ways: [way], text, stop });
+      assert.equal(pressed, false, `${what}: not before`);
+      assert.deepEqual([r.ok, r.reason, r.did], [false, "stopped", false], `${what}: ${words(r)}`);
+      assert.equal(await front(), "B", what);
+      await sleep(300);
+      assert.equal(await draft(), held, `${what}: no letter for the user's window`);
+      rmSync(join(dir, "counted"), { force: true });
+      tell("count");
+      for (let i = 0; i < 200 && !said("counted"); i++) await sleep(25);
+      const there = Number(said("counted")), sent = /(\d+) of 4000 letters were sent/.exec(String(r.detail))?.[1];
+      if (text === long) assert.ok(at <= there && there <= Number(sent) && Number(sent) < 4000, `${what}: ${there} letters stand there, ${words(r)}`);
+      else assert.equal(there, text.length, `${what}: the text stands there, so there was no Enter; ${words(r)}`);
+      rmSync(stop, { force: true });
+    }
+
+    // And while a program starts.
+    let at = await toA();
+    setTimeout(() => tell("go-B"), 900);
+    r = await h.call({ mode: "open", program: "charmap", args: [], target: "", waitMs: 8000 }, 20000);
+    try { process.kill(Number(String(r.window).split(":")[2])); } catch {}
+    assert.equal(r.ok, true, words(r));
+    assert.equal(await front(), "B");
+    if (since(at).some(([, who]) => who !== "A" && who !== "B" && who !== "")) assert.equal(r.frontStayed, false, "charmap came to the front, and the answer says so");
+
+    // A program that comes forward by itself goes back within 0.3 seconds: at once on Enter while
+    // the user types in A (letters are no click), and 0.7 seconds after Enter. When they have gone
+    // to B meanwhile, B comes back, not the window from the start.
+    for (const [jump, home] of [["jump now", "A"], ["jump late", "A"], ["go to B, then jump late", "B"]]) {
+      at = await toA();
+      if (jump === "jump now") tell("keys");
+      r = await step({ text: jump });
+      await sleep(400);
+      rmSync(join(dir, "keys"), { force: true });
+      assert.deepEqual([r.ok, r.did, r.left, r.frontStayed], [true, true, true, false], `${jump}: ${words(r)}`);
+      assert.equal(await front(), home, jump);
+      assert.ok(stood(at) > 0 && stood(at) <= 300, `${jump}: it stood in front for ${stood(at)} ms`);
+    }
+
+    // No field and no text: the window stands in front that long and goes back. No key, no click.
+    at = await toA();
+    r = await step({ control: null, clear: false, enter: false, ways: ["front"], seeMs: 900 });
+    assert.deepEqual([r.ok, r.did, r.way, r.frontStayed, r.gaveBack], [true, true, "front", false, true], words(r));
+    assert.equal(await front(), "A");
+    assert.ok(stood(at) >= 850 && stood(at) < 1700, `it stood in front for ${stood(at)} ms`);
+
+    // They click into the very window where the step writes. It stays in front, nobody throws them
+    // out. It is a real click, on my own window under the pointer: only while nobody is at the PC.
+    await toA();
+    let idle = 0;
+    for (let i = 0; i < 3 && !(idle >= 5000); i++) { if (i) await sleep(5100 - Math.min(5000, idle)); rmSync(join(dir, "idle"), { force: true }); tell("under"); await sleep(300); idle = Number(said("idle")); }
+    if (!(idle >= 5000)) t.diagnostic("the click into the step's window was left out: somebody is at the PC");
+    else {
+      assert.equal(await front(), "A");
+      r = await step({ text: "come in", seeMs: 1500 });
+      const [when, hit] = said("clicked").split(" ");
+      assert.equal(hit, "True", "the click hit the window");
+      await sleep(1300);
+      assert.equal(await front(), "T", words(r));
+      assert.deepEqual(since(Number(when)).filter(([, who]) => who === "A" || who === "B"), [], "nobody threw the user out");
+      assert.equal(r.frontStayed, true, words(r));
+      assert.ok(r.did || r.reason === "user_active", words(r));
+    }
+    tell("home");
+    await sleep(200);
+  });
 
   test("SW20-01 windows live: helper protocol, look, password hidden, direct and own in covered window, accents, changed and stop", async (t) => {
     const root = mkdtempSync(join(tmpdir(), "sw20-win-"));
@@ -461,6 +836,18 @@ $form.TopMost = $true
     assert.ok(pass, "password field found");
     assert.equal(pass.secret, true);
     assert.equal(pass.value, null);
+    for (const ways of [["direct"], ["own"]]) {
+      const refused = await h.call({
+        mode: "step", window: win.window, do: "type",
+        control: { id: pass.id, role: pass.role, name: pass.name, place: pass.place },
+        text: "sw20 add", clear: true, enter: false, ways, quietMs: 1, waitQuietMs: 8000, seeMs: 1000,
+        from: null, pointer: null, stop: null, timeoutMs: 10000,
+      }, 25000);
+      assert.deepEqual([refused.ok, refused.reason, refused.did, refused.value, refused.detail], [false, "failed", false, null, "The field's text can't be read, so nothing was typed."], `${ways[0]}: ${JSON.stringify(refused).slice(0, 260)}`);
+    }
+    await sleep(200);
+    const changes = join(outDir, "form-events.txt");
+    assert.doesNotMatch(existsSync(changes) ? readFileSync(changes, "utf8") : "", /password:changed/, "the password field still holds its own text");
 
     // Picture of the window (covered by guard too).
     const picPath = join(root, "pic.png");
@@ -1077,9 +1464,9 @@ for ($i = 0; $i -lt 2000; $i++) {
     const typeField = async (ways, text, clear) => h.call({
       mode: "step", window: win.window, do: "type",
       control: { id: field.id, role: field.role, name: field.name, place: field.place },
-      text, clear, enter: false, ways, quietMs: 1, waitQuietMs: 8000, seeMs: 2500,
-      from: null, pointer: null, stop: null, timeoutMs: 15000,
-    }, 25000);
+      text, clear, enter: false, ways, quietMs: 1, waitQuietMs: 8000, seeMs: 6000,
+      from: null, pointer: null, stop: null, timeoutMs: 30000,
+    }, 40000);
     for (const ways of [["own"], ["direct"], ["front"], ["own", "direct", "front"]]) {
       const fresh = ((await look()).controls ?? []).find((c) => c.id === field.id) ?? field;
       field = fresh;
@@ -1204,7 +1591,7 @@ $form.Controls.Add($tb)
     assert.equal(webField?.value, "half written web text more", "web: the look after typing gives the draft with the new words");
   });
 
-  test("SW20-01 windows live: a covered WorkBuddy look draws its page first, reads the fresh box by MSAA and puts the window back", async (t) => {
+  test("SW20-01 windows live: a covered WorkBuddy look draws its page first, reads the fresh box by MSAA and puts the window back", { skip: noWorkBuddy }, async (t) => {
     const hangLog = join(homedir(), ".workbuddy-ai", "logs", "Diagnostics", "main-hang.log");
     const beforeLog = existsSync(hangLog) ? readFileSync(hangLog, "utf8") : "";
     const root = mkdtempSync(join(tmpdir(), "sw20-win-wbcov-"));
@@ -1258,7 +1645,7 @@ $form.ShowInTaskbar = $false
     assert.equal(afterLog, beforeLog, "main-hang.log got a new line");
   });
 
-  test("SW20-01 windows live: WorkBuddy look uses the inner page and answers within 5 seconds", async (t) => {
+  test("SW20-01 windows live: WorkBuddy look uses the inner page and answers within 5 seconds", { skip: noWorkBuddy }, async (t) => {
     const hangLog = join(homedir(), ".workbuddy-ai", "logs", "Diagnostics", "main-hang.log");
     const beforeLog = existsSync(hangLog) ? readFileSync(hangLog, "utf8") : "";
     const root = mkdtempSync(join(tmpdir(), "sw20-win-wb-"));
@@ -1339,13 +1726,13 @@ $form.ShowInTaskbar = $false
     t.after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch {} });
     const html = put(join(root, "pic.html"), `<!doctype html>
 <html><head><meta charset="utf-8"><title>SW20 Picture Page</title>
-<style>body{font:20px system-ui,sans-serif;margin:0;padding:24px;color:#111;background:#fff} input{font:20px system-ui;width:520px;padding:6px}#shown{margin-top:40px;font-size:38px;font-weight:700;color:#123456}</style></head>
+<style>body{font:20px system-ui,sans-serif;margin:0;padding:24px;color:#111;background:#fff} input{font:20px system-ui;width:520px;padding:6px}#shown{margin-top:40px;height:420px;font-size:38px;font-weight:700;color:#fff;background:#b3261e}#shown.new{background:#146c2e}</style></head>
 <body><h1>Picture page</h1>
 <label for="note">Note</label><input id="note" autocomplete="off">
 <div id="shown">OLD PICTURE</div>
 <script>
  const note = document.getElementById("note");
- note.addEventListener("input", () => { document.getElementById("shown").textContent = "SHOWN " + note.value; document.title = "SW20 Picture Page " + note.value; });
+ note.addEventListener("input", () => { const s = document.getElementById("shown"); s.textContent = "SHOWN " + note.value; s.className = "new"; document.title = "SW20 Picture Page " + note.value; });
 </script></body></html>`);
     const coverFile = put(join(root, "cover.ps1"), `
 Add-Type -AssemblyName System.Windows.Forms
@@ -1384,7 +1771,11 @@ $form.ShowInTaskbar = $false
     assert.equal(opened.ok, true, `open: ${opened.reason} ${opened.detail}`);
     assert.equal(opened.frontStayed, true, "the cover stayed in front while the page opened");
     const page = opened.window;
-    t.after(() => { try { spawnSync("taskkill.exe", ["/PID", String(page).split(":")[2], "/T", "/F"], { timeout: 8000 }); } catch {} });
+    const picTag = root.split(/[/\\]/).at(-1);
+    t.after(() => {
+      try { spawnSync("taskkill.exe", ["/PID", String(page).split(":")[2], "/T", "/F"], { timeout: 8000 }); } catch {}
+      try { spawnSync("powershell.exe", ["-NoProfile", "-Command", `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${picTag}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`], { timeout: 12000 }); } catch {}
+    });
     await coverCheck(h, coverWin.window, page);
     const titleNow = async () => String(((await h.call({ mode: "windows" })).windows ?? []).find((w) => String(w.window) === String(page))?.title ?? "");
     const lookPage = async (picture = null) => h.call({ mode: "look", window: page, most: 120, hidden: false, picture });
@@ -1422,10 +1813,12 @@ $form.ShowInTaskbar = $false
     const hasPicture = Boolean(picLook.picture) && existsSync(coveredPic);
     if (!hasPicture) {
       console.log("SW20-01 live: the covered page's picture was left out: " + detail);
-      assert.ok(detail.includes("The window is covered, so a picture would be old."), `no old picture without a word: picture=${JSON.stringify(picLook.picture)} detail=${detail}`);
+      assert.match(detail, /The (window is covered|monitor is off), so a picture would be old\./, `no old picture without a word: picture=${JSON.stringify(picLook.picture)}`);
     } else {
       assert.ok(picLook.picture.width > 0 && picLook.picture.height > 0);
-      // Fresh means: the same pixels as the page when it is in front and freshly painted.
+      // Fresh means: the same pixels as the page when it is in front and freshly painted. There the
+      // field may have a ring around it that no covered window has: half a point in a hundred. In an
+      // old picture the big block below it is still red, a third of all points.
       bringFront(page);
       await sleep(1200);
       const refPic = join(root, "front.png");
@@ -1448,37 +1841,274 @@ Write-Output ("$diff $total")
       const diff = Number(m[1]), total = Number(m[2]);
       assert.ok(total > 1000, "picture compare sampled pixels");
       console.log(`SW20-01 live: the covered page's picture was drawn fresh (differing samples ${diff} of ${total} against the front-taken picture)`);
-      assert.ok(diff * 500 <= total, `the covered picture is fresh (differing samples ${diff} of ${total}; an old frame differs far more)`);
+      assert.ok(diff * 50 <= total, `the covered picture is fresh (differing samples ${diff} of ${total}; an old frame differs in a third)`);
+    }
+
+    if (detail.includes("The monitor is off")) return;
+
+    // For a picture of a covered page the window is lifted for a moment, where nobody sees it. A
+    // page that stands beside the user's window can be seen, and it paints by itself: not one
+    // look may find its window changed.
+    const watchFile = put(join(root, "watch.ps1"), `
+Add-Type @"
+using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
+public class SW20Watch {
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+  public static string Look(IntPtr h, int ms) {
+    R a, b; GetWindowRect(h, out a); int style = GetWindowLong(h, -20), touched = 0, looks = 0; Stopwatch w = Stopwatch.StartNew();
+    Console.Out.WriteLine("watching"); Console.Out.Flush();
+    while (w.ElapsedMilliseconds < ms) { looks++; GetWindowRect(h, out b); if (GetWindowLong(h, -20) != style || b.L != a.L || b.T != a.T) touched++; Thread.Sleep(1); }
+    return "touched " + touched + " of " + looks;
+  }
+}
+"@
+[SW20Watch]::Look([IntPtr][long]$args[0], 3000)
+`);
+    const touchedBy = (job) => new Promise((resolve, reject) => {
+      const kid = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", watchFile, String(page).split(":")[1]], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+      let text = "", answer = null;
+      kid.stdout.on("data", (d) => { text += d; if (!answer && text.includes("watching")) answer = job(); });
+      kid.on("close", async () => { try { resolve([Number(/touched (\d+)/.exec(text)[1]), await answer]); } catch (error) { reject(error); } });
+    });
+    bringFront(coverWin.window);
+    await sleep(900);
+    const [lifted] = await touchedBy(() => lookPage(join(root, "again.png")));
+    assert.ok(lifted > 0, "the watcher sees a covered window being lifted");
+    const beside = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.Text = 'SW20 Beside'; $f.StartPosition = 'Manual'; $f.Left = 0; $f.Top = 0; $f.Width = 260; $f.Height = 160; [System.Windows.Forms.Application]::Run($f)"], { stdio: "ignore" });
+    t.after(() => { try { beside.kill(); } catch {} });
+    const besideWin = await findWin((w) => w.title === "SW20 Beside");
+    assert.ok(besideWin, "the small window is listed");
+    bringFront(page);
+    cover.kill();
+    bringFront(besideWin.window);
+    await sleep(1200);
+    assert.equal(Boolean((await findWin((w) => w.title === "SW20 Beside")).inFront), true, "the user is in the small window");
+    const [touched, besideLook] = await touchedBy(() => lookPage(join(root, "beside.png")));
+    assert.equal(besideLook.ok, true, `picture beside: ${besideLook.reason} ${besideLook.detail}`);
+    assert.ok(besideLook.picture && existsSync(join(root, "beside.png")), "its picture is there");
+    assert.equal(touched, 0, "nobody touched the window that can be seen");
+  });
+
+  test("SW20-01 windows live: a page under a window that is always on top is drawn too, and a look puts it back exactly where it was", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-row-"));
+    t.after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch {} });
+    const html = put(join(root, "form.html"), readFileSync(new URL("./skywake-form.html", import.meta.url), "utf8").replace(/<title>[^<]*<\/title>/, `<title>SW20 Row Page</title>
+<script>let frames = 0; (function draw() { if (++frames === 3) document.title += " drawn"; else requestAnimationFrame(draw); })();</script>`));
+    const threeFile = put(join(root, "three.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+function Small([string]$name) { $f = New-Object System.Windows.Forms.Form; $f.Text = $name; $f.StartPosition = 'Manual'; $f.Left = 60; $f.Top = 60; $f.Width = 300; $f.Height = 200; $f.Show(); $f }
+$over = Small 'SW20 Row Over'; $under = Small 'SW20 Row Under'; $dialog = Small 'SW20 Row Dialog'
+$cover = New-Object System.Windows.Forms.Form
+$cover.Text = 'SW20 Row Cover'; $cover.WindowState = 'Maximized'; $cover.TopMost = $true
+[System.Windows.Forms.Application]::Run($cover)
+`);
+    const rowFile = put(join(root, "row.ps1"), `
+param([string]$do, [long]$a, [long]$b, [long]$c, [long]$d, [string]$again)
+Add-Type @"
+using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
+public class SW20Row {
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
+  [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint k, byte a, uint f);
+  [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr h, out uint k, out byte a, out uint f);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int he, uint f);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);
+  [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetOwner(IntPtr h, int i, IntPtr owner);
+  static int Style(IntPtr h) { return GetWindowLong(h, -20); }
+  static int Alpha(IntPtr h) { uint k, f; byte a; return (Style(h) & 0x80000) == 0 ? 255 : GetLayeredWindowAttributes(h, out k, out a, out f) ? a : -1; }
+  static bool Above(IntPtr a, IntPtr b) { for (IntPtr w = a; w != IntPtr.Zero; w = GetWindow(w, 2)) if (w == b) return true; return false; }
+  public static void Behind(long h, long after) { SetWindowPos((IntPtr)h, (IntPtr)after, 0, 0, 0, 0, 0x13); }
+  // Always on top or not. Windows may say yes and leave the window as it is, so look.
+  public static bool OnTop(long w, bool on) { IntPtr h = (IntPtr)w; SetWindowPos(h, (IntPtr)(on ? -1 : -2), 0, 0, 0, 0, 0x213); return ((Style(h) & 8) != 0) == on; }
+  public static void SeeThrough(long h, long a) { SetWindowLong((IntPtr)h, -20, Style((IntPtr)h) | 0x80000); SetLayeredWindowAttributes((IntPtr)h, 0, (byte)a, 2); }
+  public static void BelongsTo(long h, long owner) { SetOwner((IntPtr)h, -8, (IntPtr)owner); }
+  public static string Say(long w) { IntPtr h = (IntPtr)w; return "alpha " + Alpha(h) + ((Style(h) & 0x20) != 0 ? ", clicks go through" : "") + ((Style(h) & 8) != 0 ? ", always on top" : ""); }
+  public static string Watch(long page, long cover, long ms, long dialog, bool again) {
+    IntPtr p = (IntPtr)page, c = (IntPtr)cover, d = (IntPtr)dialog; int up = 0, seen = 0, covered = 0; Stopwatch w = Stopwatch.StartNew();
+    Console.Out.WriteLine("watching"); Console.Out.Flush();
+    while (w.ElapsedMilliseconds < ms) { bool solid = Alpha(p) != 1; if (Above(p, c)) { if (solid && Alpha(p) != 1) seen++; else up++; if (again) { SetWindowPos(c, (IntPtr)(-1), 0, 0, 0, 0, 0x213); if (Above(c, p)) { again = false; covered++; } } } if (Above(d, c)) seen++; if (!again) Thread.Sleep(1); }
+    return "up " + up + " seen " + seen + " covered again " + covered;
+  }
+}
+"@
+switch ($do) {
+  'row' { [SW20Row]::Behind($b, $a); [SW20Row]::Behind($c, $b); 'ok' }
+  'behind' { [SW20Row]::Behind($a, $b); 'ok' }
+  'ontop' { if ([SW20Row]::OnTop($a, $true)) { 'ok' } else { 'it stays down' } }
+  'ordinary' { if ([SW20Row]::OnTop($a, $false)) { 'ok' } else { 'it stays up' } }
+  'seethrough' { [SW20Row]::SeeThrough($a, $b); 'ok' }
+  'belongs' { [SW20Row]::BelongsTo($a, $b); 'ok' }
+  'say' { [SW20Row]::Say($a) }
+  'watch' { [SW20Row]::Watch($a, $b, $c, $d, ($again -eq 'again')) }
+}
+`);
+    const row = (...args) => String(spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", rowFile, ...args.map(String)], { encoding: "utf8", timeout: 15000, windowsHide: true }).stdout ?? "").trim();
+    const set = (...args) => assert.equal(row(...args), "ok", `the set-up "${args[0]}" worked`);
+    const three = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", threeFile], { stdio: "ignore" });
+    t.after(() => { try { three.kill(); } catch {} });
+    const h = startHelper();
+    t.after(() => h.close());
+    const list = async () => (await h.call({ mode: "windows" })).windows ?? [];
+    const find = async (title) => {
+      for (let i = 0; i < 60; i++) { const w = (await list()).find((x) => (x.title ?? "").startsWith(title)); if (w) return w.window; await sleep(250); }
+      return assert.fail(`${title} is not listed`);
+    };
+    const hwnd = (token) => String(token).split(":")[1];
+    const [cover, over, under, dialog] = [await find("SW20 Row Cover"), await find("SW20 Row Over"), await find("SW20 Row Under"), await find("SW20 Row Dialog")];
+    bringFront(cover);
+    await sleep(600);
+    // Covered from its first moment, by a window that is always on top. At full size its program
+    // takes the front for a blink and loses it again: then its window may not come up by itself.
+    const opened = await h.call({
+      mode: "open", program: "msedge",
+      args: ["--app=" + pathToFileURL(html).href, "--user-data-dir=" + join(root, "edge-profile"), "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-features=Translate,msEdgeSync,msEdgeWelcomePage", "--start-maximized"],
+      target: "", waitMs: 15000,
+    }, 25000);
+    assert.equal(opened.ok, true, `open: ${opened.reason} ${opened.detail}`);
+    const page = opened.window, tag = root.split(/[/\\]/).at(-1);
+    t.after(() => {
+      try { spawnSync("taskkill.exe", ["/PID", String(page).split(":")[2], "/T", "/F"], { timeout: 8000 }); } catch {}
+      try { spawnSync("powershell.exe", ["-NoProfile", "-Command", `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${tag}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 800`], { timeout: 12000 }); } catch {}
+    });
+    const look = (picture = null) => h.call({ mode: "look", window: page, most: 80, hidden: false, picture });
+    const title = (await list()).find((w) => w.window === page)?.title ?? "", first = await look(join(root, "first.png"));
+    const dark = (seen) => String(seen.detail).includes("The monitor is off"); // then no page draws
+    if (dark(first)) return;
+    assert.match(title, /drawn/, "open waited until the page was drawn, under a window that is always on top");
+    assert.ok((first.controls ?? []).some((c) => c.role === "field" && c.key), "the first look finds the page's fields");
+    assert.equal(row("say", hwnd(page)), "alpha 255", "after open it is an ordinary window again");
+
+    const names = new Map([[cover, "cover"], [over, "over"], [page, "page"], [under, "under"]]);
+    const order = async () => (await list()).filter((w) => names.has(w.window)).map((w) => names.get(w.window)).join(" ");
+    let n = 0;
+    const same = async (what, wanted, again = "") => {
+      assert.equal(await order(), wanted, `${what}: the row before the look`);
+      const watch = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", rowFile, "watch", hwnd(page), hwnd(cover), "2800", hwnd(dialog), again], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+      let text = "";
+      const closed = new Promise((resolve) => watch.on("close", resolve));
+      await new Promise((resolve) => { watch.stdout.on("data", (d) => { text += d; if (text.includes("watching")) resolve(); }); watch.on("close", resolve); });
+      const seen = await look(join(root, `row-${++n}.png`));
+      assert.equal(seen.ok, true, `${what}: ${seen.reason} ${seen.detail}`);
+      if (dark(seen)) return false;
+      assert.ok(seen.picture, `${what}: its picture is there (${seen.detail})`);
+      assert.equal(await order(), wanted, `${what}: every window stands where it stood`);
+      await closed;
+      const [, up, bare, once] = /up (\d+) seen (\d+) covered again (\d+)/.exec(text) ?? assert.fail(`the watcher said: ${text}`);
+      assert.ok(Number(up) > 0, `${what}: it was above the cover for a moment`);
+      assert.equal(Number(once), again ? 1 : 0, `${what}: the cover came over it once more`);
+      assert.equal(Number(bare), 0, `${what}: nobody could see it there`);
+      return true;
+    };
+    set("row", hwnd(over), hwnd(page), hwnd(under));
+    if (!await same("under a window that is always on top", "cover over page under")) return;
+    // That window comes over the page again right after the lift, 0.03 seconds before the page draws.
+    // It draws all the same.
+    if (!await same("under a window that comes back over it", "cover over page under", "again")) return;
+    // The user's own front window can be covered like that too. (The list names the front one first.)
+    bringFront(page);
+    await sleep(500);
+    if (!await same("the front window under one that is always on top", "page cover over under")) return;
+    set("ordinary", hwnd(cover));
+    bringFront(cover);
+    set("row", hwnd(over), hwnd(page), hwnd(under));
+    if (!await same("under an ordinary window", "cover over page under")) return;
+    // A see-through window stays as see-through as its user wants it.
+    set("seethrough", hwnd(page), 200);
+    if (!await same("a see-through window", "cover over page under")) return;
+    assert.equal(row("say", hwnd(page)), "alpha 200", "as see-through as before");
+    // And one that the user wants always on top stays on top.
+    set("ontop", hwnd(page));
+    set("ontop", hwnd(cover));
+    if (!await same("a page that is always on top itself", "cover page over under")) return;
+    assert.equal(row("say", hwnd(page)), "alpha 200, always on top");
+    // A dialog that belongs to the page stays down. (Only here at the end: a common owner ties two programs together.)
+    set("ordinary", hwnd(page));
+    set("belongs", hwnd(dialog), hwnd(page));
+    set("row", hwnd(over), hwnd(page), hwnd(under));
+    names.set(dialog, "dialog");
+    await same("a page with an open dialog", "cover over dialog page under");
+  });
+
+  test("SW20-01 windows live: a program that takes no letters keeps the user's own words, also when ours are the same", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-deaf-"));
+    t.after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch {} });
+    const html = put(join(root, "deaf.html"), `<!doctype html>
+<html><head><meta charset="utf-8"><title>SW20 Deaf Page</title></head>
+<body style="font:18px system-ui,sans-serif;padding:24px">
+<label for="note">Note</label><input id="note" autocomplete="off" value="say hello" style="font:18px system-ui;width:340px;padding:6px">
+<script>
+ const note = document.getElementById("note");
+ note.addEventListener("beforeinput", (e) => { if (e.inputType.startsWith("insert")) e.preventDefault(); });
+</script></body></html>`);
+    const h = startHelper();
+    t.after(() => h.close());
+    const opened = await h.call({
+      mode: "open", program: "msedge",
+      args: ["--app=" + pathToFileURL(html).href, "--user-data-dir=" + join(root, "edge-profile"), "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-features=Translate,msEdgeSync,msEdgeWelcomePage"],
+      target: "", waitMs: 15000,
+    }, 25000);
+    assert.equal(opened.ok, true, `open: ${opened.reason} ${opened.detail}`);
+    const tag = root.split(/[/\\]/).at(-1);
+    t.after(() => {
+      try { spawnSync("taskkill.exe", ["/PID", String(opened.window).split(":")[2], "/T", "/F"], { timeout: 8000 }); } catch {}
+      try { spawnSync("powershell.exe", ["-NoProfile", "-Command", `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${tag}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 800`], { timeout: 12000 }); } catch {}
+    });
+    const note = async () => {
+      for (let i = 0; i < 20; i++) {
+        const seen = await h.call({ mode: "look", window: opened.window, most: 60, hidden: false, picture: null });
+        const c = (seen.controls ?? []).find((x) => x.role === "field" && x.name === "Note");
+        if (c) return c;
+        await sleep(300);
+      }
+      return null;
+    };
+    assert.equal((await note())?.value, "say hello", "the user's words stand there");
+    for (const [way, enter] of [["own", false], ["own", true], ["front", true], ["front", false]]) {
+      const field = await note();
+      const a = await h.call({
+        mode: "step", window: opened.window, do: "type", control: { id: field.id, role: field.role, name: field.name, place: field.place },
+        text: "hello", clear: false, enter, ways: [way], quietMs: 1, waitQuietMs: 8000, seeMs: 1500,
+        from: null, pointer: null, stop: null, timeoutMs: 15000,
+      }, 25000);
+      assert.equal(a.did, false, `${way} enter ${enter}: ${JSON.stringify(a)}`);
+      assert.equal((await note())?.value, "say hello", `${way} enter ${enter}: not one letter of the user's is gone`);
     }
   });
 
-  test("SW20-01 windows live: an unread (password) field is never cleared or typed into, own or front, with or without clear", async (t) => {
+  test("SW20-01 windows live: an unread (password) field is never cleared or typed into, with any way, with or without clear", async (t) => {
+    // The password field of a web page. The classic one of Windows is tried in the test form above.
+    const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    assert.equal(existsSync(edge), true, "Edge is installed");
     const root = mkdtempSync(join(tmpdir(), "sw20-win-unread-"));
-    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-    const seenFile = join(root, "secret.txt");
-    const formFile = put(join(root, "unread.ps1"), `
-Add-Type -AssemblyName System.Windows.Forms
-$out = $env:SW20_OUT
-$form = New-Object System.Windows.Forms.Form
-$form.Text = 'SW20 Unread Form'
-$form.Width = 420; $form.Height = 160
-$form.StartPosition = 'Manual'
-$form.Location = New-Object System.Drawing.Point(700, 140)
-$pw = New-Object System.Windows.Forms.TextBox
-$pw.Name = 'secret'; $pw.AccessibleName = 'Secret note'; $pw.UseSystemPasswordChar = $true
-$pw.Width = 320; $pw.Location = New-Object System.Drawing.Point(20, 30)
-$pw.Text = 'secret-6'
-$pw.Add_TextChanged({ try { Set-Content -LiteralPath (Join-Path $out 'secret.txt') -Value ('[' + $pw.Text + ']') -Encoding UTF8 } catch {} })
-Set-Content -LiteralPath (Join-Path $out 'secret.txt') -Value ('[' + $pw.Text + ']') -Encoding UTF8
-$form.Controls.Add($pw)
-[System.Windows.Forms.Application]::Run($form)
-`);
-    const form = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", formFile], { stdio: "ignore", env: { ...process.env, SW20_OUT: root } });
-    t.after(() => { try { form.kill(); } catch {} });
+    t.after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch {} });
+    const html = put(join(root, "unread.html"), `<!doctype html>
+<html><head><meta charset="utf-8"><title>SW20 Unread Page</title></head>
+<body style="font:18px system-ui,sans-serif;padding:24px">
+<label for="pw">Password</label><input id="pw" type="password" autocomplete="off" value="secret-6" style="font:18px system-ui;width:340px;padding:6px">
+<script>
+ const pw = document.getElementById("pw");
+ pw.addEventListener("input", () => { document.title = "SW20 Unread Page " + pw.value; });
+</script></body></html>`);
+    const profile = join(root, "edge-profile");
+    mkdirSync(profile, { recursive: true });
+    const browser = spawn(edge, [
+      "--app=" + pathToFileURL(html).href, "--user-data-dir=" + profile,
+      "--no-first-run", "--no-default-browser-check", "--disable-sync",
+      "--disable-extensions", "--disable-background-networking",
+      "--disable-component-update", "--disable-default-apps",
+      "--disable-features=Translate,msEdgeSync,msEdgeWelcomePage",
+    ], { stdio: "ignore" });
+    const unreadTag = root.split(/[/\\]/).at(-1);
+    t.after(() => {
+      try { spawnSync("taskkill.exe", ["/PID", String(browser.pid), "/T", "/F"], { timeout: 8000 }); } catch {}
+      try { spawnSync("powershell.exe", ["-NoProfile", "-Command", `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${unreadTag}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`], { timeout: 12000 }); } catch {}
+    });
     const h = startHelper();
     t.after(() => h.close());
     const findWin = async (pred) => {
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 80; i++) {
         const ws = await h.call({ mode: "windows" });
         const win = (ws.windows ?? []).find(pred);
         if (win) return win;
@@ -1486,17 +2116,20 @@ $form.Controls.Add($pw)
       }
       return null;
     };
-    const win = await findWin((w) => (w.title ?? "") === "SW20 Unread Form");
-    assert.ok(win, "the form window is listed");
-    const seen = await h.call({ mode: "look", window: win.window, most: 120, hidden: false, picture: null }, 12000);
-    assert.equal(seen.ok, true, `${seen.reason} ${seen.detail}`);
-    const field = (seen.controls ?? []).find((c) => c.role === "field" && c.name === "Secret note");
-    assert.ok(field, "the password field is listed: " + (seen.controls ?? []).map((c) => c.role + ":" + c.name).join(", ").slice(0, 300));
+    const win = await findWin((w) => (w.title ?? "").startsWith("SW20 Unread Page"));
+    assert.ok(win, "the page window is listed");
+    const titleNow = async () => String(((await h.call({ mode: "windows" })).windows ?? []).find((w) => w.window === win.window)?.title ?? "");
+    let field = null;
+    for (let i = 0; i < 10 && !field; i++) {
+      const seen = await h.call({ mode: "look", window: win.window, most: 120, hidden: false, picture: null }, 12000);
+      field = (seen.controls ?? []).find((c) => c.role === "field" && c.name === "Password");
+      if (!field) await sleep(500);
+    }
+    assert.ok(field, "the password field is listed");
     assert.equal(field.secret, true, "the field is a secret one");
     assert.equal(field.value, null, "its text is hidden");
-    const holds = () => readFileSync(seenFile, "utf8").replace(/^\uFEFF/, "").trim();
-    assert.equal(holds(), "[secret-6]", "the field holds its own text to begin with");
-    for (const ways of [["own"], ["front"]]) {
+    assert.equal(await titleNow(), "SW20 Unread Page", "the page's title shows its password untouched to begin with");
+    for (const ways of [["direct"], ["own"], ["front"]]) {
       for (const clear of [true, false]) {
         const r = await h.call({
           mode: "step", window: win.window, do: "type",
@@ -1509,70 +2142,102 @@ $form.Controls.Add($pw)
         assert.equal(r.did, false, `${ways[0]} clear=${clear}`);
         assert.equal(r.value, null, `${ways[0]} clear=${clear}`);
         assert.equal(r.detail, "The field's text can't be read, so nothing was typed.", `${ways[0]} clear=${clear}`);
-        await sleep(250);
-        assert.equal(holds(), "[secret-6]", `${ways[0]} clear=${clear}: the password field still holds its own text`);
+        await sleep(300);
+        assert.equal(await titleNow(), "SW20 Unread Page", `${ways[0]} clear=${clear}: the password field still holds its own text (no input event)`);
       }
     }
   });
 
-  test("SW20-01 windows live: a stop file in the middle of a WorkBuddy line keeps reason stopped and says what was typed so far", async (t) => {
+  // Works in WorkBuddy's own chat box, behind the user's window. Nothing is ever sent. Its page
+  // draws every letter anew, so a line shows up late, and only real keys empty the box. Whatever
+  // happens, the box is empty again afterwards, or the test is red. Words of the user stay there.
+  const inWorkBuddysBox = async (work) => {
+    const h = startHelper();
+    try {
+      let wb = null;
+      for (let i = 0; i < 60 && !wb; i++) {
+        wb = ((await h.call({ mode: "windows" })).windows ?? []).find((w) => /workbuddy/i.test(w.program ?? "") && /WorkBuddy/i.test(w.title ?? "") && !w.minimised) ?? null;
+        if (!wb) await sleep(250);
+      }
+      assert.ok(wb, "WorkBuddy window listed");
+      const box = async () => {
+        const l = await h.call({ mode: "look", window: wb.window, most: 400, hidden: true, picture: null }, 20000);
+        assert.equal(l.ok, true, `look: ${l.reason} ${l.detail}`);
+        const c = (l.controls ?? []).find((x) => x.role === "field" && !x.secret && x.hint === "Ask anything. Use @ to add context and / for skills and commands.");
+        assert.ok(c, "WorkBuddy chat box found");
+        return c;
+      };
+      const type = async (text, more = {}) => {
+        const c = await box();
+        return h.call({
+          mode: "step", window: wb.window, do: "type", control: { id: c.id, role: c.role, name: c.name, place: c.place },
+          text, clear: false, enter: false, ways: ["own"], quietMs: 1, waitQuietMs: 0, seeMs: 15000,
+          from: null, pointer: null, stop: null, timeoutMs: 30000, ...more,
+        }, 45000);
+      };
+      // Four looks in a row find nothing: then nothing is on its way any more.
+      const empty = async () => {
+        for (let i = 0, quiet = 0; i < 40; i++) {
+          const now = (await box()).value;
+          quiet = now === "" ? quiet + 1 : 0;
+          if (quiet === 4) return;
+          if (now) {
+            assert.match(now, /^(?:sw20 [a-z ]+)+$/, `somebody else writes in WorkBuddy's box (${now.length} letters), so it stays as it is`);
+            await type("", { clear: true, ways: ["front"], waitQuietMs: 5000, seeMs: 2500, timeoutMs: 15000 });
+          }
+          await sleep(700);
+        }
+        assert.fail("WorkBuddy's chat box is empty again");
+      };
+      assert.equal((await box()).value, "", "the chat box is empty before the test, so it may type");
+      let fault = null;
+      try { await work({ box, type, empty }); } catch (error) { fault = error; }
+      try { await empty(); } catch (error) { fault ??= error; }
+      if (fault) throw fault;
+    } finally {
+      await h.close();
+    }
+  };
+
+  test("SW20-01 windows live: WorkBuddy takes a line behind other windows and doesn't come forward, also right after it had the last real key", { skip: noWorkBuddy }, () => inWorkBuddysBox(async ({ type, empty }) => {
+    // Real keys empty the box after the first line. From then on Windows would let WorkBuddy come
+    // to the front by itself, as it would any program once nobody has touched the PC for 200 seconds.
+    for (const line of ["sw20 behind one", "sw20 behind two"]) {
+      const r = await type(line);
+      assert.deepEqual([r.ok, r.did, r.way, r.value, r.frontStayed], [true, true, "own", line, true], `${line}: ${JSON.stringify(r).slice(0, 300)}`);
+      await empty();
+    }
+  }));
+
+  test("SW20-01 windows live: a stop file in the middle of a WorkBuddy line keeps reason stopped and says what was typed so far", { skip: noWorkBuddy }, async (t) => {
     const root = mkdtempSync(join(tmpdir(), "sw20-win-wbstop-"));
     t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-    const stopFile = join(root, "stop");
-    const h = startHelper();
-    t.after(() => h.close());
-    const findWin = async (pred) => {
-      for (let i = 0; i < 60; i++) {
-        const ws = await h.call({ mode: "windows" });
-        const win = (ws.windows ?? []).find(pred);
-        if (win) return win;
-        await sleep(250);
+    const stop = join(root, "stop");
+    await inWorkBuddysBox(async ({ box, type }) => {
+      // Far too long to end before Stop comes: a letter takes 0.8 to 18 ms. Stop comes early, so
+      // that its page hasn't thousands of letters to draw. Before the first letter? Then once more, later.
+      const text = "sw20 stop " + "x".repeat(20000);
+      let detail = "", count = 0;
+      for (const wait of [1500, 2500, 4000, 8000]) {
+        const timer = setTimeout(() => { try { writeFileSync(stop, "x"); } catch {} }, wait);
+        const r = await type(text, { stop, seeMs: 1500 });
+        clearTimeout(timer);
+        rmSync(stop, { force: true });
+        assert.deepEqual([r.ok, r.reason, r.did, r.frontStayed], [false, "stopped", false, true], JSON.stringify(r).slice(0, 300));
+        detail = String(r.detail);
+        count = Number(/\((\d+) of 20010 letters\)/.exec(detail)?.[1] ?? 0);
+        if (count) break;
       }
-      return null;
-    };
-    const wb = await findWin((w) => /workbuddy/i.test(w.program ?? "") && /WorkBuddy/i.test(w.title ?? "") && !w.minimised);
-    assert.ok(wb, "WorkBuddy window listed");
-    const seen = await h.call({ mode: "look", window: wb.window, most: 200, hidden: false, picture: null }, 12000);
-    assert.equal(seen.ok, true, `${seen.reason} ${seen.detail}`);
-    const chat = (seen.controls ?? []).find((c) => c.role === "field" && !c.secret && c.hint === "Ask anything. Use @ to add context and / for skills and commands.");
-    assert.ok(chat, "WorkBuddy chat box found");
-    assert.equal(chat.value, "", "the chat box is empty before the stop test (so the test may type)");
-    const text = "sw20 stop " + "x".repeat(320);
-    // The stop file appears while the own way is still typing the line: it is checked at every
-    // chunk of 40 letters.
-    const timer = setTimeout(() => { try { writeFileSync(stopFile, "x"); } catch {} }, 250);
-    const stopped = await h.call({
-      mode: "step", window: wb.window, do: "type",
-      control: { id: chat.id, role: chat.role, name: chat.name, place: chat.place },
-      text, clear: false, enter: false, ways: ["own"], quietMs: 1, waitQuietMs: 0, seeMs: 1500,
-      from: null, pointer: null, stop: stopFile, timeoutMs: 15000,
-    }, 25000);
-    clearTimeout(timer);
-    try {
-      assert.equal(stopped.ok, false, JSON.stringify(stopped).slice(0, 300));
-      assert.equal(stopped.reason, "stopped", JSON.stringify(stopped).slice(0, 300));
-      const detail = String(stopped.detail);
-      assert.match(detail, /typed so far: "/, "the detail says what was typed so far: " + detail);
-      const m = /\((\d+) of (\d+) letters\)/.exec(detail);
-      assert.ok(m, "the detail counts the letters typed: " + detail);
-      const typedCount = Number(m[1]);
-      assert.ok(typedCount > 0 && typedCount < text.length, `stopped in the middle of the line (typed ${m[1]} of ${text.length})`);
-      const quoted = /typed so far: "([^"]*)"/.exec(detail);
-      assert.ok(quoted, "the detail quotes the letters typed so far");
-      assert.ok(text.startsWith(quoted[1]) && quoted[1].length > 0, "the quoted letters are the start of the line");
-    } finally {
-      try { rmSync(stopFile, { force: true }); } catch {}
-      // The stop left part of the line in the box: empty it again (front clear), and prove it.
-      await sleep(300);
-      const cleared = await h.call({
-        mode: "step", window: wb.window, do: "type",
-        control: { id: chat.id, role: chat.role, name: chat.name, place: chat.place },
-        text: "", clear: true, enter: false, ways: ["front"], quietMs: 1, waitQuietMs: 5000, seeMs: 2500,
-        from: null, pointer: null, stop: null, timeoutMs: 15000,
-      }, 25000);
-      assert.equal(cleared.ok, true, `cleanup clear: ${cleared.reason} ${cleared.detail}`);
-      assert.equal(cleared.value, "", "the chat box is empty again after the cleanup");
-    }
+      assert.ok(count > 0 && count < text.length, `stopped in the middle of the line: ${detail}`);
+      const quoted = /typed so far: "([^"]*?)(?:\.\.\.)?"/.exec(detail)?.[1] ?? "";
+      assert.ok(quoted && text.startsWith(quoted), `the detail quotes the letters typed so far: ${detail}`);
+      // Exactly the letters that it counts stand there in the end, and no more follow.
+      let there = "";
+      for (let i = 0; i < 80 && there.length < count; i++) { there = (await box()).value ?? ""; if (there.length < count) await sleep(400); }
+      await sleep(1500);
+      there = (await box()).value ?? "";
+      assert.equal(there, text.slice(0, count), `${count} letters went out, ${there.length} stand there`);
+    });
   });
 
   test("SW20-01 windows live: open shows the Edge page behind a maximised window 10 times", async (t) => {
