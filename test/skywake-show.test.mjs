@@ -69,13 +69,15 @@ test("table: VS Code keeps its box and claims nothing yet that shows it", () => 
 // ── p2: Codex ──────────────────────────────────────────────────────────────────
 const CODEX = TARGETS.codex;
 const codexBox = (value = "") => field("Work with Codex", [323, 758, 713, 40], value);
-/** A mark of this project in the column of the chat itself. Pretend: what such a mark looks like was not seen yet. */
+/** A control at the chat that names the project. It may be a word in one of the user's own chats: no proof. */
 const atTheChat = () => button(PROJECT, [323, 96, 110, 24]);
 /** The project in the list at the side of the window of ChatGPT. It names chats and projects alike. */
 const inTheSideList = () => button(PROJECT, [10, 300, 200, 28]);
+const OURS = "Fix the wake of Skywake";
+const PRIVATE = "A private chat about holidays";
 
-test("Codex: a chat of this project is found, and nothing is pressed", async () => {
-  const w = world([[codexBox(), button("New chat", [8, 45, 28, 28]), atTheChat()]], CODEX);
+test("Codex: a chat of this project is found by the records, and nothing is pressed", async () => {
+  const w = world([[codexBox(), button("New chat", [8, 45, 28, 28]), document(OURS)]], CODEX, CHATS);
   const out = await w.run();
   assert.ok(out?.box, "the chat box is there");
   assert.equal(out.box.name, "Work with Codex");
@@ -84,23 +86,27 @@ test("Codex: a chat of this project is found, and nothing is pressed", async () 
 });
 
 test("Codex: a private chat gives null and nothing is pressed", async () => {
-  const w = world([[codexBox(), button("New chat", [8, 45, 28, 28]), button("Show sidebar", [6, 4, 28, 28]), button("Dictate", [975, 806, 29, 28])]], CODEX);
+  const w = world([[codexBox(), document(PRIVATE), button("New chat", [8, 45, 28, 28]), button("Show sidebar", [6, 4, 28, 28]), button("Dictate", [975, 806, 29, 28])]], CODEX, CHATS);
   assert.equal(await w.run(), null);
   assert.equal(w.pressed.length, 0, "the sidebar is not opened to go looking: the window holds the user's own chats");
   assert.equal(w.looks, 0);
 });
 
-test("Codex: the project in the list at the side is no proof: null, and nothing is pressed", () => {
-  // The list at the side names the project while a private chat may be open.
-  assert.equal(isElsewhere([codexBox(), inTheSideList()], CODEX, PROJECT), true, "left of the chat's column counts for nothing");
-  assert.equal(isElsewhere([codexBox(), button(PROJECT, [50, 120, 120, 24])], CODEX, PROJECT), true, "also higher up, as long as it is left of the chat");
-  assert.equal(isElsewhere([codexBox(), atTheChat()], CODEX, PROJECT), false, "in the column of the chat itself it counts");
-  assert.equal(isElsewhere([codexBox(), { role: "text", name: PROJECT }], CODEX, PROJECT), true, "a control without a place counts for nothing");
-  assert.equal(isElsewhere([codexBox(), atTheChat()], CODEX, "shop"), true, "another project looks elsewhere");
+test("Codex: no name at the chat is proof, in the list at the side or in the chat's own column; only the document with the records", () => {
+  assert.equal(isElsewhere([codexBox(), document(OURS)], CODEX, PROJECT, CHATS), false, "the document names a chat of this folder");
+  assert.equal(isElsewhere([codexBox(), document(PRIVATE)], CODEX, PROJECT, CHATS), true, "the document names another chat");
+  assert.equal(isElsewhere([codexBox(), document(OURS)], CODEX, PROJECT, []), true, "no records: nothing is proven");
+  assert.equal(isElsewhere([codexBox(), document(OURS)], CODEX, PROJECT), true, "no records handed over at all");
+  assert.equal(isElsewhere([codexBox(), inTheSideList()], CODEX, PROJECT, []), true, "the project's name in the list at the side");
+  assert.equal(isElsewhere([codexBox(), atTheChat()], CODEX, PROJECT, []), true, "the project's name in the chat's own column is no proof either");
+  // Claude's case: a private chat is open, a text "thedelegator" stands in it, chats is [].
+  assert.equal(isElsewhere([codexBox(), document(PRIVATE), { role: "text", name: PROJECT, place: [400, 300, 120, 20], on: true }], CODEX, PROJECT, []), true);
+  assert.equal(isElsewhere([codexBox(), atTheChat(), document(PRIVATE)], CODEX, PROJECT, CHATS), true, "a name at the chat doesn't outrank the document");
+  assert.equal(isElsewhere([codexBox()], CODEX, PROJECT, CHATS), true, "no document: nowhere to read whose chat it is");
 });
 
 test("Codex: a chat of another project gives null and nothing is pressed", async () => {
-  const w = world([[codexBox(), button("Folder: shop", [323, 96, 110, 24])]], CODEX);
+  const w = world([[codexBox(), document("A chat of the shop folder"), button("Folder: shop", [323, 96, 110, 24])]], CODEX, CHATS);
   assert.equal(await w.run(), null);
   assert.equal(w.pressed.length, 0);
 });
@@ -115,8 +121,8 @@ test("Codex: a window that was just opened gets its chat after 8 seconds", async
     [button("New chat", [8, 45, 28, 28])],
     [button("New chat", [8, 45, 28, 28])],
     [button("New chat", [8, 45, 28, 28])],
-    [codexBox(), button("New chat", [8, 45, 28, 28]), atTheChat()],
-  ], CODEX);
+    [codexBox(), button("New chat", [8, 45, 28, 28]), document(OURS)],
+  ], CODEX, CHATS);
   const out = await w.run({ fresh: true });
   assert.ok(out?.box, "the chat box is there after 8 seconds");
   assert.equal(w.looks, 8);
