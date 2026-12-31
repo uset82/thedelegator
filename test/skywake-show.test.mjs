@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chatsOf, chatControl, evenName, openChatIs, openChatName } from "../lib/skywake/chats.mjs";
-import { findChatBox, headProject, isElsewhere, newestChat, pausedQueue, projectHead, questionIn, showControl, TARGETS, targetFor } from "../lib/skywake/targets.mjs";
+import { draftIn, findChatBox, headProject, isElsewhere, newestChat, pausedQueue, projectHead, questionIn, showControl, TARGETS, targetFor, windowOf } from "../lib/skywake/targets.mjs";
 import { showChat } from "../lib/skywake/show.mjs";
 
 const PROJECT = "thedelegator";
@@ -490,6 +490,56 @@ test("ZCode: a press that fails ends it", async () => {
   const w = world([zcodeChat("OMAI_Engine"), zcodeChat(PROJECT)], ZCODE);
   const out = await showChat({ found: seenByTheCore(zcodeChat("OMAI_Engine"), ZCODE), look: w.look, press: async () => ({ ok: false, reason: "no_way", detail: "It takes no press." }), target: ZCODE, project: PROJECT, pause: async () => {} });
   assert.equal(out, null);
+});
+
+// ── SW20-40: Kavun Code ───────────────────────────────────────────────────────
+// Seen in its real window on Windows on 31 December 2026. No chat's title stands here: the row under
+// the project and the head line are left out on purpose.
+const KAVUN = TARGETS.kavun;
+const kavunWindow = (value = "") => [
+  button("New chat Ctrl N", [18, 52, 232, 35]), button("Search Ctrl K", [18, 88, 232, 35]), button("Open a project", [220, 143, 28, 29]),
+  button(PROJECT, [18, 175, 202, 33]), button("Settings", [18, 766, 232, 35]),
+  button("Chat", [409, 798, 74, 26]), button("Plan", [484, 798, 71, 26]), button("Code", [556, 798, 77, 26]),
+  { id: "7.1.1.1", role: "field", name: "Message Kavun", hint: "Use @ for context, / for commands", key: "prompt", place: [360, 728, 762, 58], value, on: true, focused: true, secret: false, can: ["press", "fill"] },
+  { id: "7.1.1.2", role: "button", name: "Send (Enter)", hint: "Send (Enter)", key: "", place: [1080, 794, 34, 34], on: false, can: ["press"] },
+];
+
+test("Kavun Code: the row says what was seen, and the member is found by its name", () => {
+  assert.equal(targetFor({ agent: "kavun" })?.id, "kavun", "the member kavun has no ide of its own in the manifest");
+  assert.equal(targetFor({ ide: "kavun" })?.id, "kavun");
+  assert.equal(KAVUN.label, "Kavun Code");
+  assert.deepEqual(KAVUN.programs, ["Kavun Code"]);
+  assert.equal(KAVUN.titled, true, "the window's title names the open folder");
+  assert.equal(KAVUN.named, undefined, "the list at the side names the project whatever chat is open: no named");
+  assert.deepEqual(KAVUN.box.words, ["Message Kavun"]);
+  assert.deepEqual(KAVUN.box.keys, ["prompt"]);
+  assert.deepEqual(KAVUN.box.send, ["Send (Enter)"], "the button's whole name, as Send alone finds nothing");
+  assert.match(KAVUN.seen, /31 Dec 2026/);
+});
+
+test("Kavun Code: the box is found by its words, or by its key when its name is missing, and its Send by its name", () => {
+  const found = findChatBox(kavunWindow(), KAVUN.box);
+  assert.equal(found.by, "words");
+  assert.equal(found.box.name, "Message Kavun");
+  assert.equal(found.send?.name, "Send (Enter)", "off while the box is empty, and still the Send button");
+  assert.equal(found.stop, null, "no Stop while nothing runs");
+  const nameless = kavunWindow().map((c) => (c.key === "prompt" ? { ...c, name: "", hint: "" } : c));
+  assert.equal(findChatBox(nameless, KAVUN.box).by, "keys");
+  assert.equal(findChatBox(kavunWindow().filter((c) => c.key !== "prompt"), KAVUN.box).box, null, "the program's search is no chat box");
+});
+
+test("Kavun Code: only a window whose title names this project is used", () => {
+  const w = (title) => ({ program: "Kavun Code", title, window: `w:${title}`, minimised: false });
+  assert.equal(windowOf([w("shop — Kavun Code"), w("thedelegator — Kavun Code")], KAVUN, PROJECT)?.title, "thedelegator — Kavun Code");
+  assert.equal(windowOf([w("shop — Kavun Code")], KAVUN, PROJECT), null, "another project's window is never used, titled as it is");
+  assert.equal(isElsewhere(kavunWindow(), KAVUN, PROJECT), false, "not a named row: the title does the telling");
+});
+
+test("Kavun Code: half-written text in the box is the user's", () => {
+  const found = findChatBox(kavunWindow("half a thought"), KAVUN.box);
+  assert.equal(found.box.value, "half a thought");
+  assert.equal(draftIn(found.box, KAVUN.box.words), "half a thought");
+  assert.equal(draftIn(findChatBox(kavunWindow(), KAVUN.box).box, KAVUN.box.words), "", "an empty box is no draft");
 });
 
 test("nothing to show with: an unknown member gives null and presses nothing", async () => {
