@@ -672,6 +672,8 @@ mod._atspi_timeout = lambda ms: False
 mod.list_windows = lambda: [win]
 mod._a11y_set = lambda on: None
 mod._capture_png = lambda *a, **k: None
+# A headless display: _frame_of asks status() and must not spend time probing X11.
+mod.status = lambda: {"display": "headless"}
 mod.PROBE_S = 0.25
 
 class Node:
