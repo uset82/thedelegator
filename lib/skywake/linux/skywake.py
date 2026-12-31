@@ -4186,6 +4186,63 @@ def _window_in_session(w, sid):
         return False
 
 
+def _front_now(disp):
+    """Which window has the user's keyboard right now: (measured, key).
+
+    Hyprland names the active window (hyprctl activewindow -j): key is its
+    address. GNOME marks the active window with the AT-SPI state ACTIVE: key is
+    that window's token ("a:pid:j"). "" means the display answered and no
+    window has it. measured is False when this display gives us no way to look,
+    or the look failed; key is None then.
+    """
+    if disp == "hyprland":
+        try:
+            r = subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True, timeout=3)
+            if r.returncode != 0:
+                return False, None
+            act = json.loads(r.stdout or "{}") or {}
+            if not isinstance(act, dict):
+                return False, None
+            return True, str(act.get("address") or "")
+        except Exception:
+            return False, None
+    if disp == "gnome":
+        try:
+            _Atspi, desk = atspi_desktop()
+            for i in range(desk.get_child_count()):
+                app = desk.get_child_at_index(i)
+                try:
+                    pid = int(app.get_process_id())
+                except Exception:
+                    pid = 0
+                for j in range(app.get_child_count()):
+                    w = app.get_child_at_index(j)
+                    if _role_name(w) in ("frame", "window", "dialog") and _state(w, "ACTIVE"):
+                        return True, "a:%d:%d" % (pid, j)
+        except Exception:
+            return False, None
+        return True, ""
+    return False, None
+
+
+def _new_window_in_front(disp, now, key, before, mine):
+    """Is the window in front now a new window of the program that was opened?"""
+    if not key:
+        return False
+    before_ids = {w["window"] for w in before}
+    before_titles = {w["window"]: clean(w.get("title")) for w in before}
+    for w in now:
+        tok = str(w.get("window") or "")
+        hit = tok == key if disp == "gnome" else tok.split(":")[-1] == key
+        if not hit:
+            continue
+        new = tok not in before_ids
+        if not new and disp == "gnome" and before_titles.get(tok) != clean(w.get("title")):
+            new = True  # the same AT-SPI slot now holds another window
+        return bool(new and mine(w))
+    return False
+
+
 def open_program(job):
     program = str(job.get("program") or "").strip()
     if not program:
@@ -4194,6 +4251,11 @@ def open_program(job):
     before_ids = {w["window"] for w in before}
     disp = status()["display"]
     began = _in_front() if disp == "x11" else None
+    # Where the front can be read before and while the program opens: X11's
+    # stacking and focus, Hyprland's active window, GNOME's state ACTIVE.
+    front_seen, front_at = (False, None)
+    if disp in ("hyprland", "gnome"):
+        front_seen, front_at = _front_now(disp)
     cmd = _command_for(program)
     if not cmd:
         return {"ok": False, "reason": "failed", "detail": "No program named %s is installed." % program}
@@ -4234,6 +4296,7 @@ def open_program(job):
     if disp == "x11" and began is not None:
         guard = _FrontGuard(job, began, mine)
         job["_guard"] = guard
+    took = False
     try:
         while time.monotonic() < end:
             now = list_windows()
@@ -4241,7 +4304,22 @@ def open_program(job):
             if new:
                 found = (new[0], True)
                 break
+            if front_seen and _new_window_in_front(disp, now, _front_now(disp)[1], before, mine):
+                took = True
+            if _abandoned(job):
+                break
             time.sleep(0.25)
+        # A program may come to the front only a moment after its window is there.
+        if front_seen and not took and found is not None:
+            watch_end = time.monotonic() + 1.0
+            while time.monotonic() < watch_end:
+                if _abandoned(job):
+                    break
+                now = list_windows()
+                if _new_window_in_front(disp, now, _front_now(disp)[1], before, mine):
+                    took = True
+                    break
+                time.sleep(0.1)
     finally:
         if guard:
             guard.end(1.0)
@@ -4253,6 +4331,32 @@ def open_program(job):
     if found is None:
         return {"ok": False, "reason": "window_closed", "detail": "The program started, but no window of it appeared."}
     w, started = found
+    if disp in ("hyprland", "gnome"):
+        if not front_seen:
+            return {"ok": True, "window": w["window"], "started": started, "frontStayed": None,
+                    "detail": "The new window is there, but this display gives SkyWake no way to see which window is in front, so frontStayed is unknown."}
+        if not took:
+            return {"ok": True, "window": w["window"], "started": started, "frontStayed": True}
+        # The new window took the front. Hyprland can put the user's own window
+        # above it again; GNOME on Wayland gives no program that power.
+        gave_back = False
+        if disp == "hyprland" and front_at and not _abandoned(job):
+            try:
+                subprocess.run(["hyprctl", "dispatch", "focuswindow", "address:%s" % front_at], capture_output=True, text=True, timeout=3)
+            except Exception:
+                pass
+            try_end = time.monotonic() + 0.5
+            while time.monotonic() < try_end:
+                ok_look, active = _front_now("hyprland")
+                if ok_look and active == front_at:
+                    gave_back = True
+                    break
+                time.sleep(0.05)
+        out = {"ok": True, "window": w["window"], "started": started, "frontStayed": False}
+        if not gave_back:
+            out["detail"] = ("The new window came to the front; GNOME doesn't let another program give the front back."
+                             if disp == "gnome" else "The new window came to the front and couldn't be given back.")
+        return out
     front_stayed = not (guard.jumped if guard else False)
     return {"ok": True, "window": w["window"], "started": started, "frontStayed": front_stayed}
 

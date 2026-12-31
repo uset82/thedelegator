@@ -3628,3 +3628,225 @@ print(json.dumps(out))
   assert.equal(got["15000"].slept, 15, "a 15 s job still waits 15 s");
   assert.equal(got["none"].slept, 15, "no waitMs means the 15 s default");
 });
+
+test("linux: open on Hyprland watches the front, gives it back to the user's window, and says so when it can't look", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend Hyprland");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class Clock:
+    def __init__(self): self.t = 50.0
+    def monotonic(self): return self.t
+    def sleep(self, s): self.t += s
+clock = Clock()
+mod.time = clock
+
+class R:
+    def __init__(self, rc=0, out=""):
+        self.returncode, self.stdout, self.stderr = rc, out, ""
+class FakeProc:
+    def __init__(self): self.pid = 7001
+
+W0 = {"window": "w:10:0x1", "program": "code", "title": "Project - Code", "place": [0, 0, 800, 600], "inFront": True, "minimised": False, "admin": False}
+W1 = {"window": "w:10:0x2", "program": "code", "title": "Other - Code", "place": [40, 40, 800, 600], "inFront": False, "minimised": False, "admin": False}
+state = {"mode": "stay", "active": "0x1", "windows": [], "focus": [], "opens": [], "late_at": None, "runs": 0}
+
+mod.status = lambda: {"display": "hyprland", "ready": True, "missing": [], "ways": []}
+mod._command_for = lambda p: ["/usr/bin/code"]
+
+def fake_run(args, **kw):
+    state["runs"] += 1
+    if args[:2] == ["hyprctl", "activewindow"]:
+        if state["mode"] == "blind":
+            return R(1, "")
+        return R(0, json.dumps({"address": state["active"]} if state["active"] else {}))
+    if args[:2] == ["hyprctl", "dispatch"] and "focuswindow" in args:
+        addr = args[-1].replace("address:", "")
+        state["focus"].append(addr)
+        state["active"] = addr
+        return R(0, "ok")
+    return R(0, "")
+mod.subprocess.run = fake_run
+
+def list_windows():
+    if state["late_at"] is not None and clock.t >= state["late_at"]:
+        state["active"] = "0x2"
+    return [dict(w) for w in state["windows"]]
+mod.list_windows = list_windows
+
+def popen(args, **kw):
+    state["opens"].append(list(args))
+    state["windows"].append(dict(W1))
+    if state["mode"] == "take":
+        state["active"] = "0x2"
+    elif state["mode"] == "late":
+        state["late_at"] = clock.t + 0.6
+    return FakeProc()
+mod.subprocess.Popen = popen
+
+def run_case(mode):
+    state["mode"] = mode
+    state["active"] = "0x1"
+    state["windows"] = [dict(W0)]
+    state["focus"] = []
+    state["opens"] = []
+    state["late_at"] = None
+    state["runs"] = 0
+    clock.t = 50.0
+    r = mod.open_program({"program": "code", "args": [], "target": None, "waitMs": 2000})
+    return {"ok": r.get("ok"), "window": r.get("window"), "started": r.get("started"),
+            "frontStayed": r.get("frontStayed"), "detail": r.get("detail", ""),
+            "focus": list(state["focus"]), "active": state["active"], "opens": state["opens"],
+            "slept": round(clock.t - 50.0, 2)}
+
+out = {k: run_case(k) for k in ("stay", "take", "late", "blind")}
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 20000 });
+  assert.equal(r.status, 0, `hyprland open: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  for (const mode of ["stay", "take", "late", "blind"]) {
+    assert.equal(got[mode].ok, true, `${mode}: ${JSON.stringify(got[mode])}`);
+    assert.equal(got[mode].window, "w:10:0x2", `${mode}: the new window is named`);
+    assert.equal(got[mode].started, true, `${mode}: started true`);
+    assert.deepEqual(got[mode].opens, [["/usr/bin/code"]], `${mode}: the program was started once`);
+  }
+  assert.equal(got.stay.frontStayed, true, "stay: the user's window kept the front");
+  assert.deepEqual(got.stay.focus, [], "stay: nothing was focused back");
+  assert.equal(got.stay.active, "0x1");
+  assert.equal(got.take.frontStayed, false, "take: the new window took the front -> false");
+  assert.deepEqual(got.take.focus, ["0x1"], "take: the user's own window is focused again");
+  assert.equal(got.take.active, "0x1", "take: the user's window has the front again");
+  assert.equal(got.take.detail, "", "take: a front given back needs no warning");
+  assert.equal(got.late.frontStayed, false, "late: a front taken 0.6 s after the window was there still counts");
+  assert.deepEqual(got.late.focus, ["0x1"], "late: the user's window is focused again");
+  assert.equal(got.late.active, "0x1");
+  assert.equal(got.blind.frontStayed, null, "blind: when hyprctl gives no active window, frontStayed is null, not true");
+  assert.match(got.blind.detail, /frontStayed is unknown/, "blind: the detail says in one sentence that it could not be measured");
+  assert.equal((got.blind.detail.match(/\./g) || []).length, 1, "blind: exactly one sentence");
+  assert.deepEqual(got.blind.focus, [], "blind: nothing is focused without a measurement");
+});
+
+test("linux: open on GNOME measures the ACTIVE window, reports a taken front honestly, and is null when it can't look", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend GNOME");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class Clock:
+    def __init__(self): self.t = 50.0
+    def monotonic(self): return self.t
+    def sleep(self, s): self.t += s
+clock = Clock()
+mod.time = clock
+
+class R:
+    def __init__(self, rc=0, out=""):
+        self.returncode, self.stdout, self.stderr = rc, out, ""
+class FakeProc:
+    def __init__(self): self.pid = 7001
+
+class Node:
+    def __init__(self, role="frame", name="", pid=None, active=False):
+        self.role, self.name, self.pid, self.active = role, name, pid, active
+        self.children = []
+    def get_role_name(self): return self.role
+    def get_child_count(self): return len(self.children)
+    def get_child_at_index(self, i): return self.children[i]
+    def get_process_id(self): return self.pid
+
+def app_node(pid, program, frames):
+    a = Node("application", program, pid)
+    for name, active in frames:
+        a.children.append(Node("frame", name, pid, active))
+    return a
+
+state = {"mode": "stay", "runs": [], "opens": []}
+D = Node("desktop", "desk")
+
+mod.status = lambda: {"display": "gnome", "ready": True, "missing": [], "ways": []}
+mod._command_for = lambda p: ["/usr/bin/code"]
+mod._state = lambda o, s: bool(getattr(o, "active", False)) if s == "ACTIVE" else False
+def boom(): raise RuntimeError("no AT-SPI here")
+def atspi(): return (None, D)
+
+def list_windows():
+    out = []
+    for a in D.children:
+        for j, w in enumerate(a.children):
+            out.append({"window": "a:%d:%d" % (a.pid, j), "program": a.name, "title": w.name,
+                        "place": [0, 0, 800, 600], "inFront": bool(w.active), "minimised": False, "admin": False})
+    return out
+mod.list_windows = list_windows
+
+def fake_run(args, **kw):
+    state["runs"].append(list(args))
+    return R(0, "")
+mod.subprocess.run = fake_run
+
+def popen(args, **kw):
+    state["opens"].append(list(args))
+    mode = state["mode"]
+    if mode in ("take", "stay", "blind"):
+        if mode == "take":
+            for a in D.children:
+                for w in a.children:
+                    w.active = False
+        D.children.append(app_node(30, "code", [("project - Code", mode == "take")]))
+    elif mode == "own":
+        c = D.children[1]
+        for w in c.children:
+            w.active = False
+        c.children.append(Node("frame", "Other - Code", 30, True))
+    return FakeProc()
+mod.subprocess.Popen = popen
+
+def run_case(mode):
+    state["mode"] = mode
+    state["runs"] = []
+    state["opens"] = []
+    clock.t = 50.0
+    if mode == "own":
+        D.children = [app_node(10, "terminal", [("Terminal", False)]),
+                      app_node(30, "code", [("project - Code", True)])]
+    else:
+        D.children = [app_node(10, "terminal", [("Terminal", True)])]
+    mod.atspi_desktop = boom if mode == "blind" else atspi
+    r = mod.open_program({"program": "code", "args": [], "target": None, "waitMs": 2000})
+    mod.atspi_desktop = atspi
+    return {"ok": r.get("ok"), "window": r.get("window"), "started": r.get("started"),
+            "frontStayed": r.get("frontStayed"), "detail": r.get("detail", ""),
+            "runs": state["runs"], "opens": state["opens"], "slept": round(clock.t - 50.0, 2)}
+
+out = {k: run_case(k) for k in ("stay", "take", "own", "blind")}
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 20000 });
+  assert.equal(r.status, 0, `gnome open: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  for (const mode of ["stay", "take", "own", "blind"]) {
+    assert.equal(got[mode].ok, true, `${mode}: ${JSON.stringify(got[mode])}`);
+    assert.equal(got[mode].started, true, `${mode}: started true`);
+    assert.deepEqual(got[mode].runs, [], `${mode}: GNOME has no command to give the front back, so none is run`);
+  }
+  assert.equal(got.stay.window, "a:30:0");
+  assert.equal(got.stay.frontStayed, true, "stay: the new window stayed behind the user's Terminal");
+  assert.equal(got.take.window, "a:30:0");
+  assert.equal(got.take.frontStayed, false, "take: the new window has ACTIVE -> frontStayed false");
+  assert.match(got.take.detail, /GNOME/, "take: the detail says GNOME does not let a program give the front back");
+  assert.equal((got.take.detail.match(/\./g) || []).length, 1, "take: one sentence");
+  assert.equal(got.own.window, "a:30:1", "own: the new window of the user's own program is named");
+  assert.equal(got.own.frontStayed, false, "own: the new window came to the front -> false");
+  assert.match(got.own.detail, /GNOME/, "own: the detail names the reason the front stays where it is");
+  assert.equal(got.blind.window, "a:30:0");
+  assert.equal(got.blind.frontStayed, null, "blind: without AT-SPI frontStayed is null, not true");
+  assert.match(got.blind.detail, /frontStayed is unknown/, "blind: the detail says in one sentence that it could not be measured");
+  assert.equal((got.blind.detail.match(/\./g) || []).length, 1, "blind: exactly one sentence");
+});
