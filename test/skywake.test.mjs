@@ -1300,7 +1300,7 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
   };
   const flyCodex = (world, chats) => {
     world.helper.chats = chats.map(evenName);
-    return skywakeFly(team(world), { agent: "codex", ide: "codex" });
+    return skywakeFly((world.ctx = team(world)), { agent: "codex", ide: "codex" });
   };
 
   test("Codex: its line goes only into a chat that Codex's own records give to this project", async () => {
@@ -1349,6 +1349,15 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
       // Nothing of that kind happened: the next try goes in, as before.
       ({ r, world, typed } = await during(reason, () => {}));
       assert.deepEqual([r.ok, r.sent, typed, world.sent.length], [true, true, 2, 1], reason);
+    }
+    // In another chat nothing is ours, also not a letter that our line begins with. So nothing is taken back there either.
+    for (const [reason, says] of [["changed", "no_chat_box"], ["no_way", "no_chat_box"], ["not_in_front", "no_chat_box"], ["user_active", "user_active"], ["window_closed", "window_closed"]]) {
+      for (const begun of ["[", buildSafeWakeText("codex").slice(0, 40), buildSafeWakeText("codex")]) {
+        const { r, world, typed, box } = await during(reason, (doc, field) => ((doc.name = private_), (field.value = begun)));
+        assert.deepEqual([r.reason, typed, box.value, world.steps("type").length, world.steps("click").length], [says, 1, begun, 1, 0], `${reason}: “${begun}” stays`);
+        const kept = JSON.parse(readFileSync(lineFile(world.ctx, "codex"), "utf8"));
+        assert.deepEqual(kept.rests, [], `${reason}: and nobody remembers it as ours`);
+      }
     }
   });
 
