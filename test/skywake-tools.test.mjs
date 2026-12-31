@@ -463,6 +463,32 @@ describe("working in a window", { concurrency: true }, () => {
     assert.deepEqual([moved.reason, moved.look === saved.look, moved.controls[0]], ["forbidden", false, "1 button “Back”"]);
   });
 
+  test("nothing is typed into a field whose text can't be read, and nothing before it is done", async () => {
+    const window = form();
+    const [email, notes, save] = window.controls;
+    email.value = null;
+    const { world, ctx } = await flying([window]);
+    const kept = readFileSync(lookFile(ctx, "opencode"), "utf8");
+    assert.deepEqual(JSON.parse(kept).unread, [EMAIL], "only its number is kept");
+    for (const steps of [[{ do: "type", on: EMAIL, text: "a@example.com" }], [{ do: "click", on: SAVE }, { do: "type", on: EMAIL, text: "x", clear: true }]]) {
+      const r = await act(ctx, steps);
+      assert.deepEqual([r.ok, r.reason, r.steps, world.steps().length, cards(ctx).length], [false, "failed", undefined, 0, 0]);
+      assert.match(r.detail, /^Nothing was done\. write into “Email”: its text can't be read, .* Look again in a few seconds\.$/);
+    }
+    // A click into it touches no text, and the other fields go as ever.
+    assert.equal((await act(ctx, [{ do: "click", on: EMAIL }, { do: "type", on: NOTES, text: "hello" }])).ok, true);
+    // It can become unreadable on the way.
+    save.clicked = () => void (notes.value = null);
+    const r = await act(ctx, [{ do: "click", on: SAVE }, { do: "type", on: NOTES, text: "more" }]);
+    assert.deepEqual([r.ok, r.reason, r.steps.length, world.steps().at(-1).do], [false, "failed", 1, "click"]);
+    assert.match(r.detail, /^1 of 2 steps done\. Its text can't be read/);
+    // And readable again.
+    notes.value = "";
+    email.value = "";
+    await look(ctx, window);
+    assert.equal((await act(ctx, [{ do: "type", on: EMAIL, text: "a@example.com" }])).ok, true);
+  });
+
   test("a scroll at the end is an answer, not a fault", async () => {
     const end = "Nothing moved. It is at its end already, or it can't scroll.";
     const { ctx } = await flying([form()], { answer: (job) => (job.do === "scroll" ? { ok: true, did: false, way: "own", detail: end } : null) });
