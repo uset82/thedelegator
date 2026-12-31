@@ -677,7 +677,8 @@ def _raw_text_of(o):
         import gi
         gi.require_version("Atspi", "2.0")
         from gi.repository import Atspi
-        return str(Atspi.Text.get_text(o, 0, -1))
+        t = Atspi.Text.get_text(o, 0, -1)
+        return None if t is None else str(t)
     except Exception:
         return None
 
@@ -727,7 +728,7 @@ def _field_empty(o, raw):
 def _shown_of(o, raw=None):
     """The value handed out: hint-equal text is ""."""
     if o is None:
-        return "" if raw is None else raw
+        return raw
     text = _raw_text_of(o) if raw is None else raw
     return "" if _hint_equal(o, text) else text
 
@@ -1344,6 +1345,8 @@ def step_direct(job, win, old, obj):
         if _abandoned(job):
             return gave_up()
         before = _type_before(obj)
+        if before is None:
+            return _answer(job, {"ok": False, "reason": "failed", "did": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}, base)
         if _abandoned(job):
             return gave_up()
         text = str(job.get("text") or "")
@@ -2045,6 +2048,8 @@ def step_own(job, win, old, obj):
             text = str(job.get("text") or "")
             clear = bool(job.get("clear"))
             before = _type_before(obj)
+            if before is None:
+                return _answer(job, {"ok": False, "reason": "failed", "did": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}, base)
             see = _see_ms(job)
             # The field itself must say it has the focus (AT-SPI FOCUSED is the
             # focus inside the program). When it already does, nothing is asked.
@@ -2272,7 +2277,7 @@ def step_own(job, win, old, obj):
             cur = _resolve(old["id"]) if obj is not None else None
             after = _raw_text_of(cur) if cur is not None else before
             text_key = key in ("enter", "backspace", "delete", "space", "mod+a", "mod+l") or (len(key) == 1 and key not in ("tab",))
-            changed = (after or "") != (before or "")
+            changed = before is not None and after is not None and after != before
             if text_key:
                 did = bool(sent and changed)
             else:
@@ -3218,7 +3223,9 @@ def step_front(job, win, old, obj):
                 text = str(job.get("text") or "")
                 clear = bool(job.get("clear"))
                 before = _type_before(obj)
-                if _abandoned(job):
+                if before is None:
+                    ans = {"ok": False, "reason": "failed", "did": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
+                elif _abandoned(job):
                     return given_up_out()
                 if not grab():
                     ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
@@ -3341,7 +3348,7 @@ def step_front(job, win, old, obj):
                     after_val = _raw_text_of(cur) if cur is not None else before_val
                 else:
                     after_val = None
-                changed = before_val is not None and (after_val or "") != (before_val or "")
+                changed = before_val is not None and after_val is not None and after_val != before_val
                 if text_key and is_field:
                     did = bool(accepted and changed)
                     detail = "" if changed else "sent, not seen"
@@ -3522,7 +3529,9 @@ def _front_hyprland(job, win, old, obj):
                 text = str(job.get("text") or "")
                 clear = bool(job.get("clear"))
                 before = _type_before(obj)
-                if _abandoned(job):
+                if before is None:
+                    ans = {"ok": False, "reason": "failed", "did": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
+                elif _abandoned(job):
                     return given_up_out()
                 if not grab():
                     ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
@@ -3642,7 +3651,7 @@ def _front_hyprland(job, win, old, obj):
                     after_val = _raw_text_of(cur) if cur is not None else before_val
                 else:
                     after_val = None
-                changed = before_val is not None and (after_val or "") != (before_val or "")
+                changed = before_val is not None and after_val is not None and after_val != before_val
                 text_key = key in ("enter", "backspace", "delete", "space", "mod+a", "mod+l") or len(key) == 1
                 did = bool(accepted and changed) if (text_key and is_field) else bool(accepted)
                 ans = {"ok": bool(accepted), "did": did, "value": _shown_of(cur, after_val) if is_field else after_val, "detail": ("sent, not seen" if not (text_key and is_field and changed) else "") if accepted else "The key wasn't sent."}
@@ -3718,7 +3727,9 @@ def _front_gnome(job, win, old, obj):
                 text = str(job.get("text") or "")
                 clear = bool(job.get("clear"))
                 before = _type_before(obj)
-                if _abandoned(job):
+                if before is None:
+                    ans = {"ok": False, "reason": "failed", "did": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
+                elif _abandoned(job):
                     return given_up_out()
                 if not grab():
                     ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
@@ -3832,7 +3843,7 @@ def _front_gnome(job, win, old, obj):
                     after_val = _raw_text_of(cur) if cur is not None else before_val
                 else:
                     after_val = None
-                changed = before_val is not None and (after_val or "") != (before_val or "")
+                changed = before_val is not None and after_val is not None and after_val != before_val
                 text_key = key in ("enter", "backspace", "delete", "space", "mod+a", "mod+l") or len(key) == 1
                 did = bool(accepted and changed) if (text_key and is_field) else bool(accepted)
                 ans = {"ok": bool(accepted), "did": did, "value": _shown_of(cur, after_val) if is_field else after_val, "detail": (("sent, not seen" if not (text_key and is_field and changed) else "") if accepted else (rp.get("detail") or "The key wasn't sent."))}

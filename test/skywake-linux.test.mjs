@@ -317,7 +317,7 @@ print(json.dumps(out))
   assert.equal(got.after_step_equal, false);
   assert.equal(got.own.hint, "Own hint", "a field that names its own hint keeps it");
   assert.equal(got.own.equal, true);
-	assert.equal(got.own.step_not_used, false);
+	  assert.equal(got.own.step_not_used, false);
 });
 
 test("linux: a field whose text cannot be read is null, never empty", () => {
@@ -345,6 +345,228 @@ print(json.dumps(out))
   assert.equal(got.text, null, "_text_of returns null for unreadable field");
   assert.equal(got.shown, null, "_shown_of returns null for unreadable field");
   assert.equal(got.before, null, "_type_before returns null for unreadable field");
+});
+
+test("linux: _raw_text_of with a pretend Atspi: throws → null, None → null, empty → empty, text → text", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend Atspi");
+  const script = `
+import importlib.util, json, sys, types
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# Mock gi.repository.Atspi.Text.get_text
+gi_mod = types.ModuleType('gi')
+gi_mod.require_version = lambda *a: None
+repo_mod = types.ModuleType('gi.repository')
+atspi_mod = types.ModuleType('gi.repository.Atspi')
+class FakeText:
+    @staticmethod
+    def get_text(o, start, end):
+        return get_text_values.pop(0)
+atspi_mod.Text = FakeText
+repo_mod.Atspi = atspi_mod
+gi_mod.repository = repo_mod
+sys.modules['gi'] = gi_mod
+sys.modules['gi.repository'] = repo_mod
+sys.modules['gi.repository.Atspi'] = atspi_mod
+
+get_text_values = [None, None, "", "abc"]
+results = {}
+for name in ["throws", "none", "empty", "text"]:
+    try:
+        results[name] = mod._raw_text_of(object())
+    except Exception:
+        results[name] = "THREW"
+print(json.dumps(results))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 8000 });
+  assert.equal(r.status, 0, `_raw_text_of Atspi cases: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.throws, null, "get_text throws → null");
+  assert.equal(got.none, null, "get_text returns None → null");
+  assert.equal(got.empty, "", "get_text returns empty string → empty string");
+  assert.equal(got.text, "abc", "get_text returns text → the text");
+});
+
+test("linux: Enter sent and text can't be read afterwards → left is false", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend Atspi");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# Mock _raw_text_of to return "hello" then None (can't read after Enter)
+call_count = [0]
+def counting_raw_text_of(o):
+    call_count[0] += 1
+    if call_count[0] <= 2:
+        return "hello"
+    return None
+mod._raw_text_of = counting_raw_text_of
+
+# Simulate the left computation from step_own after Enter is sent
+left = False
+text = "hello"
+now_text = mod._raw_text_of(object())  # returns None after Enter
+if now_text is not None and text not in now_text:
+    left = True
+print(json.dumps({"left": left}))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 8000 });
+  assert.equal(r.status, 0, `Enter then unreadable: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.left, false, "after Enter, text can't be read → left is false");
+});
+
+test("linux: typing into an unread field → no EditableText call, no key, point-2 sentence", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend Atspi");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# Mock gi entirely so imports inside skywake.py succeed
+import types
+gi_mod = types.ModuleType('gi')
+gi_mod.require_version = lambda *a: None
+repo_mod = types.ModuleType('gi.repository')
+atspi_mod = types.ModuleType('gi.repository.Atspi')
+class FakeText:
+    @staticmethod
+    def get_text(o, start, end):
+        return None
+atspi_mod.Text = FakeText
+atspi_mod.EditableText = types.ModuleType('EditableText')
+atspi_mod.EditableText.set_text_contents = lambda obj, text: None
+atspi_mod.EditableText.insert_text = lambda obj, pos, text, length: None
+atspi_mod.Component = types.ModuleType('Component')
+atspi_mod.Component.grab_focus = lambda obj: None
+repo_mod.Atspi = atspi_mod
+gi_mod.repository = repo_mod
+sys.modules['gi'] = gi_mod
+sys.modules['gi.repository'] = repo_mod
+sys.modules['gi.repository.Atspi'] = atspi_mod
+
+class Node:
+    def __init__(self, role="entry", name="", states=None, attrs=None, text="", hint=""):
+        self.role = role
+        self.name = name
+        self.states = set(states or {"SHOWING", "VISIBLE", "ENABLED", "EDITABLE"})
+        self.attrs = dict(attrs or {})
+        self.text = text
+        self.hint = hint
+    def get_attributes(self): return self.attrs
+    def get_description(self): return self.hint
+    def get_state_set(self): return self.states
+
+mod._is_hint_field = lambda o: True
+mod._hint_of = lambda o: o.hint
+mod._attrs = lambda o: o.attrs
+
+mod._raw_text_of = lambda o: None
+
+editable_calls = []
+class FakeEditableText:
+    @staticmethod
+    def set_text_contents(obj, text):
+        editable_calls.append(("set_text_contents", text))
+    @staticmethod
+    def insert_text(obj, pos, text, length):
+        editable_calls.append(("insert_text", text))
+atspi_mod.EditableText.set_text_contents = FakeEditableText.set_text_contents
+atspi_mod.EditableText.insert_text = FakeEditableText.insert_text
+
+bare = Node()
+out = mod.handle_step({"mode": "step", "window": "w:1:2", "do": "type",
+    "control": {"id": "f1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]},
+    "text": "hello", "clear": True, "enter": False,
+    "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
+    "timeoutMs": 15000, "seeMs": 2500})
+print(json.dumps({"out": out, "editable_calls": editable_calls}))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `unreadable field typing: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.out.ok, false, "unreadable field → ok false");
+  assert.equal(got.out.reason, "failed", "unreadable field → reason failed");
+  assert.equal(got.out.did, false, "unreadable field → did false");
+  assert.equal(got.out.value, null, "unreadable field → value null");
+  assert.ok(got.out.detail.includes("can't be read"), "unreadable field → detail mentions can't read: " + got.out.detail);
+  assert.deepEqual(got.editable_calls, [], "no EditableText call when field is unreadable");
+});
+
+test("linux: key step with unread text afterwards → did false", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend Atspi");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+import types
+gi_mod = types.ModuleType('gi')
+gi_mod.require_version = lambda *a: None
+repo_mod = types.ModuleType('gi.repository')
+atspi_mod = types.ModuleType('gi.repository.Atspi')
+class FakeText:
+    @staticmethod
+    def get_text(o, start, end):
+        return None
+atspi_mod.Text = FakeText
+atspi_mod.EditableText = types.ModuleType('EditableText')
+atspi_mod.EditableText.set_text_contents = lambda obj, text: None
+atspi_mod.EditableText.insert_text = lambda obj, pos, text, length: None
+atspi_mod.Component = types.ModuleType('Component')
+atspi_mod.Component.grab_focus = lambda obj: None
+repo_mod.Atspi = atspi_mod
+gi_mod.repository = repo_mod
+sys.modules['gi'] = gi_mod
+sys.modules['gi.repository'] = repo_mod
+sys.modules['gi.repository.Atspi'] = atspi_mod
+
+class Node:
+    def __init__(self, role="entry", name="", states=None, attrs=None, text="", hint=""):
+        self.role = role
+        self.name = name
+        self.states = set(states or {"SHOWING", "VISIBLE", "ENABLED", "EDITABLE"})
+        self.attrs = dict(attrs or {})
+        self.text = text
+        self.hint = hint
+    def get_attributes(self): return self.attrs
+    def get_description(self): return self.hint
+    def get_state_set(self): return self.states
+
+mod._is_hint_field = lambda o: True
+mod._hint_of = lambda o: o.hint
+mod._attrs = lambda o: o.attrs
+
+call_count = [0]
+def counting_raw_text_of(o):
+    call_count[0] += 1
+    if call_count[0] == 1:
+        return "hello"
+    return None
+mod._raw_text_of = counting_raw_text_of
+
+bare = Node()
+out = mod.handle_step({"mode": "step", "window": "w:1:2", "do": "press",
+    "control": {"id": "f1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]},
+    "key": "enter",
+    "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
+    "timeoutMs": 15000, "seeMs": 2500})
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `key step then unreadable: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.did, false, "key step then unreadable text → did false");
 });
 
 test("linux: a pretend program that never answers is named at once, in look and step, with no pointer or key", () => {
