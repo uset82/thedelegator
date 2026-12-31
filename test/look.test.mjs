@@ -221,3 +221,16 @@ test("ticking a phase on a parallel track sends its track id", () => {
   assert.match(screens, /const onTrack = track && track !== "main" \? \{ track \} : \{\};/);
   assert.match(screens, /trackPlans\(ui, v\)/);
 });
+
+test("the wake line wraps in a narrow window, while the job line stays as it is", () => {
+  const src = css("chat.css");
+  const block = (name) => new RegExp(`\\.${name} \\{([^}]*)\\}`).exec(src)?.[1] ?? "";
+  for (const name of ["wake-answer", "wake-answer-help"]) {
+    const rule = block(name);
+    assert.match(rule, /white-space: normal;/, `.${name} wraps onto a second line`);
+    assert.match(rule, /overflow: visible;/, `.${name} is not clipped`);
+    assert.match(rule, /text-overflow: clip;/, `.${name} has no ellipsis`);
+  }
+  const job = /\.member-name small,\s*\.member-state \{([^}]*)\}/.exec(src)?.[1] ?? "";
+  assert.match(job, /white-space: nowrap;/, "the job line above stays as it is");
+});

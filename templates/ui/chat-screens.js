@@ -905,6 +905,9 @@ const lowerFirst = (s) => {
 };
 const atHour = (at) => (at && Number.isFinite(Date.parse(at)) ? hour.format(new Date(at)) : "");
 
+/** A full stop before the help, when the wake line doesn't end in one already. */
+const wakeSay = (say, help) => (help && say && !/[.!?:;…]\s*$/.test(say) ? `${say}.` : say);
+
 /** The last wake in one short line with the time; the PC's name only when it isn't this one. */
 export function lastWakeLine(wake, engine = null) {
   if (!wake || typeof wake !== "object" || !wake.state) return null;
@@ -964,7 +967,7 @@ function memberRow(ui, v, extra, m) {
   return h(
     "li",
     { key: m.name },
-    h("button", { type: "button", class: "member", act: "edit-member", data: { name: m.name }, "aria-expanded": String(open), title: m.say || null }, face(m, "big"), h("span", { class: "member-name" }, h("b", null, m.show), h("small", null, m.job || "No job written down yet"), answer && h("small", { class: `wake-answer${needsYou ? " is-needs-you" : ""}` }, answer.say, answer.help && h("span", { class: "wake-answer-help" }, answer.help)), memberMeta(m), memberTags(m)), m.role && badge(m.role), m.availability && h("span", { class: `badge availability-badge ${m.availability === "Busy" ? "is-waiting" : "is-done"}` }, m.availability), h("span", { class: "member-state" }, h("span", { class: `connection ${connection.tier}` }, say)), icon("chevron-down", "turns")),
+    h("button", { type: "button", class: "member", act: "edit-member", data: { name: m.name }, "aria-expanded": String(open), title: m.say || null }, face(m, "big"), h("span", { class: "member-name" }, h("b", null, m.show), h("small", null, m.job || "No job written down yet"), answer && h("small", { class: `wake-answer${needsYou ? " is-needs-you" : ""}` }, wakeSay(answer.say, answer.help), answer.help && h("span", { class: "wake-answer-help" }, answer.help)), memberMeta(m), memberTags(m)), m.role && badge(m.role), m.availability && h("span", { class: `badge availability-badge ${m.availability === "Busy" ? "is-waiting" : "is-done"}` }, m.availability), h("span", { class: "member-state" }, h("span", { class: `connection ${connection.tier}` }, say)), icon("chevron-down", "turns")),
     open &&
       h(
         "form",
@@ -985,7 +988,7 @@ function memberRow(ui, v, extra, m) {
         h(
           "div",
           { class: "wake-controls" },
-          answer && h("p", { class: `wake-control-answer${needsYou ? " is-needs-you" : ""}` }, h("span", null, answer.say), answer.help && h("small", { class: "wake-help" }, answer.help)),
+          answer && h("p", { class: `wake-control-answer${needsYou ? " is-needs-you" : ""}` }, h("span", null, wakeSay(answer.say, answer.help)), answer.help && h("small", { class: "wake-help" }, answer.help)),
           wakeLine && h("p", { class: "wake-last" }, m.lastWake?.pointerFlown === true && wakeMark("wake-last-mark"), h("span", null, wakeLine)),
           flightLine && h("p", { class: "wake-flight" }, flightLine),
           m.name !== "human" && h("div", { class: "acts" }, canWakeMember(m) && wakeButton("wake", "Wake now", m.name), wakeButton("demo", "Show me", m.name)),

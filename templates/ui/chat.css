@@ -1604,6 +1604,9 @@ option {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
   color: var(--muted);
 }
 .wake-answer.is-needs-you,
@@ -1611,6 +1614,9 @@ option {
   color: var(--needs-you);
 }
 .wake-answer-help {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
   color: var(--needs-you);
 }
 .wake-control-answer {

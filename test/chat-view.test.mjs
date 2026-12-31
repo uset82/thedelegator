@@ -1466,3 +1466,18 @@ test("a sentence from the core and the day an IDE is out reach the page", async 
   assert.equal(ada.wakeAnswer.help, question, "the asks help is that whole sentence");
   assert.equal(wakeAnswerOf({ ...ada.lastWake, reason: "out" }, ada.wakeMode).say, "Out until 3 January", "out uses the day from until");
 });
+
+test("a full stop stands between the wake line and its help", (t) => {
+  domStub();
+  const { view } = start(t);
+  const v = view({ wakeStatus: { ada: { wakeMode: "skywake", lastWake: { state: "deferred", reason: "draft_waiting", at: "2026-12-31T13:12:00Z" } } } });
+  const ui = { editing: null, sure: null, wrong: null, dark: false, open: new Set(), shut: new Set(), found: {}, task: null };
+  const nodes = walk(teamPage(ui, v, { ides: [], tools: {} }));
+  const line = nodes.find((n) => n.attributes?.class === "wake-answer is-needs-you");
+  assert.equal(line.children[0], "Your half-written text stands in its chat box.");
+  assert.equal(line.children[1].textContent, "Send it or clear it.");
+  const open = formOf(v, "ada");
+  const expanded = open.find((n) => n.attributes?.class === "wake-control-answer is-needs-you");
+  assert.equal(expanded.children[0].children[0], "Your half-written text stands in its chat box.");
+  assert.equal(open.find((n) => n.attributes?.class === "wake-help")?.textContent, "Send it or clear it.");
+});
