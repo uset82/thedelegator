@@ -18,7 +18,8 @@ import { markSeen, noteWindow } from "../lib/presence.mjs";
 import { recordReceipt } from "../lib/receipts.mjs";
 import { writeJson, writeText } from "../lib/store.mjs";
 import { askCard, head, planTalk, taskList, teamPage } from "../templates/ui/chat-screens.js";
-import { TEAM, fakeClock, git, makeProject } from "./team-helpers.mjs";
+import { writeWakeRecord } from "../lib/wake.mjs";
+import { TEAM, fakeClock, git, makeProject, startHub } from "./team-helpers.mjs";
 
 const led = { ...structuredClone(TEAM), leadership: { lead: "linus", backup: "grace" } };
 
@@ -1381,7 +1382,7 @@ test("one line says whether an IDE can be woken, one test for each state", () =>
   const hhmm = (iso) => new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
   const at = "2026-12-31T13:12:00Z";
   const next = "2027-01-03T10:00:00Z";
-  const day = new Intl.DateTimeFormat("en", { day: "numeric", month: "long" }).format(new Date(next));
+  const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" }).format(new Date(next));
   const cases = [
     ["ready", null, { state: "ready", say: "Can be woken", help: null }],
     ["ready", { state: "verified_awake" }, { state: "ready", say: "Can be woken", help: null }],
@@ -1390,8 +1391,9 @@ test("one line says whether an IDE can be woken, one test for each state", () =>
     ["closed", { state: "failed", reason: "window_closed" }, { state: "closed", say: "Closed. SkyWake opens it when work is waiting", help: null }],
     ["hidden", { state: "failed", reason: "no_chat_box", at }, { state: "hidden", say: `Not reached since ${hhmm(at)}: its chat isn't open`, help: "Open its chat once." }],
     ["asks", { state: "deferred", reason: "asks", detail: "Press Delete note in Edge, because it can't be taken back." }, { state: "asks", say: "Waits for you: it asks something", help: "Press Delete note in Edge, because it can't be taken back." }],
-    ["out", { state: "failed", reason: "out", nextTryAt: next }, { state: "out", say: `Out until ${day}`, help: null }],
-    ["out", { state: "out", at }, { state: "out", say: `Out. SkyWake looks again at ${hhmm(at)}`, help: null }],
+    ["out", { state: "deferred", reason: "out", until: next, nextTryAt: next }, { state: "out", say: `Out until ${day}`, help: null }],
+    ["out", { state: "deferred", reason: "out", at, nextTryAt: next }, { state: "out", say: `Out. SkyWake looks again at ${hhmm(next)}`, help: null }],
+    ["out", { state: "out", at }, { state: "out", say: "Out. SkyWake looks again.", help: null }],
     ["draft", { state: "deferred", reason: "draft_waiting" }, { state: "draft", say: "Your half-written text stands in its chat box", help: "Send it or clear it." }],
     ["manual", { state: "failed", reason: "no_chat_box" }, { state: "manual", say: "Nobody wakes it. You chose that", help: null }],
   ];
@@ -1402,6 +1404,12 @@ test("one line says whether an IDE can be woken, one test for each state", () =>
   assert.deepEqual(wakeAnswerOf(null), { state: "ready", say: "Can be woken", help: null }, "no wake yet");
   assert.equal(wakeAnswerOf({ state: "deferred", reason: "asks", detail: "A whole sentence from the core, with: a colon and 'quotes'." }).help, "A whole sentence from the core, with: a colon and 'quotes'.", "detail is shown whole, never cut apart");
   assert.equal(wakeAnswerOf({ state: "failed", reason: "out" }).help, null, "out asks nothing of the user");
+  const question = "It asks “Send message?” with “Send message”, “Clear queue” and “Close”, so nothing was typed. Answer it in its window.";
+  assert.deepEqual(wakeAnswerOf({ state: "deferred", reason: "asks", detail: question }, "skywake"), {
+    state: "asks",
+    say: "Waits for you: it asks something",
+    help: question,
+  }, "the core's whole question sentence is the help");
 });
 
 test("the Team card shows the wake line under the name, with its help when the user is needed", (t) => {
@@ -1442,4 +1450,19 @@ test("one place for the help sentences, and busy and out say what they mean", ()
   assert.equal(reasonHelpOf("out"), null);
   const src = readFileSync(new URL("../templates/ui/chat-screens.js", import.meta.url), "utf8");
   assert.doesNotMatch(src, /WAKE_REASON_HELP|Open its chat box so SkyWake can find it\./, "the page keeps no second copy of the help sentences");
+});
+
+test("a sentence from the core and the day an IDE is out reach the page", async (t) => {
+  const project = makeProject(t, { manifest: led, repo: true });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const question = "It asks “Send message?” with “Send message”, “Clear queue” and “Close”, so nothing was typed. Answer it in its window.";
+  const until = "2027-01-03T10:00:00.000Z";
+  writeWakeRecord(ctx, "ada", { state: "deferred", reason: "asks", detail: question, until, tier: "skywake", mode: "skywake", sentAt: "2026-12-31T21:00:00.000Z", nextTryAt: "2026-12-31T21:05:00.000Z" });
+  const hub = await startHub(t, project);
+  const res = await hub.call("GET", "/api/chat");
+  const ada = res.json.team.members.find((m) => m.name === "ada");
+  assert.equal(ada.lastWake.detail, question, "the whole sentence from the core reaches the page");
+  assert.equal(ada.lastWake.until, until, "the day the window names reaches the page");
+  assert.equal(ada.wakeAnswer.help, question, "the asks help is that whole sentence");
+  assert.equal(wakeAnswerOf({ ...ada.lastWake, reason: "out" }, ada.wakeMode).say, "Out until 3 January", "out uses the day from until");
 });
