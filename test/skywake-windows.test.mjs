@@ -87,6 +87,12 @@ test("SW20-01 windows: no SetCursorPos or fixed literal true for flew/did/left/f
   assert.match(cs, /SetLayeredWindowAttributes/);
   assert.match(cs, /HwndTopmost/);
   assert.match(cs, /ApplyStepHint/);
+  // SW20-01 fields: the cache holds the Value pattern's own properties (without them the cached
+  // read throws and the catch gave ""), and a text that can't be read is null, never "".
+  assert.match(cs, /cr\.Add\(ValuePattern\.Pattern\); cr\.Add\(ValuePattern\.ValueProperty\); cr\.Add\(ValuePattern\.IsReadOnlyProperty\);/);
+  assert.match(cs, /static string CachedValOf\(AutomationElement el, out bool writable\)/);
+  assert.match(cs, /r\.raw = r\.secret \? null : val;/);
+  assert.match(cs, /r\.value = r\.secret \? null : \(role == "field" \? \(r\.raw == null \? null : ShownValue\(r\.raw, r\.hint\)\) : null\);/);
 });
 
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";
@@ -733,12 +739,55 @@ $form.Controls.Add($tb)
     assert.ok((liveLook.controls ?? []).some((c) => c.name === "Still here"), "next look still works");
   });
 
+  test("SW20-01 windows live: a slow snap is failed as too long, not as a hung program", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-slow-"));
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    const slowFile = put(join(root, "slow.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'SW20 Slow Form'
+$form.Width = 600; $form.Height = 400
+$panel = New-Object System.Windows.Forms.Panel
+$panel.Dock = 'Fill'
+$form.Controls.Add($panel)
+for ($i = 0; $i -lt 2000; $i++) {
+  $l = New-Object System.Windows.Forms.Label
+  $l.Text = 'Row ' + $i
+  $l.AutoSize = $true
+  $l.Location = New-Object System.Drawing.Point(10 + (($i % 4) * 140), 10 + (($i % 30) * 12))
+  $panel.Controls.Add($l)
+}
+[System.Windows.Forms.Application]::Run($form)
+`);
+    const slow = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", slowFile], { stdio: "ignore" });
+    t.after(() => { try { slow.kill(); } catch {} });
+    const h = startHelper();
+    t.after(() => h.close());
+    let slowWin = null;
+    for (let i = 0; i < 120 && !slowWin; i++) {
+      const ws = await h.call({ mode: "windows" });
+      slowWin = (ws.windows ?? []).find((w) => (w.title ?? "") === "SW20 Slow Form");
+      if (!slowWin) await sleep(250);
+    }
+    assert.ok(slowWin, "slow window listed");
+    await sleep(500);
+    const t0 = Date.now();
+    const slowLook = await h.call({
+      mode: "look", window: slowWin.window, most: 20, hidden: false, picture: null, timeoutMs: 2500,
+    }, 8000);
+    const elapsed = Date.now() - t0;
+    assert.equal(slowLook.ok, false, `slow look should fail: ${JSON.stringify(slowLook).slice(0, 300)}`);
+    assert.equal(slowLook.reason, "failed");
+    assert.equal(slowLook.detail, "Reading this window took too long.");
+    assert.ok(elapsed < 5000, `slow look answered in ${elapsed} ms`);
+  });
+
   test("SW20-01 windows live: Edge tick pressed once and placeholder typed once", async (t) => {
     const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
     assert.equal(existsSync(edge), true, "Edge is installed");
     const root = mkdtempSync(join(tmpdir(), "sw20-win-edge-"));
     t.after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch {} });
-    const page = readFileSync(new URL("../.delegator/skywake-test/form.html", import.meta.url), "utf8")
+    const page = readFileSync(new URL("./skywake-form.html", import.meta.url), "utf8")
       .replace("<title>SkyWake test form</title>", "<title>SW20 Web Form</title>")
       .replace('<input id="who" autocomplete="off">', '<input id="who" autocomplete="off" placeholder="type here">')
       .replace("</body>", `<script>
@@ -865,6 +914,111 @@ $form.Controls.Add($tb)
     }
   });
 
+  test("SW20-01 windows live: a field holding text is read as that text, and a draft typed into with clear:false keeps the draft", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-fields-"));
+    t.after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch {} });
+    const formFile = put(join(root, "fields.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'SW20 Fields Form'
+$form.Width = 480; $form.Height = 160
+$form.StartPosition = 'Manual'
+$form.Location = New-Object System.Drawing.Point(620, 140)
+$tb = New-Object System.Windows.Forms.TextBox
+$tb.Name = 'draft'; $tb.AccessibleName = 'Draft field'
+$tb.Text = 'half written text'
+$tb.Width = 400; $tb.Location = New-Object System.Drawing.Point(20, 30)
+$form.Controls.Add($tb)
+[System.Windows.Forms.Application]::Run($form)
+`);
+    const form = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", formFile], { stdio: "ignore" });
+    t.after(() => { try { form.kill(); } catch {} });
+    const h = startHelper();
+    t.after(() => h.close());
+    const findWin = async (title) => {
+      for (let i = 0; i < 80; i++) {
+        const ws = await h.call({ mode: "windows" });
+        const win = (ws.windows ?? []).find((w) => (w.title ?? "") === title || (title.endsWith("*") && (w.title ?? "").startsWith(title.slice(0, -1))));
+        if (win) return win;
+        await sleep(250);
+      }
+      return null;
+    };
+    const look = async (win, hidden = false) => h.call({ mode: "look", window: win.window, most: 60, hidden, picture: null });
+    const typeStep = async (win, field, text, clear) => h.call({
+      mode: "step", window: win.window, do: "type",
+      control: { id: field.id, role: field.role, name: field.name, hint: field.hint, place: field.place },
+      text, clear, enter: false, ways: ["direct"], quietMs: 1, waitQuietMs: 8000, seeMs: 2500,
+      from: null, pointer: null, stop: null, timeoutMs: 15000,
+    }, 25000);
+
+    // 1. WinForms: a field that holds text reads exactly that text, never "".
+    const formWin = await findWin("SW20 Fields Form");
+    assert.ok(formWin, "WinForms fields window listed");
+    let seen = await look(formWin);
+    let draft = (seen.controls ?? []).find((c) => c.role === "field" && c.name === "Draft field") ?? null;
+    assert.ok(draft, `WinForms field listed: ${(seen.controls ?? []).map((c) => c.role + ":" + c.name).join(", ")}`);
+    assert.equal(draft.value, "half written text", "WinForms: the look gives the text the field holds");
+    const typedForm = await typeStep(formWin, draft, " more", false);
+    assert.equal(typedForm.ok, true, `WinForms draft type: ${typedForm.reason} ${typedForm.detail}`);
+    assert.equal(typedForm.did, true, `WinForms draft type did: ${JSON.stringify(typedForm)}`);
+    assert.equal(typedForm.value, "half written text more", "clear:false keeps the draft and adds the new words");
+    seen = await look(formWin);
+    draft = (seen.controls ?? []).find((c) => c.role === "field" && c.name === "Draft field") ?? null;
+    assert.equal(draft?.value, "half written text more", "the look after typing gives the draft with the new words");
+
+    // 2. Edge (web page): the same, with a field that holds a draft and a placeholder hint.
+    const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    assert.equal(existsSync(edge), true, "Edge is installed");
+    const html = put(join(root, "fields.html"), `<!doctype html>
+<html><head><meta charset="utf-8"><title>SW20 Fields Web</title></head>
+<body>
+<input id="draft" autocomplete="off" value="half written web text" placeholder="type here" aria-label="Web draft">
+<script>
+  const d = document.getElementById("draft");
+  d.addEventListener("input", () => { document.title = "SW20 Fields Web hold " + d.value; });
+</script>
+</body></html>`);
+    const profile = join(root, "edge-profile");
+    mkdirSync(profile, { recursive: true });
+    const browser = spawn(edge, [
+      "--app=" + pathToFileURL(html).href, "--user-data-dir=" + profile,
+      "--no-first-run", "--no-default-browser-check", "--disable-sync",
+      "--disable-extensions", "--disable-background-networking",
+      "--disable-component-update", "--disable-default-apps",
+      "--disable-features=Translate,msEdgeSync,msEdgeWelcomePage",
+    ], { stdio: "ignore" });
+    t.after(() => {
+      try { spawnSync("taskkill.exe", ["/PID", String(browser.pid), "/T", "/F"], { timeout: 8000 }); } catch {}
+      const tag = root.split(/[/\\]/).at(-1);
+      try {
+        spawnSync("powershell.exe", ["-NoProfile", "-Command", `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${tag}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`], { timeout: 15000 });
+      } catch {}
+      spawnSync("powershell.exe", ["-NoProfile", "-Command", "Start-Sleep -Milliseconds 1200"], { timeout: 4000 });
+    });
+    const webWin = await findWin("SW20 Fields Web*");
+    assert.ok(webWin, "Edge fields window listed");
+    await sleep(2500);
+    let webField = null, webSeen = null;
+    for (let i = 0; i < 60 && !webField; i++) {
+      webSeen = await look(webWin);
+      webField = (webSeen.controls ?? []).find((c) => c.role === "field" && (c.name === "Web draft" || c.key === "draft" || c.hint === "type here")) ?? null;
+      if (!webField) await sleep(300);
+    }
+    assert.ok(webField, `web field listed: ${(webSeen?.controls ?? []).map((c) => c.role + ":" + c.name).join(", ")}`);
+    assert.equal(webField.value, "half written web text", "web: the look gives the text the field holds, not the placeholder");
+    const webTyped = await typeStep(webWin, webField, " more", false);
+    assert.equal(webTyped.ok, true, `web draft type: ${webTyped.reason} ${webTyped.detail}`);
+    assert.equal(webTyped.did, true, `web draft type did: ${JSON.stringify(webTyped)}`);
+    assert.equal(webTyped.value, "half written web text more", "web: clear:false keeps the draft and adds the new words");
+    await sleep(300);
+    const title = ((await h.call({ mode: "windows" })).windows ?? []).find((w) => w.window === webWin.window)?.title ?? "";
+    assert.match(title, /hold half written web text more$/, `web: the page holds the draft with the new words (${title})`);
+    webSeen = await look(webWin);
+    webField = (webSeen.controls ?? []).find((c) => c.role === "field" && (c.name === "Web draft" || c.key === "draft" || c.hint === "type here")) ?? null;
+    assert.equal(webField?.value, "half written web text more", "web: the look after typing gives the draft with the new words");
+  });
+
   test("SW20-01 windows live: WorkBuddy look uses the inner page and answers within 5 seconds", async (t) => {
     const hangLog = "C:\\Users\\carlos\\.workbuddy-ai\\logs\\Diagnostics\\main-hang.log";
     const beforeLog = existsSync(hangLog) ? readFileSync(hangLog, "utf8") : "";
@@ -944,7 +1098,7 @@ $form.ShowInTaskbar = $false
     assert.equal(existsSync(edge), true, "Edge is installed");
     const root = mkdtempSync(join(tmpdir(), "sw20-win-open-"));
     t.after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch {} });
-    const html = put(join(root, "form.html"), readFileSync(new URL("../.delegator/skywake-test/form.html", import.meta.url), "utf8"));
+    const html = put(join(root, "form.html"), readFileSync(new URL("./skywake-form.html", import.meta.url), "utf8"));
     const coverFile = put(join(root, "cover.ps1"), `
 Add-Type -AssemblyName System.Windows.Forms
 $form = New-Object System.Windows.Forms.Form
@@ -1024,5 +1178,3 @@ public class C { [DllImport("user32.dll")] public static extern bool PostMessage
     assert.equal(passed, 10, "open showed the page 10 of 10");
   });
 }
-
-
