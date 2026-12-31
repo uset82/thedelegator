@@ -1288,8 +1288,11 @@ def _in_front():
         return None
 
 
+_HAND_MASK = 0x100 | 0x400 | 0x8 | 0x40  # left button, right button, Alt, Super
+
+
 class _FrontGuard:
-    """Watch where the user is while a step runs, every 40 ms.
+    """Watch where the user is while a step runs, every 15 ms.
 
     `user` is the window where the user is. `mine(id)` tells whether a
     window belongs to the step. Has `jumped`, `came` and `hold`, all False
@@ -1316,14 +1319,21 @@ class _FrontGuard:
             root = self._dpy.screen().root
             while not self._stop.is_set():
                 try:
-                    mask = root.query_pointer().mask
-                    if mask & (0x100 | 0x400 | 0x8 | 0x40):
+                    # The user's hand is read before AND after the look at the
+                    # front: a click that lands between the two reads belongs to
+                    # the window that came. A jump is declared only when neither
+                    # read shows a button, Alt or Super.
+                    before = self._hand_down(root)
+                    if before:
                         self.hand = time.monotonic()
                     front = _in_front()
+                    after = self._hand_down(root)
+                    if after:
+                        self.hand = time.monotonic()
                     if front is not None:
                         if not self.mine(front):
                             self.user = front
-                        elif not self.came and time.monotonic() - self.hand < 0.7:
+                        elif not self.came and (before or after or time.monotonic() - self.hand < 0.7):
                             self.came = True
                         elif not self.came and not self.hold:
                             self.jumped = True
@@ -1331,7 +1341,7 @@ class _FrontGuard:
                                 _ask_active(self.user)
                 except Exception:
                     pass
-                self._stop.wait(0.04)
+                self._stop.wait(0.015)
         finally:
             if self._dpy is not None:
                 try:
@@ -1345,6 +1355,14 @@ class _FrontGuard:
                 except Exception:
                     pass
                 _DPY.conn = None
+
+    @staticmethod
+    def _hand_down(root):
+        """Is a mouse button, Alt or Super down right now? Then it is the user's hand."""
+        try:
+            return bool(root.query_pointer().mask & _HAND_MASK)
+        except Exception:
+            return False
 
     def end(self, stay):
         if stay and stay > 0:
@@ -3781,7 +3799,9 @@ def _front_hyprland(job, win, old, obj):
                         if _abandoned(job):
                             return given_up_out()
                         _may_have_sent(job)
-                        r = subprocess.run(["wtype", "--delay", "20", text[i]], capture_output=True, text=True, timeout=10)
+                        # wtype has no --delay: only -M -m -P -p -k -s -d and --.
+                        # "--" first, because a lone - would read our job pipe.
+                        r = subprocess.run(["wtype", "--", text[i]], capture_output=True, text=True, timeout=10)
                         if r.returncode != 0:
                             ok = False
                             break
@@ -3850,7 +3870,7 @@ def _front_hyprland(job, win, old, obj):
                 elif key in names:
                     r = subprocess.run(["wtype", "-k", names[key]], capture_output=True, text=True, timeout=5)
                 elif len(key) == 1:
-                    r = subprocess.run(["wtype", "--delay", "20", key], capture_output=True, text=True, timeout=5)
+                    r = subprocess.run(["wtype", "--", key], capture_output=True, text=True, timeout=5)
                 else:
                     r = None
                 accepted = r is not None and r.returncode == 0

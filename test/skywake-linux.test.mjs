@@ -3023,7 +3023,8 @@ class Node:
 mod._is_hint_field = lambda o: True
 mod._hint_of = lambda o: ""
 mod._attrs = lambda o: {}
-mod._raw_text_of = lambda o: "hello"
+state = {"field": "hello", "typed": [], "active": "0x1", "leave_at": 3, "stdin_reads": 0}
+mod._raw_text_of = lambda o: state["field"]
 mod._control = lambda obj, pid, path, frame: {"id": "w:1:2:1", "role": "field", "secret": False, "name": "Note", "place": [0, 0, 100, 20]}
 mod._fit = lambda control, cur: True
 mod._resolve = lambda i: Node("field", "Note")
@@ -3036,39 +3037,79 @@ mod.status = lambda: {"display": "hyprland", "ready": True, "missing": [], "ways
 # _in_front returns a window other than the step's (user is elsewhere)
 mod._in_front = lambda: 5
 
-hypr_states = [{"address": "0x1"}] + [{"address": "0x2"}] * 7 + [{"address": "0x3"}]
-hypr_index = [0]
+# The fake desktop: hyprctl focuswindow changes the active window. After the
+# third letter the user goes on to a third window (0x3).
 def hypr_active():
-    s = hypr_states[min(hypr_index[0], len(hypr_states) - 1)]
-    hypr_index[0] += 1
-    return s
+    return {"address": state["active"]}
 mod._hypr_active = hypr_active
 
+WTYPE = {"-M": 1, "-m": 1, "-P": 1, "-p": 1, "-k": 1, "-s": 1, "-d": 1}
+def wtype(args):
+    # The real wtype (atx/wtype, main.c): -M -m -P -p -k -s -d take a value, --
+    # ends the options, then comes one text. A lone - reads stdin, and that is
+    # our job pipe here. Anything else: "Unknown parameter", exit 1.
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if a in WTYPE and i + 1 < len(args):
+            i += 2
+            continue
+        if a == "-":
+            state["stdin_reads"] += 1
+            return 1, "", "it read from our job pipe"
+        return 1, "", "Unknown parameter %s" % a
+    rest = args[i:]
+    if len(rest) != 1:
+        return 1, "", "wtype wants one text"
+    state["typed"].append(rest[0])
+    state["field"] = state["field"] + rest[0]
+    if state["leave_at"] is not None and len(state["typed"]) >= state["leave_at"]:
+        state["active"] = "0x3"
+    return 0, "", ""
+
 calls = []
-real_run = mod.subprocess.run
 def fake_run(args, **kw):
     calls.append(list(args))
     class R:
-        returncode = 0
-        stdout = ""
-        stderr = ""
+        pass
+    if args[0] == "wtype":
+        R.returncode, R.stdout, R.stderr = wtype(args[1:])
+    elif args[0] == "hyprctl" and "focuswindow" in args:
+        state["active"] = args[-1].replace("address:", "")
+        R.returncode, R.stdout, R.stderr = 0, "", ""
+    else:
+        R.returncode, R.stdout, R.stderr = 0, "", ""
     return R()
 mod.subprocess.run = fake_run
 
-out = mod.handle_step({"mode": "step", "window": "w:1:2", "do": "type",
-    "control": {"id": "w:1:2:1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]},
-    "text": "hello", "clear": False, "enter": False,
-    "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
-    "timeoutMs": 15000, "seeMs": 2500, "ways": ["front"]})
-print(json.dumps({"out": out, "calls": calls}))
+ctl = {"id": "w:1:2:1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]}
+base = {"window": "w:1:2", "control": ctl, "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None, "timeoutMs": 15000, "seeMs": 2500, "ways": ["front"]}
+out = mod.handle_step(dict(base, mode="step", do="type", text="a-b", clear=False, enter=False))
+typed_calls = [c for c in calls if c[0] == "wtype"]
+focus_calls = [c for c in calls if c[0] == "hyprctl" and "focuswindow" in c]
+field_after = state["field"]
+# One letter as a key: a lone - must not be read from stdin either
+calls[:] = []
+state["active"] = "0x1"
+state["leave_at"] = None
+press = mod.handle_step(dict(base, mode="step", do="press", key="-", control=None))
+print(json.dumps({"out": out, "typed_calls": typed_calls, "focus_calls": focus_calls, "typed": state["typed"], "field": field_after, "stdin_reads": state["stdin_reads"], "press": press, "press_calls": [c for c in calls if c[0] == "wtype"]}))
 `;
   const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
   assert.equal(r.status, 0, `hyprland front: ${r.stderr || r.stdout}`);
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
-  assert.equal(got.out.ok, true, "hyprland front type ok: " + JSON.stringify(got.out) + " calls=" + JSON.stringify(got.calls));
+  assert.equal(got.out.ok, true, "hyprland front type ok: " + JSON.stringify(got.out) + " calls=" + JSON.stringify(got.typed_calls));
+  assert.equal(got.out.did, true, "the text read back from the field");
+  assert.equal(got.field, "helloa-b", "a-b arrived, the lone - as a letter");
+  assert.deepEqual(got.typed_calls, [["wtype", "--", "a"], ["wtype", "--", "-"], ["wtype", "--", "b"]], "one wtype -- per letter, an option wtype has");
+  assert.equal(got.stdin_reads, 0, "wtype never read from our job pipe");
+  assert.deepEqual(got.press_calls, [["wtype", "--", "-"]], "a single letter as a key goes the same way");
+  assert.equal(got.press.ok, true, "the key was taken: " + JSON.stringify(got.press));
   assert.equal(got.out.gaveBack, true, "gaveBack is true when user went to another window");
-  const focusCalls = got.calls.filter(c => c[0] === "hyprctl" && c[1] === "dispatch" && c[2] === "focuswindow");
-  const toPrevious = focusCalls.filter(c => c[3] === "address:0x1");
+  const toPrevious = got.focus_calls.filter(c => c[3] === "address:0x1");
   assert.equal(toPrevious.length, 0, "no focuswindow to the old window after user left");
 });
 
@@ -3384,4 +3425,55 @@ print(json.dumps({"out": out, "asked": state["asked"], "focus": state["focus"]})
   assert.deepEqual(got.asked, [1], "the user's window was given the front back");
   assert.equal(got.focus, 1, "the user's window has the focus again");
   assert.equal(got.out.frontStayed, false, "frontStayed is false when _own_finish had to give the front back");
+});
+
+
+test("linux: the front guard sees a click that lands between its two reads, and doesn't call it a jump", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = `
+import importlib.util, json, sys, types, time
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+reads = [0]
+class FakeRoot:
+    def query_pointer(self):
+        reads[0] += 1
+        # The click lands between the two reads of one look: no button before it, the left one after it
+        return types.SimpleNamespace(mask=0x100 if reads[0] == 2 else 0)
+class FakeDisplay:
+    def __init__(self): self._screen = types.SimpleNamespace(root=FakeRoot())
+    def screen(self): return self._screen
+    def close(self): pass
+xlib = types.ModuleType('Xlib')
+xlib_display = types.ModuleType('Xlib.display')
+xlib_display.Display = FakeDisplay
+xlib.display = xlib_display
+sys.modules['Xlib'] = xlib
+sys.modules['Xlib.display'] = xlib_display
+
+fronts = [0]
+def in_front():
+    fronts[0] += 1
+    return 2 if fronts[0] == 1 else 3   # the user clicked into the step's window, then goes on to another one
+mod._in_front = in_front
+asked = []
+mod._ask_active = lambda w: asked.append(w)
+job = {"mode": "step", "id": 1}
+g = mod._FrontGuard(job, 1, lambda w: w == 2)
+end = time.monotonic() + 1.0
+while time.monotonic() < end and (not g.came or g.user != 3):
+    time.sleep(0.01)
+g.end(0)
+print(json.dumps({"came": g.came, "jumped": g.jumped, "asked": asked, "user": g.user, "looks": fronts[0]}))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `front guard click between reads: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.came, true, "the click that landed between the two reads counts as the user's hand");
+  assert.equal(got.jumped, false, "it is not a jump");
+  assert.deepEqual(got.asked, [], "no window is put back");
+  assert.equal(got.user, 3, "the guard follows the user on to the next window");
 });
