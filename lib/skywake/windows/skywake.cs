@@ -1616,7 +1616,7 @@ namespace SkyWake
         {
           Dictionary<string, object> fly = Ok(id);
           fly["way"] = null; fly["did"] = false; fly["flew"] = false; fly["at"] = null; fly["value"] = null; fly["left"] = null;
-          fly["frontStayed"] = true; fly["ms"] = (int)sw.ElapsedMilliseconds;
+          fly["frontStayed"] = oldFront != IntPtr.Zero && Native.GetForegroundWindow() == oldFront; fly["ms"] = (int)sw.ElapsedMilliseconds;
           return fly;
         }
         Native.RECT wr; RealRect(hwnd, out wr);
@@ -1633,7 +1633,7 @@ namespace SkyWake
           if (a != null) { try { a.accDoDefaultAction(0); pressed = true; } catch { pressed = false; } }
           if (!pressed) return Fail(id, "no_way", "The button did not answer a press.");
           Dictionary<string, object> okc = Ok(id);
-          okc["way"] = ways.Count > 0 ? ways[0] : "own"; okc["did"] = true; okc["flew"] = false; okc["at"] = null; okc["value"] = null; okc["left"] = null;
+          okc["way"] = ways.Count > 0 ? ways[0] : "own"; okc["did"] = pressed; okc["flew"] = false; okc["at"] = null; okc["value"] = null; okc["left"] = null;
           okc["frontStayed"] = Native.GetForegroundWindow() != hwnd || oldFront == Native.GetForegroundWindow();
           okc["ms"] = (int)sw.ElapsedMilliseconds;
           return okc;
@@ -1652,7 +1652,7 @@ namespace SkyWake
           if (DateTime.UtcNow >= stepDeadline) break;
           IntPtr userFront = Native.GetForegroundWindow();
           bool tookFront = false;
-          bool frontStayed = true;
+          bool frontStayed = oldFront != IntPtr.Zero && Native.GetForegroundWindow() == oldFront;
           bool gaveBack = false;
           try
           {
@@ -1751,7 +1751,8 @@ namespace SkyWake
               return okr;
             }
             Dictionary<string, object> okt = Ok(id);
-            okt["way"] = way; okt["did"] = true; okt["flew"] = false; okt["at"] = null; okt["value"] = ""; okt["left"] = null;
+            bool clearedOk = true;
+            okt["way"] = way; okt["did"] = clearedOk; okt["flew"] = false; okt["at"] = null; okt["value"] = ""; okt["left"] = null;
             okt["frontStayed"] = way == "front" ? false : frontStayed;
             okt["ms"] = (int)sw.ElapsedMilliseconds;
             if (way == "front") okt["gaveBack"] = false;
