@@ -366,6 +366,25 @@ namespace SkyWake
     public static int LP(int lo, int hi) { return unchecked((int)((hi << 16) | (lo & 0xFFFF))); }
   }
 
+  [ComImport]
+  [Guid("2e941141-7f97-4756-ba1d-9decde894a3d")]
+  [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IApplicationActivationManager
+  {
+    [PreserveSig]
+    int ActivateApplication([In, MarshalAs(UnmanagedType.LPWStr)] string appUserModelId, [In, MarshalAs(UnmanagedType.LPWStr)] string arguments, [In] int options, [Out] out uint processId);
+    [PreserveSig]
+    int ActivateForFile([In, MarshalAs(UnmanagedType.LPWStr)] string appUserModelId, [In] IntPtr itemArray, [In, MarshalAs(UnmanagedType.LPWStr)] string verb, [Out] out uint processId);
+    [PreserveSig]
+    int ActivateForProtocol([In, MarshalAs(UnmanagedType.LPWStr)] string appUserModelId, [In] IntPtr itemArray, [Out] out uint processId);
+  }
+
+  [ComImport]
+  [Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
+  class ApplicationActivationManager
+  {
+  }
+
   public class Helper : IDisposable
   {
     readonly uint selfPid;
@@ -1029,7 +1048,7 @@ namespace SkyWake
       volatile bool stop;
       bool keepFront, inFront, theirs, oursCame, userIn, userMoved, wasClick, onTaskbar, switching;
       IntPtr user;
-      DateTime oursAt, switchAt, pressAt, sentAt;
+      DateTime oursAt, switchAt, pressAt, sentAt, oursCameAt;
 
       // target is the window of the step. With open there is none yet, only the started program.
       public FrontGuard(IntPtr target, string program)
@@ -1041,7 +1060,7 @@ namespace SkyWake
         inFront = IsOurs(fg);
         if (!inFront) user = fg;
         WatchHand();                                       // what was pressed before doesn't count
-        oursAt = switchAt = pressAt = DateTime.MinValue;
+        oursAt = switchAt = pressAt = oursCameAt = DateTime.MinValue;
         watcher = new Thread(delegate() { while (!stop) { Round(); Thread.Sleep(45); } });
         watcher.IsBackground = true;
         watcher.Start();
@@ -1139,7 +1158,7 @@ namespace SkyWake
           if (user != IntPtr.Zero && !IsThere(user)) { user = IntPtr.Zero; came = false; }
           if (Since(oursAt) < HandMs || (came && Since(switchAt) < HandMs)) theirs = userIn = true;
           if (theirs) return true;
-          if (came) oursCame = true;
+          if (came) { oursCame = true; oursCameAt = DateTime.UtcNow; }
           if (!keepFront) back = user;
         }
         if (back != IntPtr.Zero) Native.Activate(back);
@@ -1153,6 +1172,24 @@ namespace SkyWake
         WatchUntil(until < latest ? until : latest);
       }
       public void WatchUntil(DateTime until) { while (DateTime.UtcNow < until && !UserIn) Thread.Sleep(20); }
+
+      // After open: wait until our window stayed quiet for quietMs, at most maxMs.
+      // Each time it comes forward the watcher gives the front back, and the quiet time starts again.
+      public void WatchQuiet(int quietMs, int maxMs)
+      {
+        DateTime began = DateTime.UtcNow;
+        DateTime cap = began.AddMilliseconds(maxMs);
+        while (!UserIn)
+        {
+          DateTime now = DateTime.UtcNow;
+          if (now >= cap) break;
+          DateTime last;
+          lock (gate) last = oursCameAt;
+          DateTime quietFrom = last == DateTime.MinValue ? began : last;
+          if (now >= quietFrom.AddMilliseconds(quietMs)) break;
+          Thread.Sleep(20);
+        }
+      }
 
       // At the end: ours is in front, or nobody for 0.1 seconds, then the user's window comes back.
       // Any other window: the user went there. True when a window of the user is in front.
@@ -3724,10 +3761,54 @@ namespace SkyWake
       Release();
     }
 
+    // Only shell:AppsFolder\<id>!<app>, nothing else behind shell:.
+    string StoreAppId(string program)
+    {
+      string name = (program ?? "").Trim();
+      if (!name.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)) return null;
+      string rest = name.Substring(6);
+      if (rest.StartsWith("AppsFolder\\", StringComparison.OrdinalIgnoreCase)) rest = rest.Substring(11);
+      else if (rest.StartsWith("AppsFolder/", StringComparison.OrdinalIgnoreCase)) rest = rest.Substring(11);
+      else return null;
+      if (rest.Length == 0) return null;
+      if (rest.IndexOf('\\') >= 0 || rest.IndexOf('/') >= 0 || rest.IndexOf(' ') >= 0) return null;
+      int bang = rest.IndexOf('!');
+      if (bang <= 0 || bang == rest.Length - 1) return null;
+      if (rest.IndexOf('!', bang + 1) >= 0) return null;
+      return rest;
+    }
+
+    bool StartStore(string appId, Dictionary<string, object> job, string target)
+    {
+      try
+      {
+        IApplicationActivationManager act = (IApplicationActivationManager)new ApplicationActivationManager();
+        StringBuilder args = new StringBuilder();
+        foreach (object aObj in Arr(job.ContainsKey("args") ? job["args"] : null))
+        {
+          string arg = Convert.ToString(aObj, CultureInfo.InvariantCulture);
+          if (arg.Length == 0) continue;
+          if (args.Length > 0) args.Append(' ');
+          args.Append('"').Append(arg.Replace("\"", "")).Append('"');
+        }
+        if (!string.IsNullOrEmpty(target))
+        {
+          if (args.Length > 0) args.Append(' ');
+          args.Append('"').Append(target.Replace("\"", "")).Append('"');
+        }
+        uint pid;
+        int hr = act.ActivateApplication(appId, args.Length == 0 ? null : args.ToString(), 0, out pid);
+        return hr >= 0;
+      }
+      catch { return false; }
+    }
+
     string FindProgram(string program)
     {
       string name = (program ?? "").Trim();
       if (name.Length == 0) return null;
+      if (name.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+        return StoreAppId(name) == null ? null : name;
       if (File.Exists(name)) return name;
       string exe = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name : name + ".exe";
       foreach (RegistryKey root in new RegistryKey[] { Registry.CurrentUser, Registry.LocalMachine })
@@ -3803,6 +3884,7 @@ namespace SkyWake
       string target = Str(job, "target", "");
       int waitMs = Int(job, "waitMs", 15000);
       bool started = false;
+      string storeId = StoreAppId(program);
       string exe = FindProgram(program);
       if (exe == null)
       {
@@ -3810,11 +3892,23 @@ namespace SkyWake
         nf["window"] = null; nf["started"] = started; nf["frontStayed"] = !started;
         return nf;
       }
-      string progName = Path.GetFileNameWithoutExtension(exe).ToLowerInvariant();
+      string progName = storeId != null ? "chatgpt" : Path.GetFileNameWithoutExtension(exe).ToLowerInvariant();
       HashSet<IntPtr> before = new HashSet<IntPtr>();
       foreach (IntPtr h in TopWindows()) before.Add(h);
       Watch(IntPtr.Zero, progName);
       try {
+      if (storeId != null)
+      {
+        started = StartStore(storeId, job, target);
+        if (!started)
+        {
+          Dictionary<string, object> a = Fail(id, "failed", "Could not start " + program);
+          a["window"] = null; a["started"] = false; a["frontStayed"] = !guard.OursCame;
+          return a;
+        }
+      }
+      else
+      {
       Native.STARTUPINFO si = new Native.STARTUPINFO();
       si.cb = Marshal.SizeOf(typeof(Native.STARTUPINFO));
       si.dwFlags = 1; si.wShowWindow = 4;
@@ -3836,6 +3930,7 @@ namespace SkyWake
         return a;
       }
       try { if (pi.hThread != IntPtr.Zero) Native.CloseHandle(pi.hThread); if (pi.hProcess != IntPtr.Zero) Native.CloseHandle(pi.hProcess); } catch {}
+      }
       DateTime until = DateTime.UtcNow.AddMilliseconds(Math.Max(100, waitMs));
       IntPtr found = IntPtr.Zero;
       while (DateTime.UtcNow < until && found == IntPtr.Zero)
@@ -3862,11 +3957,10 @@ namespace SkyWake
           if (pn == progName) { found = h; break; }
         }
       }
-      // A new window often comes forward a moment after it is there.
-      DateTime lateUntil = DateTime.UtcNow.AddSeconds(2);
+      // A new window often comes forward a moment after it is there, when its page is ready.
       if (found == IntPtr.Zero)
       {
-        Dictionary<string, object> a = Fail(id, "failed", "Program started but no window appeared in time.");
+        Dictionary<string, object> a = Fail(id, "window_closed", "The program started, but no window of it appeared.");
         a["window"] = null; a["started"] = true; a["frontStayed"] = !guard.OursCame;
         return a;
       }
@@ -3879,7 +3973,7 @@ namespace SkyWake
         if (!HasDocument(openRows)) PaintPage(found, paintUntil, 5000); // a browser that just starts
         if (!AlwaysOnTop(found)) PutBehindFront(found);
       }
-      guard.WatchUntil(lateUntil);
+      guard.WatchQuiet(2000, 8000);
       guard.GiveBack();
       uint fpid; Native.GetWindowThreadProcessId(found, out fpid);
       Dictionary<string, object> ok = Ok(id);

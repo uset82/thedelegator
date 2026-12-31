@@ -338,6 +338,23 @@ test("SW20-01 windows: one watcher decides about the front window, for every job
   assert.match(part("void OwnCleanup(IntPtr hwnd)", "void OwnActivate("), /if \(Native\.GetForegroundWindow\(\) == hwnd\) return;/);
 });
 
+test("SW20-30 windows: Store apps start by AppsFolder id, no window is window_closed, open watches until quiet", () => {
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  assert.match(cs, /string StoreAppId\(string program\)/);
+  assert.match(cs, /shell:AppsFolder/);
+  assert.match(cs, /IApplicationActivationManager/);
+  assert.match(cs, /ActivateApplication\(/);
+  assert.match(cs, /storeId != null \? "chatgpt"/);
+  assert.match(cs, /StartsWith\("shell:"/);
+  assert.match(cs, /Fail\(id, "window_closed", "The program started, but no window of it appeared."\)/);
+  assert.doesNotMatch(cs, /Program started but no window appeared in time/);
+  assert.match(cs, /guard\.WatchQuiet\(2000, 8000\)/);
+  assert.doesNotMatch(cs, /AddSeconds\(2\)/);
+  assert.match(cs, /if \(came\) \{ oursCame = true; oursCameAt = DateTime\.UtcNow; \}/);
+  // No new window, but the program already has one: name it with started false.
+  assert.match(cs, /ok\["started"\] = newWindow;/);
+});
+
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";
 
 if (!LIVE) {
