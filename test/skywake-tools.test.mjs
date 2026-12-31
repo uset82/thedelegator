@@ -203,7 +203,10 @@ describe("go, ask, never", { concurrency: true }, () => {
     const page = (target) => word(open("msedge", target).verdict);
     each(["https://example.com/form", "http://127.0.0.1:8080/", "docs/page.html"], "go", page);
     each(["javascript:alert(1)", "shell:startup", "ms-settings:", "https://me:pass@example.com", `https://example.com/?key=${KEY}`], "never", page);
-    each(["setup.exe", "tools/run.ps1", "../other/page.html", "\\\\other-pc\\share\\a.html"], "ask", page);
+    each(["setup.exe", "tools/run.ps1", "../other/page.html"], "ask", page);
+    assert.equal(page(join(root, "docs", "page.html")), "go", "the whole path of a file in this project");
+    // Another computer and a drive of Windows are no files of this project, on any system.
+    each(["\\\\other-pc\\share\\a.html", "//other-pc/share/a.html", "C:\\other\\page.html", "c:/other/page.html"], "ask", page);
     assert.equal(open("msedge", "docs/page.html").target, join(root, "docs", "page.html"), "the hands get the whole path");
     assert.equal(open("msedge", "https://example.com").target, "https://example.com/");
   });
@@ -259,6 +262,11 @@ describe("looking", { concurrency: true }, () => {
     const box = (role, name, value) => control(role, name, { value });
     const { first } = await flying([windowWith("msedge", "Test form - Edge", [box("check", "I was here", "on"), box("check", "Newsletter", "off"), box("check", "All files", "mixed"), box("radio", "Blue", "on"), box("check", "Old hands", null)])]);
     assert.deepEqual(first.controls, ["1 check “I was here”, ticked", "2 check “Newsletter”, not ticked", "3 check “All files”, partly ticked", "4 radio “Blue”, ticked", "5 check “Old hands”"]);
+  });
+
+  test("a field whose text can't be read says so, and an empty one doesn't", async () => {
+    const { first } = await flying([windowWith("msedge", "Form", [control("field", "Email", { value: null }), control("field", "Notes"), control("field", "Password", { secret: true }), page("Form")])]);
+    assert.deepEqual(first.controls, ["1 field “Email”, its text can't be read", "2 field “Notes”", "3 field “Password”, never", "4 document “Form”"]);
   });
 
   test("a box without a name isn't listed, but it is counted", async () => {

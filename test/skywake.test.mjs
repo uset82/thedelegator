@@ -578,6 +578,22 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.deepEqual([r.ok, r.sent, blind.sent], [true, true, [LINE]]);
   });
 
+  test("a box whose text can't be read is not an empty one", async () => {
+    // On 31 December the hands read every field as empty. A line was written on top of itself three times, and called sent.
+    const unread = desktop([chat({}, null)]);
+    let r = await wake(team(unread));
+    assert.deepEqual([r.ok, r.sent, r.reason, unread.steps("type").length], [false, false, "failed", 0]);
+    assert.match(r.detail, /can't read what stands in its chat box, so nothing was typed/);
+
+    // It could be read before, and not any more after the Enter. That is no proof that the line has left it, and no reason to write again.
+    const world = desktop([chat({ ways: { direct: "deaf", own: "deaf", front: "deaf" } })], {
+      answer: (job, jobs) => (job.mode === "look" && jobs.some((j) => j.do === "type") ? { ok: true, window: world.windows[0], more: 0, picture: null, controls: world.windows[0].controls.map((c) => (c.role === "field" ? { ...c, value: null } : c)) } : null),
+    });
+    r = await wake(team(world));
+    assert.deepEqual([r.ok, r.sent, r.reason, world.steps("type").length], [false, false, "failed", 1]);
+    assert.match(r.detail, /nobody knows whether the line was sent/);
+  });
+
   test("a yes without a measured result is no yes, and the line never goes out twice", async () => {
     const world = desktop([chat()], { answer: (job) => (job.mode === "step" ? { ok: true, way: "direct", flew: true } : null) });
     let r = await wake(team(world));
