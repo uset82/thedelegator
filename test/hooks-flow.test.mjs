@@ -299,10 +299,10 @@ test("Claude Code listens beside its chat, after its own check", async (t) => {
   assert.deepEqual([quiet.code, quiet.stderr], [0, ""]);
 
   // Nobody sits there: a script gets its result, not ten minutes of silence.
-  // Both calls are awaited, so each must return a result (run() throws on
-  // timeout); wall-clock between them is not a reliable bound on a busy PC.
   await p.hook("claude_code", "end", { prompt_id: "p3", stop_hook_active: true }, { env: { CLAUDE_CODE_SESSION_ATTENDED: "0" }, session: "script" });
   await p.hook("codex", "end", {}, { env: { DELEGATOR_LISTEN: "0" }, session: "script" });
+  assert.equal(p.window("ada", "script").turn, "idle", "nobody listens beside a script");
+  assert.equal(p.window("linus", "script").listener, undefined, "nobody listened inside it");
 });
 
 test("two windows of one IDE: each message goes to one of them", async (t) => {
