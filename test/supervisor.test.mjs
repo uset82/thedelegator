@@ -2812,3 +2812,58 @@ test("SW20-33 p4: reason 'out' does not count as a failed try, keeps until besid
     assert.equal(p.said("warning").length, 1, "no second warning at 30 minutes");
   }
 });
+
+test("SW20-33 answered: after three failed tries an 'answered' step rests with no user warning until a new sign of life", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" }, grace: { ide: "opencode" }, linus: { ide: "claude_code" } } });
+  const t0 = Date.now() + 60_000;
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: t0 - 30_000 });
+  noteWindow(p.ctx, { agent: "grace", session: "oc-1", turn: "working", now: t0 });
+  noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working", now: t0 });
+
+  // Ada asked Grace a question, and Grace answered it -> Ada has only an "answered" step.
+  const q = p.say("ada", "Which port does the page use?", { to: ["grace"], type: "question" });
+  p.say("grace", "Port 4151.", { to: ["ada"], replyTo: q.id });
+  assert.equal(stepsFor(p.look(), "ada")[0]?.kind, "answered", "setup puts an answered step on top");
+
+  let calls = 0;
+  const engine = pretendEngine({
+    skywakeFly: async () => {
+      calls += 1;
+      return { ok: false, sent: false, reason: "no_chat_box", detail: "Nothing in its window looks like its chat box.", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true };
+    },
+  });
+  const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 0, engine });
+
+  // Three failed tries on schedule (0m, +2m, +7m).
+  await run(t0);
+  await run(t0 + WAKE_SCHEDULE_MS[0]);
+  const thirdAt = t0 + WAKE_SCHEDULE_MS[0] + WAKE_SCHEDULE_MS[1];
+  await run(thirdAt);
+  assert.equal(calls, 3, "three failed tries ran");
+  assert.equal(p.said("warning").length, 0, "user gets no warning for an answered step");
+
+  // Past 15m, 1h, and 4h with no new sign of life: rests completely, still zero warnings.
+  await run(thirdAt + WAKE_SCHEDULE_MS[2] + 60_000);
+  await run(thirdAt + 60 * 60_000);
+  await run(thirdAt + 4 * 3_600_000);
+  assert.equal(calls, 3, "answered step rests after three failed tries while IDE stays silent");
+  assert.equal(p.said("warning").length, 0, "still zero user warnings while resting");
+
+  // Once Ada shows a newer sign of life (lastAct > last try), it wakes again with a fresh cycle.
+  const aliveAt = thirdAt + 4 * 3_600_000 + 60_000;
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: aliveAt });
+  await run(aliveAt + 60_000);
+  assert.equal(calls, 4, "wakes again once IDE shows a sign of life later than the last try");
+  assert.equal(readWakeRecord(p.ctx, "ada").failedTries, 1, "fresh retry cycle started after sign of life");
+  assert.equal(p.said("warning").length, 0, "still no user warning");
+
+  // Real work arriving while resting on an answered step still wakes the IDE right away.
+  await run(aliveAt + 60_000 + WAKE_SCHEDULE_MS[0]);
+  const secondThirdAt = aliveAt + 60_000 + WAKE_SCHEDULE_MS[0] + WAKE_SCHEDULE_MS[1];
+  await run(secondThirdAt);
+  await run(secondThirdAt + 60 * 60_000);
+  assert.equal(calls, 6, "rests again after a second cycle of three failed tries");
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "REAL-1", content: "Real work arrives" });
+  await run(secondThirdAt + 61 * 60_000);
+  assert.equal(calls, 7, "new real duty wakes the resting IDE immediately");
+});
