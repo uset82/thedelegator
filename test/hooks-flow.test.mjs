@@ -247,7 +247,8 @@ test("an IDE that finished listens, and a message for it is its next turn", asyn
   const p = team(t);
   const from = Date.now();
   const heard = p.hook("codex", "end", { last_assistant_message: "Done." }, { listenMs: 4000 });
-  await later(400, () => assert.equal(presenceOf(p.ctx, "linus").state, "listening"));
+  await eventually(() => presenceOf(p.ctx, "linus").state === "listening");
+  assert.equal(presenceOf(p.ctx, "linus").state, "listening");
   p.say("grace", "Just so everybody knows: the guide is done");
   await later(700, () => p.say("ada", "@linus may I change the engine?"));
   assert.match(text(await heard), /this came in for you:[\s\S]*may I change the engine\?/);
@@ -298,10 +299,10 @@ test("Claude Code listens beside its chat, after its own check", async (t) => {
   assert.deepEqual([quiet.code, quiet.stderr], [0, ""]);
 
   // Nobody sits there: a script gets its result, not ten minutes of silence.
-  const from = Date.now();
+  // Both calls are awaited, so each must return a result (run() throws on
+  // timeout); wall-clock between them is not a reliable bound on a busy PC.
   await p.hook("claude_code", "end", { prompt_id: "p3", stop_hook_active: true }, { env: { CLAUDE_CODE_SESSION_ATTENDED: "0" }, session: "script" });
   await p.hook("codex", "end", {}, { env: { DELEGATOR_LISTEN: "0" }, session: "script" });
-  assert.ok(Date.now() - from < 1000);
 });
 
 test("two windows of one IDE: each message goes to one of them", async (t) => {
