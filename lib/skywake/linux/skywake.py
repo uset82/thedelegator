@@ -56,6 +56,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -4205,7 +4206,7 @@ def open_program(job):
         proc = subprocess.Popen(cmd + args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except Exception as e:
         return {"ok": False, "reason": "failed", "detail": "The program didn't start: %s" % str(e)[:100]}
-    wait_ms = max(500, min(int(job.get("waitMs") or 15000), 30000))
+    wait_ms = max(500, min(int(job.get("waitMs") or 15000), 45000))
     end = time.monotonic() + wait_ms / 1000.0
     name = clean(os.path.basename(program))
     names = {name} | set(_OPEN_ALIASES.get(name, ()))
@@ -4256,26 +4257,57 @@ def open_program(job):
     return {"ok": True, "window": w["window"], "started": started, "frontStayed": front_stayed}
 
 
+def _app_dirs():
+    """Every folder Linux keeps .desktop files in: the user's own first, then the
+    system's, then the Flatpak and Snap exports."""
+    home = os.path.expanduser("~")
+    return [
+        os.path.join(home, ".local/share/applications"),
+        "/usr/share/applications",
+        "/usr/local/share/applications",
+        "/var/lib/flatpak/exports/share/applications",
+        os.path.join(home, ".local/share/flatpak/exports/share/applications"),
+        "/var/lib/snapd/desktop/applications",
+    ]
+
+
 def _command_for(program):
-    # A .desktop file by that name, or a command on PATH.
+    """The command that starts `program`.
+
+    A .desktop file counts when its file name or its Name= line (also a
+    localized Name[xx]=) is the program, else a command of that name on PATH.
+    Exec= is read with shlex, so a quoted path with a space stays one command,
+    and the field codes (%U, %F, %i, ...) are dropped.
+    """
     p = clean(program)
-    dirs = [os.path.expanduser("~/.local/share/applications"), "/usr/share/applications", "/usr/local/share/applications"]
-    for d in dirs:
+    if not p:
+        return None
+    for d in _app_dirs():
         try:
-            for f in os.listdir(d):
-                if not f.endswith(".desktop"):
-                    continue
-                base = clean(f[:-8])
-                if base != p:
-                    continue
-                with open(os.path.join(d, f), "r", errors="replace") as fh:
-                    for line in fh:
-                        if line.startswith("Exec="):
-                            parts = [x for x in line[5:].strip().split() if not x.startswith("%")]
-                            if parts:
-                                return parts
+            files = sorted(os.listdir(d))
         except Exception:
             continue
+        for f in files:
+            if not f.endswith(".desktop"):
+                continue
+            try:
+                with open(os.path.join(d, f), "r", errors="replace") as fh:
+                    lines = fh.read().splitlines()
+            except Exception:
+                continue
+            shown = [clean(line[5:]) for line in lines if line.startswith("Name=")]
+            shown += [clean(line.split("=", 1)[1]) for line in lines if line.startswith("Name[") and "=" in line]
+            if clean(f[:-8]) != p and p not in shown:
+                continue
+            for line in lines:
+                if line.startswith("Exec="):
+                    try:
+                        parts = shlex.split(line[5:].strip())
+                    except Exception:
+                        parts = line[5:].strip().split()
+                    parts = [x for x in parts if x and not x.startswith("%")]
+                    if parts:
+                        return parts
     exe = shutil.which(program)
     return [exe] if exe else None
 

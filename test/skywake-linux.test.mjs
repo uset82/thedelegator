@@ -3513,3 +3513,118 @@ print(json.dumps(out))
   assert.equal(got.empty, "", "no letters, no sentence");
   assert.equal(got.over, "This text has 3 letters, and only 0 can be typed in the time of this step. Nothing was typed.", "a step whose time is up fits no letter");
 });
+
+// ---------------------------------------------------------------------------
+// SW20-31 — opening a closed IDE on Linux and Mac.
+// ---------------------------------------------------------------------------
+
+test("linux: open finds every program: quoted Exec, %-codes dropped, Name= counts, Flatpak and Snap folders", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend applications");
+  const script = `
+import importlib.util, json, os, shutil, sys, tempfile
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+root = tempfile.mkdtemp(prefix="sw31-apps-")
+NL = chr(10)
+def put(folder, name, lines):
+    d = os.path.join(root, folder)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+        fh.write(NL.join(["[Desktop Entry]", "Type=Application"] + lines) + NL)
+
+put("user", "myeditor.desktop", ['Name=My Editor', 'Exec="/opt/My Apps/Editor/bin/editor" --fresh %U'])
+put("user", "code.desktop", ['Name=Visual Studio Code', 'Exec=/usr/share/code/code --unity-launch %F'])
+put("user", "escaped.desktop", ['Name=Escaped', 'Exec=/opt/Escaped\\\\ Tools/run --flag file:///tmp/x %i'])
+put("flatpak-user", "com.spotify.Client.desktop", ['Name=Spotify', 'Exec=/usr/bin/flatpak run com.spotify.Client %U'])
+put("snap", "audio.desktop", ['Name=Audio', 'Exec="/snap/bin/audio app" --opt %F'])
+put("user", "loc.desktop", ['Name=Locale', 'Name[en]=Local Editor', 'Exec=/usr/bin/loc-editor %U'])
+
+dirs = mod._app_dirs()
+want = ["/var/lib/flatpak/exports/share/applications",
+        os.path.expanduser("~/.local/share/flatpak/exports/share/applications"),
+        "/var/lib/snapd/desktop/applications"]
+out = {"has_all": all(w in dirs for w in want),
+       "home_first": dirs[0] == os.path.expanduser("~/.local/share/applications")}
+
+real = mod._app_dirs
+mod._app_dirs = lambda: [os.path.join(root, "user"), os.path.join(root, "flatpak-user"), os.path.join(root, "snap")]
+out["quoted"] = mod._command_for("myeditor")
+out["by_name"] = mod._command_for("Visual Studio Code")
+out["by_name_lower"] = mod._command_for("visual studio code")
+out["by_file"] = mod._command_for("code")
+out["escaped"] = mod._command_for("escaped")
+out["flatpak_by_name"] = mod._command_for("Spotify")
+out["flatpak_by_file"] = mod._command_for("com.spotify.Client")
+out["snap_by_file"] = mod._command_for("audio")
+out["localized_name"] = mod._command_for("Local Editor")
+out["missing"] = mod._command_for("no-such-program-xyz")
+out["flatpak_prefix"] = mod._command_for("com.spotify")
+mod._app_dirs = lambda: [os.path.join(root, "empty")]
+out["path"] = mod._command_for("sh")
+out["path_expected"] = [mod.shutil.which("sh")] if mod.shutil.which("sh") else None
+mod._app_dirs = real
+shutil.rmtree(root, ignore_errors=True)
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `desktop lookup: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.has_all, true, "Flatpak (system and user) and Snap application folders are searched");
+  assert.equal(got.home_first, true, "the user's own applications come first");
+  assert.deepEqual(got.quoted, ["/opt/My Apps/Editor/bin/editor", "--fresh"], "a quoted Exec with a space is one command; %U is dropped");
+  assert.deepEqual(got.by_name, ["/usr/share/code/code", "--unity-launch"], "the Name= line finds code.desktop for 'Visual Studio Code'");
+  assert.deepEqual(got.by_name_lower, ["/usr/share/code/code", "--unity-launch"], "the Name= compare ignores case");
+  assert.deepEqual(got.by_file, ["/usr/share/code/code", "--unity-launch"], "the file's base name still counts");
+  assert.deepEqual(got.escaped, ["/opt/Escaped Tools/run", "--flag", "file:///tmp/x"], "an escaped space in Exec stays inside its command; %i is dropped");
+  assert.deepEqual(got.flatpak_by_name, ["/usr/bin/flatpak", "run", "com.spotify.Client"], "a Flatpak in its own folder is found by Name=");
+  assert.deepEqual(got.flatpak_by_file, ["/usr/bin/flatpak", "run", "com.spotify.Client"], "a Flatpak is found by its file's base name");
+  assert.deepEqual(got.snap_by_file, ["/snap/bin/audio app", "--opt"], "a Snap is found in the Snap folder, with a quoted Exec kept whole");
+  assert.deepEqual(got.localized_name, ["/usr/bin/loc-editor"], "a localized Name[xx]= line counts too");
+  assert.equal(got.missing, null, "an unknown program is not found");
+  assert.equal(got.flatpak_prefix, null, "a command prefix is not a program: com.spotify does not match com.spotify.Client");
+  assert.deepEqual(got.path, got.path_expected, "a command on PATH still counts when no .desktop file says so");
+});
+
+test("linux: open waits up to 45 seconds for a slow IDE, never longer, and a shorter job keeps its own wait", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed for the pretend clock");
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class Clock:
+    def __init__(self): self.t = 100.0; self.slept = 0.0
+    def monotonic(self): return self.t
+    def sleep(self, s): self.slept += s; self.t += s
+clock = Clock()
+mod.time = clock
+class FakeProc:
+    pid = 4242
+mod.subprocess.Popen = lambda args, **kw: FakeProc()
+mod._command_for = lambda p: ["/usr/bin/" + p]
+mod.status = lambda: {"display": "none", "ready": True, "missing": [], "ways": []}
+mod.list_windows = lambda: []
+out = {}
+for label, ms in (("60000", 60000), ("15000", 15000), ("45000", 45000), ("none", None)):
+    clock.t = 100.0; clock.slept = 0.0
+    job = {"program": "myide", "args": [], "target": None}
+    if ms is not None:
+        job["waitMs"] = ms
+    r = mod.open_program(job)
+    out[label] = {"slept": round(clock.slept, 3), "reason": r.get("reason"), "ok": r.get("ok")}
+print(json.dumps(out))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 20000 });
+  assert.equal(r.status, 0, `open wait: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got["60000"].reason, "window_closed", "an IDE that never shows a window is window_closed");
+  assert.ok(got["60000"].slept >= 44.5 && got["60000"].slept <= 45.5, `a 60 s wish is capped at 45 s and still waited: ${JSON.stringify(got["60000"])}`);
+  assert.equal(got["45000"].slept, 45, "45 seconds is allowed");
+  assert.equal(got["15000"].slept, 15, "a 15 s job still waits 15 s");
+  assert.equal(got["none"].slept, 15, "no waitMs means the 15 s default");
+});
