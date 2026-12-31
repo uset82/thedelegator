@@ -2178,7 +2178,7 @@ def step_own(job, win, old, obj):
                 _may_have_sent(job)
                 o.key("enter")
                 lend = time.monotonic() + 1.5
-                left = False
+                left, now_text = False, None
                 while time.monotonic() < lend:
                     if _abandoned(job):
                         break
@@ -2188,6 +2188,7 @@ def step_own(job, win, old, obj):
                         left = True
                         break
                     time.sleep(0.08)
+                seen = now_text
             res = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": left, "detail": "" if did else "The text didn't read back from the field."}
             if job.get("enter"):
                 res["entered"] = bool(entered)
@@ -3310,7 +3311,7 @@ def step_front(job, win, old, obj):
                                 else:
                                     entered = True
                                     lend = time.monotonic() + 1.5
-                                    left = False
+                                    left, now_text = False, None
                                     while time.monotonic() < lend:
                                         if _abandoned(job):
                                             break
@@ -3320,6 +3321,7 @@ def step_front(job, win, old, obj):
                                             left = True
                                             break
                                         time.sleep(0.08)
+                                    seen = now_text
                         if ans is None:
                             ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": left, "detail": "" if did else "The text didn't read back from the field."}
                             if job.get("enter"):
@@ -3607,7 +3609,7 @@ def _front_hyprland(job, win, old, obj):
                             else:
                                 entered = True
                                 lend = time.monotonic() + 1.5
-                                left = False
+                                left, now_text = False, None
                                 while time.monotonic() < lend:
                                     if _abandoned(job):
                                         break
@@ -3617,6 +3619,7 @@ def _front_hyprland(job, win, old, obj):
                                         left = True
                                         break
                                     time.sleep(0.08)
+                                seen = now_text
                     if ans is None:
                         ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": left, "detail": "" if did else "The text didn't read back from the field."}
                         if job.get("enter"):
@@ -3804,7 +3807,7 @@ def _front_gnome(job, win, old, obj):
                                         entered = True
                                         _may_have_sent(job)
                                         lend = time.monotonic() + 1.5
-                                        left = False
+                                        left, now_text = False, None
                                         while time.monotonic() < lend:
                                             if _abandoned(job):
                                                 break
@@ -3814,6 +3817,7 @@ def _front_gnome(job, win, old, obj):
                                                 left = True
                                                 break
                                             time.sleep(0.08)
+                                        seen = now_text
                             if ans is None:
                                 ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": left, "detail": "" if did else "The text didn't read back from the field."}
                                 if job.get("enter"):
