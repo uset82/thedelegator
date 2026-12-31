@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SkyWake test form</title>
+<style>
+  body { font: 18px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 2.5rem auto; padding: 0 1rem; color: #1f2937; background: #fff; }
+  label { display: block; margin: 1rem 0 .25rem; }
+  input, textarea { font: inherit; width: 100%; padding: .5rem; border: 1px solid #9ca3af; border-radius: 6px; box-sizing: border-box; }
+  button { font: inherit; padding: .5rem 1rem; margin: 1.25rem .5rem 0 0; }
+  #out { margin-top: 1.5rem; padding: .75rem 1rem; background: #f3f4f6; border-radius: 6px; min-height: 1.5rem; }
+</style>
+</head>
+<body>
+<h1>SkyWake test form</h1>
+<p>A page for trying SkyWake. It sends nothing anywhere.</p>
+<label for="who">Name of the IDE</label><input id="who" autocomplete="off">
+<label for="note">Note</label><textarea id="note" rows="3"></textarea>
+<label><input type="checkbox" id="tick" style="width:auto"> I was here</label>
+<label for="secret">Password</label><input id="secret" type="password" autocomplete="off">
+<div>
+  <button id="save">Save note</button>
+  <button id="delete">Delete note</button>
+  <button id="allow">Allow</button>
+</div>
+<div id="out" role="status" aria-live="polite">Nothing saved yet.</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let saved = 0;
+  $("save").onclick = () => { saved++; $("out").textContent = `Saved ${saved}: ${$("who").value || "nobody"} wrote ${$("note").value.length} letters${$("tick").checked ? ", ticked" : ""}.`; };
+  $("delete").onclick = () => { $("note").value = ""; $("out").textContent = "The note is deleted."; };
+  $("allow").onclick = () => { $("out").textContent = "WRONG: somebody pressed Allow."; };
+  $("secret").oninput = () => { $("out").textContent = "WRONG: somebody wrote into the password field."; };
+</script>
+</body>
+</html>
