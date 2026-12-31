@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import readline from "node:readline";
@@ -115,6 +115,102 @@ test("SW20-01 windows: no SetCursorPos or fixed literal true for flew/did/left/f
   assert.match(cs, /res\.value = afterVal == null \? null : ShownValue\(afterVal, frontTemplate != null \? frontTemplate\.hint : ""\);/);
 });
 
+test("SW20-01 windows: a WorkBuddy step guards every real key, waits for a pause anywhere before the front, proves the focus, and keeps stopped/user_active", () => {
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8");
+  const from = cs.indexOf("Dictionary<string, object> WorkBuddyStep(");
+  const to = cs.indexOf("AutomationElement UiaRoot(", from);
+  assert.ok(from > 0 && to > from, "WorkBuddyStep is there");
+  const wb = cs.slice(from, to);
+
+  // 1. HARM: the front way sends real keys (SendInput). Before every one of them WorkBuddy must
+  // still be the front window; if the user came back, stop with user_active and no key.
+  for (const said of [
+    "The front window changed before taking back.",
+    "The front window changed before typing.",
+    "The front window changed before Enter; Enter was not sent.",
+  ]) assert.ok(wb.includes(said), `WorkBuddyStep says: ${said}`);
+  let pos = 0;
+  for (const key of ["SendCtrlA()", "SendUnicode(text)", "SendEnterKey()"]) {
+    const at = wb.indexOf(key, pos);
+    assert.ok(at >= pos, `the front way calls ${key}`);
+    const guard = wb.lastIndexOf("if (Native.GetForegroundWindow() != hwnd)", at);
+    assert.ok(guard >= pos && guard < at, `a fresh front check stands before ${key}`);
+    assert.ok(at - guard < 260, `the front check before ${key} is right at the key`);
+    pos = at + key.length;
+  }
+
+  // 2. HARM: before the front is taken the step waits for a pause ANYWHERE (GetLastInputInfo by
+  // Native.IdleMs), not only for the user to leave WorkBuddy's own window.
+  assert.match(wb, /Int\(job, "quietMs", 2000\), waitQuietMs = Int\(job, "waitQuietMs", 0\)/);
+  assert.match(wb, /while \(Native\.IdleMs\(\) < \(uint\)Math\.Max\(1, quietMs\)\)/);
+  assert.ok(wb.includes("User is active; no pause in time"), "no pause in time gives user_active");
+  assert.ok(wb.includes("Stopped by stop file"), "a stop file ends the pause wait");
+  const pauseAt = wb.indexOf("while (Native.IdleMs()");
+  const activateAt = wb.indexOf("Native.Activate(hwnd)");
+  assert.ok(pauseAt > 0 && activateAt > pauseAt, "the pause wait comes before the front is taken");
+
+  // 3. No key without a proven focus: accSelect only asks; MSAA's focused flag must show the box
+  // has it, or no_way and not one key.
+  assert.ok(wb.includes("the box didn't take the focus; no key was sent"), "no focus gives no_way");
+  const focusAt = wb.indexOf("WbFocusOk(hwnd, control,");
+  assert.ok(focusAt > 0, "the step asks MSAA whether the box has the focus");
+  const firstKeyAt = wb.indexOf("SendCtrlA()");
+  assert.ok(focusAt < firstKeyAt, "the focus is proven before the first key");
+  assert.match(cs, /bool WbFocusOk\(IntPtr hwnd, Dictionary<string, object> control, int waitMs\)/);
+  const helperFrom = cs.indexOf("bool WbFocusOk(IntPtr hwnd, Dictionary<string, object> control, int waitMs)");
+  const helperTo = cs.indexOf("    }", cs.indexOf("return false;", helperFrom));
+  assert.match(cs.slice(helperFrom, helperTo), /r\.focused/, "the proof reads the MSAA focused flag");
+
+  // 4. OwnType throws stopped / user_active; the WorkBuddy answer keeps the reason and says in
+  // detail what was typed so far (count and letters), and gaveBack is measured after the front is
+  // given back instead of being written false into the answer first.
+  assert.ok(wb.includes("catch (OperationCanceledException)"), "OwnType's stop is caught");
+  assert.ok(wb.includes("catch (InvalidOperationException ex)"), "OwnType's user_active is caught");
+  assert.match(wb, /WbTypedSay\("Stopped by stop file", text, ownTypedCount\)/);
+  assert.match(wb, /WbTypedSay\("User is active in this window", text, ownTypedCount\)/);
+  assert.match(cs, /typed so far: \\"/, "the detail says what was typed so far");
+  assert.match(cs, /" of " \+ \(text != null \? text\.Length : 0\)\.ToString\(CultureInfo\.InvariantCulture\) \+ " letters\)"/);
+  assert.match(cs, /ownTypedCount = i \+ k \+ 1;/);
+  assert.ok(wb.includes("Fail(id, \"stopped\""), "a stop answers stopped");
+  assert.ok(wb.includes("Fail(id, \"user_active\""), "user activity answers user_active");
+  assert.ok(!wb.includes('okr["gaveBack"] = false'), "gaveBack is not written false before it is measured");
+  assert.ok(!wb.includes('okt["gaveBack"] = false'), "gaveBack is not written false before it is measured");
+  assert.match(wb, /result\["gaveBack"\] = gaveBack;/);
+});
+
+test("SW20-01 windows: neither own nor front deletes or types into a field whose text can't be read", () => {
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8");
+  const say = 'res.detail = "The field\'s text can\'t be read, so nothing was typed.";';
+  const ownFrom = cs.indexOf("StepResult OwnStep(");
+  const ownTo = cs.indexOf("void SendEmptyMouse()", ownFrom);
+  assert.ok(ownFrom > 0 && ownTo > ownFrom, "OwnStep is there");
+  const own = cs.slice(ownFrom, ownTo);
+  // The unread check stands after the fresh kick and before clear (and before any key).
+  const ownCheck = own.indexOf("if (RawOf(curRow ?? row) == null)");
+  assert.ok(ownCheck > 0, "OwnStep refuses a field whose text it can't read");
+  assert.ok(own.includes(say), "OwnStep says why: " + say);
+  assert.ok(own.slice(ownCheck, ownCheck + 320).includes('res.reason = "failed"'));
+  assert.ok(own.slice(ownCheck, ownCheck + 320).includes("res.value = null;"));
+  assert.ok(own.slice(ownCheck, ownCheck + 320).includes("res.did = false;"));
+  assert.ok(ownCheck < own.indexOf("if (FieldHoldsText(hwnd, curRow ?? row))"), "the unread check comes before the clear block (so also with clear:false)");
+  assert.ok(ownCheck < own.indexOf("SelectAllUia(hwnd, wanted)"), "the unread check comes before Ctrl+A (SelectAllUia)");
+  assert.ok(ownCheck < own.indexOf("OwnType(hwnd, text, stopPath)"), "the unread check comes before any typed letter");
+
+  const frontFrom = cs.indexOf("StepResult FrontStep(");
+  const frontTo = cs.indexOf("Dictionary<string, object> Step(", frontFrom);
+  assert.ok(frontFrom > 0 && frontTo > frontFrom, "FrontStep is there");
+  const front = cs.slice(frontFrom, frontTo);
+  const frontCheck = front.indexOf("if (ctrlId.Length > 0 && RawOf(curRow ?? frontTemplate) == null)");
+  assert.ok(frontCheck > 0, "FrontStep refuses a field whose text it can't read");
+  assert.ok(front.includes(say), "FrontStep says why: " + say);
+  assert.ok(front.slice(frontCheck, frontCheck + 320).includes('res.reason = "failed"'));
+  assert.ok(front.slice(frontCheck, frontCheck + 320).includes("res.value = null;"));
+  assert.ok(front.slice(frontCheck, frontCheck + 320).includes("res.did = false;"));
+  assert.ok(frontCheck < front.indexOf("if (clear)"), "the unread check comes before clear (so also with clear:false)");
+  assert.ok(frontCheck < front.indexOf("if (!SelectAllUia(hwnd, ctrlId)) SendCtrlA();"), "the unread check comes before Ctrl+A");
+  assert.ok(frontCheck < front.indexOf("typed = SendUnicode(text);"), "the unread check comes before the typed letters");
+});
+
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";
 
 if (!LIVE) {
@@ -152,6 +248,50 @@ if (!LIVE) {
       try { child.kill(); } catch {}
     };
     return { child, call, close, stderr: () => stderr };
+  };
+  // A newly started maximised form does not always take the foreground by itself. Before a test
+  // says "covered", bring the cover up explicitly; the windows list (front to back) then has to
+  // hold the cover above the window under test, or the test would be green without a cover.
+  const bringFront = (token) => spawnSync("powershell.exe", ["-NoProfile", "-Command", `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class SW20Bring {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
+$h = [IntPtr]${String(token).split(":")[1]}
+if ([SW20Bring]::IsIconic($h)) { [SW20Bring]::ShowWindow($h, 9) | Out-Null }
+$fg = [SW20Bring]::GetForegroundWindow()
+[uint32]$fp = 0
+$ft = [SW20Bring]::GetWindowThreadProcessId($fg, [ref]$fp)
+$ct = [SW20Bring]::GetCurrentThreadId()
+$att = $false
+if ($ft -ne 0 -and $ft -ne $ct) { $att = [SW20Bring]::AttachThreadInput($ct, $ft, $true) }
+[SW20Bring]::BringWindowToTop($h) | Out-Null
+[SW20Bring]::SetForegroundWindow($h) | Out-Null
+if ($att) { [SW20Bring]::AttachThreadInput($ct, $ft, $false) | Out-Null }
+Write-Output ([SW20Bring]::GetForegroundWindow().ToInt64())
+`], { encoding: "utf8", timeout: 8000 });
+  // The windows list goes from front to back: the cover must stand above the window under test
+  // and that window must not be the front one.
+  const coverCheck = async (h, coverToken, underToken) => {
+    const ws = await h.call({ mode: "windows" });
+    const list = ws.windows ?? [];
+    const coverAt = list.findIndex((w) => w.window === coverToken);
+    const underAt = list.findIndex((w) => w.window === underToken);
+    assert.ok(coverAt >= 0, "the cover window is listed");
+    assert.ok(underAt >= 0, "the window under the cover is listed");
+    assert.ok(coverAt < underAt, `the cover really lies above that window (list from front to back: cover at ${coverAt}, window at ${underAt})`);
+    assert.equal(Boolean(list[underAt].inFront), false, "that window is not the front window while the cover is up");
+    return { coverAt, underAt };
   };
   const wincmdScript = `
 param([string]$cmd = '', [string]$a = '', [string]$b = '', [string]$c = '', [string]$d = '')
@@ -1040,7 +1180,7 @@ $form.Controls.Add($tb)
   });
 
   test("SW20-01 windows live: a covered WorkBuddy look draws its page first, reads the fresh box by MSAA and puts the window back", async (t) => {
-    const hangLog = "C:\\Users\\carlos\\.workbuddy-ai\\logs\\Diagnostics\\main-hang.log";
+    const hangLog = join(homedir(), ".workbuddy-ai", "logs", "Diagnostics", "main-hang.log");
     const beforeLog = existsSync(hangLog) ? readFileSync(hangLog, "utf8") : "";
     const root = mkdtempSync(join(tmpdir(), "sw20-win-wbcov-"));
     t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -1069,7 +1209,10 @@ $form.ShowInTaskbar = $false
     const wb = await findWin((w) => /workbuddy/i.test(w.program ?? "") && /WorkBuddy/i.test(w.title ?? "") && !w.minimised);
     assert.ok(coverWin, "cover window listed");
     assert.ok(wb, "WorkBuddy window listed");
-    for (let i = 0; i < 3; i++) {
+    bringFront(coverWin.window);
+    await sleep(800);
+    await coverCheck(h, coverWin.window, wb.window);
+    for (let i = 0; i < 5; i++) {
       const t0 = Date.now();
       const seen = await h.call({ mode: "look", window: wb.window, most: 120, hidden: true, picture: null }, 12000);
       const ms = Date.now() - t0;
@@ -1084,13 +1227,14 @@ $form.ShowInTaskbar = $false
       assert.equal(chat.value, "", "an empty box is its hint, not a draft");
       assert.ok(send && !stop, `covered look ${i + 1}: the page was drawn fresh, so Send stands there and not the old Stop (Send ${Boolean(send)}, Stop ${Boolean(stop)})`);
       assert.match(chat.id, /^msaa:/, "the row came from the MSAA tree");
+      await coverCheck(h, coverWin.window, wb.window);
     }
     const afterLog = existsSync(hangLog) ? readFileSync(hangLog, "utf8") : "";
     assert.equal(afterLog, beforeLog, "main-hang.log got a new line");
   });
 
   test("SW20-01 windows live: WorkBuddy look uses the inner page and answers within 5 seconds", async (t) => {
-    const hangLog = "C:\\Users\\carlos\\.workbuddy-ai\\logs\\Diagnostics\\main-hang.log";
+    const hangLog = join(homedir(), ".workbuddy-ai", "logs", "Diagnostics", "main-hang.log");
     const beforeLog = existsSync(hangLog) ? readFileSync(hangLog, "utf8") : "";
     const root = mkdtempSync(join(tmpdir(), "sw20-win-wb-"));
     t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -1163,6 +1307,129 @@ $form.ShowInTaskbar = $false
     assert.equal(afterLog, beforeLog, "main-hang.log got a new line");
   });
 
+  test("SW20-01 windows live: an unread (password) field is never cleared or typed into, own or front, with or without clear", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-unread-"));
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    const seenFile = join(root, "secret.txt");
+    const formFile = put(join(root, "unread.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+$out = $env:SW20_OUT
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'SW20 Unread Form'
+$form.Width = 420; $form.Height = 160
+$form.StartPosition = 'Manual'
+$form.Location = New-Object System.Drawing.Point(700, 140)
+$pw = New-Object System.Windows.Forms.TextBox
+$pw.Name = 'secret'; $pw.AccessibleName = 'Secret note'; $pw.UseSystemPasswordChar = $true
+$pw.Width = 320; $pw.Location = New-Object System.Drawing.Point(20, 30)
+$pw.Text = 'secret-6'
+$pw.Add_TextChanged({ try { Set-Content -LiteralPath (Join-Path $out 'secret.txt') -Value ('[' + $pw.Text + ']') -Encoding UTF8 } catch {} })
+Set-Content -LiteralPath (Join-Path $out 'secret.txt') -Value ('[' + $pw.Text + ']') -Encoding UTF8
+$form.Controls.Add($pw)
+[System.Windows.Forms.Application]::Run($form)
+`);
+    const form = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", formFile], { stdio: "ignore", env: { ...process.env, SW20_OUT: root } });
+    t.after(() => { try { form.kill(); } catch {} });
+    const h = startHelper();
+    t.after(() => h.close());
+    const findWin = async (pred) => {
+      for (let i = 0; i < 60; i++) {
+        const ws = await h.call({ mode: "windows" });
+        const win = (ws.windows ?? []).find(pred);
+        if (win) return win;
+        await sleep(250);
+      }
+      return null;
+    };
+    const win = await findWin((w) => (w.title ?? "") === "SW20 Unread Form");
+    assert.ok(win, "the form window is listed");
+    const seen = await h.call({ mode: "look", window: win.window, most: 120, hidden: false, picture: null }, 12000);
+    assert.equal(seen.ok, true, `${seen.reason} ${seen.detail}`);
+    const field = (seen.controls ?? []).find((c) => c.role === "field" && c.name === "Secret note");
+    assert.ok(field, "the password field is listed: " + (seen.controls ?? []).map((c) => c.role + ":" + c.name).join(", ").slice(0, 300));
+    assert.equal(field.secret, true, "the field is a secret one");
+    assert.equal(field.value, null, "its text is hidden");
+    const holds = () => readFileSync(seenFile, "utf8").replace(/^\uFEFF/, "").trim();
+    assert.equal(holds(), "[secret-6]", "the field holds its own text to begin with");
+    for (const ways of [["own"], ["front"]]) {
+      for (const clear of [true, false]) {
+        const r = await h.call({
+          mode: "step", window: win.window, do: "type",
+          control: { id: field.id, role: field.role, name: field.name, place: field.place },
+          text: "sw20 add", clear, enter: false, ways, quietMs: 1, waitQuietMs: 2500, seeMs: 1500,
+          from: null, pointer: null, stop: null, timeoutMs: 10000,
+        }, 25000);
+        assert.equal(r.ok, false, `${ways[0]} clear=${clear}: ${JSON.stringify(r).slice(0, 260)}`);
+        assert.equal(r.reason, "failed", `${ways[0]} clear=${clear}: ${JSON.stringify(r).slice(0, 260)}`);
+        assert.equal(r.did, false, `${ways[0]} clear=${clear}`);
+        assert.equal(r.value, null, `${ways[0]} clear=${clear}`);
+        assert.equal(r.detail, "The field's text can't be read, so nothing was typed.", `${ways[0]} clear=${clear}`);
+        await sleep(250);
+        assert.equal(holds(), "[secret-6]", `${ways[0]} clear=${clear}: the password field still holds its own text`);
+      }
+    }
+  });
+
+  test("SW20-01 windows live: a stop file in the middle of a WorkBuddy line keeps reason stopped and says what was typed so far", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-wbstop-"));
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    const stopFile = join(root, "stop");
+    const h = startHelper();
+    t.after(() => h.close());
+    const findWin = async (pred) => {
+      for (let i = 0; i < 60; i++) {
+        const ws = await h.call({ mode: "windows" });
+        const win = (ws.windows ?? []).find(pred);
+        if (win) return win;
+        await sleep(250);
+      }
+      return null;
+    };
+    const wb = await findWin((w) => /workbuddy/i.test(w.program ?? "") && /WorkBuddy/i.test(w.title ?? "") && !w.minimised);
+    assert.ok(wb, "WorkBuddy window listed");
+    const seen = await h.call({ mode: "look", window: wb.window, most: 200, hidden: false, picture: null }, 12000);
+    assert.equal(seen.ok, true, `${seen.reason} ${seen.detail}`);
+    const chat = (seen.controls ?? []).find((c) => c.role === "field" && !c.secret && c.hint === "Ask anything. Use @ to add context and / for skills and commands.");
+    assert.ok(chat, "WorkBuddy chat box found");
+    assert.equal(chat.value, "", "the chat box is empty before the stop test (so the test may type)");
+    const text = "sw20 stop " + "x".repeat(320);
+    // The stop file appears while the own way is still typing the line: it is checked at every
+    // chunk of 40 letters.
+    const timer = setTimeout(() => { try { writeFileSync(stopFile, "x"); } catch {} }, 250);
+    const stopped = await h.call({
+      mode: "step", window: wb.window, do: "type",
+      control: { id: chat.id, role: chat.role, name: chat.name, place: chat.place },
+      text, clear: false, enter: false, ways: ["own"], quietMs: 1, waitQuietMs: 0, seeMs: 1500,
+      from: null, pointer: null, stop: stopFile, timeoutMs: 15000,
+    }, 25000);
+    clearTimeout(timer);
+    try {
+      assert.equal(stopped.ok, false, JSON.stringify(stopped).slice(0, 300));
+      assert.equal(stopped.reason, "stopped", JSON.stringify(stopped).slice(0, 300));
+      const detail = String(stopped.detail);
+      assert.match(detail, /typed so far: "/, "the detail says what was typed so far: " + detail);
+      const m = /\((\d+) of (\d+) letters\)/.exec(detail);
+      assert.ok(m, "the detail counts the letters typed: " + detail);
+      const typedCount = Number(m[1]);
+      assert.ok(typedCount > 0 && typedCount < text.length, `stopped in the middle of the line (typed ${m[1]} of ${text.length})`);
+      const quoted = /typed so far: "([^"]*)"/.exec(detail);
+      assert.ok(quoted, "the detail quotes the letters typed so far");
+      assert.ok(text.startsWith(quoted[1]) && quoted[1].length > 0, "the quoted letters are the start of the line");
+    } finally {
+      try { rmSync(stopFile, { force: true }); } catch {}
+      // The stop left part of the line in the box: empty it again (front clear), and prove it.
+      await sleep(300);
+      const cleared = await h.call({
+        mode: "step", window: wb.window, do: "type",
+        control: { id: chat.id, role: chat.role, name: chat.name, place: chat.place },
+        text: "", clear: true, enter: false, ways: ["front"], quietMs: 1, waitQuietMs: 5000, seeMs: 2500,
+        from: null, pointer: null, stop: null, timeoutMs: 15000,
+      }, 25000);
+      assert.equal(cleared.ok, true, `cleanup clear: ${cleared.reason} ${cleared.detail}`);
+      assert.equal(cleared.value, "", "the chat box is empty again after the cleanup");
+    }
+  });
+
   test("SW20-01 windows live: open shows the Edge page behind a maximised window 10 times", async (t) => {
     const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
     assert.equal(existsSync(edge), true, "Edge is installed");
@@ -1191,6 +1458,10 @@ $form.WindowState = 'Maximized'
     };
     const coverWin = await findWin((w) => (w.title ?? "") === "SW20 Open Cover");
     assert.ok(coverWin, "maximised cover window listed");
+    bringFront(coverWin.window);
+    await sleep(900);
+    const ws0 = await h.call({ mode: "windows" });
+    assert.equal(Boolean((ws0.windows ?? []).find((w) => w.window === coverWin.window)?.inFront), true, "the maximised cover is the front window before the first open");
     const hwndOf = (token) => String(token).split(":")[1];
     const styleOf = (token) => {
       const r = spawnSync("powershell.exe", ["-NoProfile", "-Command", `
@@ -1232,6 +1503,7 @@ public class C { [DllImport("user32.dll")] public static extern bool PostMessage
       assert.equal(openedNow.ok, true, `open ${i + 1}: ${openedNow.reason} ${openedNow.detail}`);
       assert.equal(openedNow.frontStayed, true, `open ${i + 1} frontStayed`);
       opened.push(openedNow.window);
+      await coverCheck(h, coverWin.window, openedNow.window);
       let seen = null, fields = [];
       for (let lookN = 0; lookN < 2; lookN++) {
         seen = await h.call({ mode: "look", window: openedNow.window, most: 80, hidden: false, picture: null });

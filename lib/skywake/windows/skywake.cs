@@ -367,6 +367,7 @@ namespace SkyWake
     readonly PointerHost pointer;
     readonly bool ownElevated;
     IntPtr matchHwnd = IntPtr.Zero;
+    int ownTypedCount = 0;   // how many letters of the current line OwnType has sent (SW20-01)
 
     public Helper()
     {
@@ -1481,15 +1482,25 @@ namespace SkyWake
       Native.SetWindowLong(hwnd, GwlExStyle, oldEx | WsExLayered | WsExTransparent);
       Native.SetLayeredWindowAttributes(hwnd, 0, 1, LwaAlpha);
       Native.SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
-      Thread.Sleep(350);
-      Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+      // Poll while it is above the others (no 350 ms blind sleep): a covered page is drawn when the
+      // render host moves into WorkBuddy's own window, and that can be quick. Lower it again after
+      // 300 ms at the latest (or as soon as the page is here), then wait for the page itself.
       DateTime cap = DateTime.UtcNow.AddMilliseconds(3000);
       if (cap > until) cap = until;
+      DateTime lifted = DateTime.UtcNow;
+      bool lowered = false;
       while (DateTime.UtcNow < cap)
       {
-        if (FindRenderHost(hwnd) != IntPtr.Zero) { Thread.Sleep(150); break; }
-        Thread.Sleep(100);
+        bool here = FindRenderHost(hwnd) != IntPtr.Zero;
+        if (!lowered && (here || (DateTime.UtcNow - lifted).TotalMilliseconds >= 300))
+        {
+          Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+          lowered = true;
+        }
+        if (here && lowered) { Thread.Sleep(120); break; }
+        Thread.Sleep(25);
       }
+      if (!lowered) Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
       return true;
     }
 
@@ -1571,6 +1582,31 @@ namespace SkyWake
       return r.raw;
     }
 
+    // The box must prove it has the focus before any key is sent: accSelect only asks. MSAA marks
+    // the focused control with STATE_SYSTEM_FOCUSED, which MsaaSnap keeps in row.focused.
+    bool WbFocusOk(IntPtr hwnd, Dictionary<string, object> control, int waitMs)
+    {
+      DateTime until = DateTime.UtcNow.AddMilliseconds(Math.Max(100, waitMs));
+      while (true)
+      {
+        List<UiRow> now = MsaaSnap(hwnd, 1200);
+        Native.RECT wr; RealRect(hwnd, out wr);
+        UiRow r;
+        if (now != null && WbRowOf(now, control, wr, out r) && r.role == "field" && r.focused) return true;
+        if (DateTime.UtcNow >= until) return false;
+        Thread.Sleep(80);
+      }
+    }
+
+    // What a stopped own line says in its detail: the letters typed so far (up to 60) and how many
+    // of the whole line they were.
+    static string WbTypedSay(string why, string text, int typed)
+    {
+      int n = Math.Min(Math.Max(0, typed), text != null ? text.Length : 0);
+      string shown = n == 0 ? "" : text.Substring(0, Math.Min(n, 60)) + (n > 60 ? "..." : "");
+      return why + "; typed so far: \"" + shown + "\" (" + n.ToString(CultureInfo.InvariantCulture) + " of " + (text != null ? text.Length : 0).ToString(CultureInfo.InvariantCulture) + " letters)";
+    }
+
     void WbKey(IntPtr hwnd, int vk)
     {
       Native.Send(hwnd, 0x0100, new IntPtr(vk), new IntPtr(1), 500);
@@ -1599,6 +1635,7 @@ namespace SkyWake
       bool clear = Flag(job, "clear", false);
       bool enterKey = Flag(job, "enter", false);
       int seeMs = Math.Max(1, Math.Min(Int(job, "seeMs", 2500), Math.Max(1, timeoutMsJob - 1500)));
+      int quietMs = Int(job, "quietMs", 2000), waitQuietMs = Int(job, "waitQuietMs", 0);
       Dictionary<string, object> control = null;
       object co;
       if (job.TryGetValue("control", out co) && co is Dictionary<string, object>) control = (Dictionary<string, object>)co;
@@ -1609,6 +1646,8 @@ namespace SkyWake
       int oldEx = 0; IntPtr oldFront = IntPtr.Zero;
       bool lifted = false;
       Dictionary<string, object> lastFail = null;
+      Dictionary<string, object> result = null;
+      bool gaveBack = false;
       try
       {
         lifted = LiftWorkBuddy(hwnd, stepDeadline, out oldEx, out oldFront);
@@ -1653,7 +1692,7 @@ namespace SkyWake
           IntPtr userFront = Native.GetForegroundWindow();
           bool tookFront = false;
           bool frontStayed = oldFront != IntPtr.Zero && Native.GetForegroundWindow() == oldFront;
-          bool gaveBack = false;
+          gaveBack = false;
           try
           {
             string hint;
@@ -1661,6 +1700,16 @@ namespace SkyWake
             if (before == null) { lastFail = Fail(id, "failed", "Its chat box can't be read; nothing was typed."); lastFail["way"] = way; continue; }
             if (way == "front")
             {
+              // HARM: the front way takes the real keyboard for a moment. Wait for a pause
+              // ANYWHERE (not only in WorkBuddy's own window), then prove WorkBuddy is the front
+              // window before every real key below (SendCtrlA/SendBackspace/SendUnicode/SendEnterKey).
+              DateTime pauseUntil = DateTime.UtcNow.AddMilliseconds(Math.Max(0, waitQuietMs));
+              while (Native.IdleMs() < (uint)Math.Max(1, quietMs))
+              {
+                if (StopHit(stopPath)) { Dictionary<string, object> stw = Fail(id, "stopped", "Stopped by stop file"); stw["way"] = way; return stw; }
+                if (DateTime.UtcNow >= pauseUntil) { lastFail = Fail(id, "user_active", "User is active; no pause in time"); lastFail["way"] = way; return lastFail; }
+                Thread.Sleep(100);
+              }
               if (Native.IsIconic(hwnd)) Native.ShowWindow(hwnd, 9);
               Native.Activate(hwnd);
               DateTime takeUntil = DateTime.UtcNow.AddMilliseconds(1500);
@@ -1671,6 +1720,12 @@ namespace SkyWake
             IAccessible fa = MsaaAt(hwnd, fieldRow.id);
             if (fa != null) { try { fa.accSelect(1, 0); } catch {} }
             Thread.Sleep(120);
+            if (!WbFocusOk(hwnd, control, Math.Min(seeMs, 1500)))
+            {
+              lastFail = Fail(id, "no_way", "the box didn't take the focus; no key was sent");
+              lastFail["way"] = way; lastFail["did"] = false; lastFail["value"] = null;
+              continue;
+            }
             if (clear && before.Length > 0)
             {
               // Posted Ctrl+A does not select in Chromium/Slate (only real keys do): the own way
@@ -1686,6 +1741,7 @@ namespace SkyWake
               string av = before;
               while (true)
               {
+                if (Native.GetForegroundWindow() != hwnd) { lastFail = Fail(id, "user_active", "The front window changed before taking back."); lastFail["way"] = way; return lastFail; }
                 SendCtrlA(); Thread.Sleep(70); SendBackspace();
                 Thread.Sleep(140);
                 string h2;
@@ -1706,8 +1762,31 @@ namespace SkyWake
               bool typed = true;
               if (text.Length > 0)
               {
-                if (way == "front") typed = SendUnicode(text);
-                else { OwnType(hwnd, text, stopPath); typed = true; }
+                if (way == "front")
+                {
+                  if (Native.GetForegroundWindow() != hwnd) { lastFail = Fail(id, "user_active", "The front window changed before typing."); lastFail["way"] = way; return lastFail; }
+                  typed = SendUnicode(text);
+                }
+                else
+                {
+                  try { OwnType(hwnd, text, stopPath); typed = true; }
+                  catch (OperationCanceledException)
+                  {
+                    Dictionary<string, object> st = Fail(id, "stopped", WbTypedSay("Stopped by stop file", text, ownTypedCount));
+                    st["way"] = way; st["did"] = false; st["value"] = null;
+                    return st;
+                  }
+                  catch (InvalidOperationException ex)
+                  {
+                    if (ex.Message == "user_active")
+                    {
+                      Dictionary<string, object> ua = Fail(id, "user_active", WbTypedSay("User is active in this window", text, ownTypedCount));
+                      ua["way"] = way; ua["did"] = false; ua["value"] = null;
+                      return ua;
+                    }
+                    throw;
+                  }
+                }
               }
               string afterVal = null;
               bool seen = false;
@@ -1729,7 +1808,12 @@ namespace SkyWake
               bool gone = false, entered = false;
               if (enterKey)
               {
-                if (way == "front") entered = SendEnterKey();
+                if (way == "front")
+                {
+                  Thread.Sleep(70);
+                  if (Native.GetForegroundWindow() != hwnd) { lastFail = Fail(id, "user_active", "The front window changed before Enter; Enter was not sent."); lastFail["way"] = way; return lastFail; }
+                  entered = SendEnterKey();
+                }
                 else { Native.Send(hwnd, 0x0100, new IntPtr(0x0D), new IntPtr(0x001C0001), 500); Native.Send(hwnd, 0x0101, new IntPtr(0x0D), unchecked((IntPtr)(int)0xC01C0001), 500); entered = true; }
                 DateTime leftUntil = DateTime.UtcNow.AddMilliseconds(1500);
                 while (DateTime.UtcNow < leftUntil)
@@ -1747,16 +1831,18 @@ namespace SkyWake
               if (enterKey) okr["entered"] = entered;
               okr["frontStayed"] = way == "front" ? false : frontStayed;
               okr["ms"] = (int)sw.ElapsedMilliseconds;
-              if (way == "front") okr["gaveBack"] = false;
-              return okr;
+              result = okr;
+              break;
             }
             Dictionary<string, object> okt = Ok(id);
-            bool clearedOk = true;
-            okt["way"] = way; okt["did"] = clearedOk; okt["flew"] = false; okt["at"] = null; okt["value"] = ""; okt["left"] = null;
+            string hNow;
+            string nowVal = WbFieldNow(hwnd, control, out hNow);
+            bool clearedOk = clear && WbIsEmpty(nowVal);
+            okt["way"] = way; okt["did"] = clearedOk; okt["flew"] = false; okt["at"] = null; okt["value"] = nowVal == null ? null : ShownValue(nowVal, hNow); okt["left"] = null;
             okt["frontStayed"] = way == "front" ? false : frontStayed;
             okt["ms"] = (int)sw.ElapsedMilliseconds;
-            if (way == "front") okt["gaveBack"] = false;
-            return okt;
+            result = okt;
+            break;
           }
           finally
           {
@@ -1766,6 +1852,11 @@ namespace SkyWake
               gaveBack = Native.GetForegroundWindow() == userFront;
             }
           }
+        }
+        if (result != null)
+        {
+          if (result["way"] != null && Convert.ToString(result["way"], CultureInfo.InvariantCulture) == "front") result["gaveBack"] = gaveBack;
+          return result;
         }
         if (lastFail != null) return lastFail;
         return Fail(id, "no_way", "No way led into its chat box.");
@@ -2290,6 +2381,7 @@ namespace SkyWake
     void OwnType(IntPtr hwnd, string text, string stopPath)
     {
       int i = 0;
+      ownTypedCount = 0;
       while (i < text.Length)
       {
         if (StopHit(stopPath)) throw new OperationCanceledException("stopped");
@@ -2301,6 +2393,7 @@ namespace SkyWake
           Native.Send(hwnd, 0x0100, new IntPtr(0xE7), new IntPtr(1), 500);
           Native.Send(hwnd, 0x0102, new IntPtr(u), new IntPtr(1), 500);
           Native.Send(hwnd, 0x0101, new IntPtr(0xE7), unchecked((IntPtr)(int)0xC0000001), 500);
+          ownTypedCount = i + k + 1;
         }
         i += chunk;
         if (Native.GetForegroundWindow() == hwnd && Native.IdleMs() < 400) throw new InvalidOperationException("user_active");
@@ -2435,10 +2528,20 @@ namespace SkyWake
               res.detail = "the box didn't take the focus";
               return res;
             }
+            KickControl(hwnd, wanted, 300);
+            UiRow curRow = FindFreshLoose(hwnd, wanted, row);
+            // SW20-01: right before the first key: if the field's own text can't be read (RawOf
+            // null after the kick: a password field, or a provider that gives no value), nothing
+            // is typed and nothing is deleted. Clearing "may hold something" would destroy text
+            // nobody could read.
+            if (RawOf(curRow ?? row) == null)
+            {
+              res.reason = "failed"; res.did = false; res.value = null; res.hardStop = true;
+              res.detail = "The field's text can't be read, so nothing was typed.";
+              return res;
+            }
             if (clear)
             {
-              KickControl(hwnd, wanted, 300);
-              UiRow curRow = FindFreshLoose(hwnd, wanted, row);
               if (FieldHoldsText(hwnd, curRow ?? row))
               {
                 DateTime clearUntil = Cap(DateTime.UtcNow.AddMilliseconds(seeMs));
@@ -2820,10 +2923,23 @@ namespace SkyWake
             return res;
           }
         }
-        if (clear)
+        UiRow curRow = null;
+        if (ctrlId.Length > 0)
         {
           KickControl(hwnd, ctrlId, 300);
-          UiRow curRow = ctrlId.Length > 0 ? FindFreshLoose(hwnd, ctrlId, frontTemplate) : null;
+          curRow = FindFreshLoose(hwnd, ctrlId, frontTemplate);
+        }
+        // SW20-01: right before the first key: an unread field (RawOf null after the kick) is never
+        // cleared and nothing is typed into it. The answer is failed, not "could not be removed"
+        // after Ctrl+A and Backspace already deleted the text nobody could read.
+        if (ctrlId.Length > 0 && RawOf(curRow ?? frontTemplate) == null)
+        {
+          res.reason = "failed"; res.did = false; res.value = null; res.hardStop = true;
+          res.detail = "The field's text can't be read, so nothing was typed.";
+          return res;
+        }
+        if (clear)
+        {
           if (FieldHoldsText(hwnd, curRow ?? frontTemplate) && ctrlId.Length > 0)
           {
             DateTime clearUntil = Cap(DateTime.UtcNow.AddMilliseconds(seeMs));
