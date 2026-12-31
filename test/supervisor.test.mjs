@@ -2867,3 +2867,152 @@ test("SW20-33 answered: after three failed tries an 'answered' step rests with n
   await run(secondThirdAt + 61 * 60_000);
   assert.equal(calls, 7, "new real duty wakes the resting IDE immediately");
 });
+
+test("SW20-45 private: out notice in Everyone names only room questions and never leaks private words, sender or id", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" }, grace: { ide: "opencode" }, linus: { ide: "claude_code" } } });
+  const t0 = Date.now() + 60_000;
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: t0 - 30_000 });
+  noteWindow(p.ctx, { agent: "grace", session: "oc-1", turn: "working", now: t0 });
+  noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working", now: t0 });
+
+  // Private question from the user (older, so it is even top of Ada's list) + public question in Everyone.
+  const privWords = "Private salary spreadsheet note";
+  const qPriv = p.say("human", privWords, { to: ["ada"], type: "question", chat: "ada" });
+  const qPub = p.say("grace", "Which port should we check?", { to: ["ada"], type: "question" });
+
+  const untilIso = new Date(t0 + 3 * 24 * 3_600_000).toISOString();
+  const engine = pretendEngine({
+    skywakeFly: async () => ({
+      ok: false,
+      sent: false,
+      reason: "out",
+      detail: "WorkBuddy has reached its limit: “resets in 3 days”.",
+      until: untilIso,
+      way: null,
+      tier: "skywake",
+      system: "windows",
+      systemLabel: "Windows",
+      pc: "PC-TEST",
+      flew: false,
+      windowOpen: true,
+    }),
+  });
+
+  await pulseIdleAgents({ ...p.now(), now: t0, graceMs: 0, engine });
+
+  const notices = p.said("warning").filter((m) => m.metadata?.out === true);
+  assert.equal(notices.length, 1, "one out notice posted to the room");
+  const notice = notices[0];
+  assert.equal(notice.metadata?.chat ?? "everyone", "everyone");
+  assert.ok(notice.content.includes("Which port should we check?"), "room question words are included");
+  assert.ok(notice.content.includes("OpenCode (grace)"), "room question sender is included");
+  assert.deepEqual(notice.metadata.questions, [qPub.id], "only room question id is in metadata.questions");
+
+  const fullText = notice.content;
+  const fullMeta = JSON.stringify(notice.metadata);
+  assert.equal(fullText.includes(privWords), false, "private words never appear in out notice text");
+  assert.equal(fullText.includes("Private salary"), false, "no snippet of private words appears");
+  assert.equal(fullText.includes("the user"), false, "private sender never appears in out notice text");
+  assert.equal(fullText.includes(qPriv.id), false, "private message id never appears in out notice text");
+  assert.equal(fullMeta.includes(qPriv.id), false, "private message id never appears in out notice metadata");
+  assert.equal(fullMeta.includes("human"), false, "private sender never appears in out notice metadata");
+  assert.equal(notice.metadata.taskId, null, "no private taskId leaked");
+
+  // Also check that a 3-failed-tries warning on a private-chat question stays in that private chat, never in Everyone.
+  const p2 = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+  const t1 = Date.now() + 60_000;
+  noteWindow(p2.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: t1 - 30_000 });
+  noteWindow(p2.ctx, { agent: "linus", session: "cl-1", turn: "working", now: t1 });
+  const qPriv2 = p2.say("human", "Private diary entry", { to: ["ada"], type: "question", chat: "ada" });
+  const failEng = pretendEngine({
+    skywakeFly: async () => ({ ok: false, sent: false, reason: "no_chat_box", detail: "No chat box", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true }),
+  });
+  const run2 = (at) => pulseIdleAgents({ ...p2.now(), now: at, graceMs: 0, engine: failEng });
+  await run2(t1);
+  await run2(t1 + WAKE_SCHEDULE_MS[0]);
+  await run2(t1 + WAKE_SCHEDULE_MS[0] + WAKE_SCHEDULE_MS[1]);
+  const everyoneWarn = p2.messages().filter((m) => (m.metadata?.chat ?? "everyone") === "everyone" && (String(m.content).includes(qPriv2.id) || String(m.content).includes("Private diary") || JSON.stringify(m.metadata ?? {}).includes(qPriv2.id)));
+  assert.equal(everyoneWarn.length, 0, "private-chat wake warning never leaks its id or words into Everyone");
+  const privWarn = p2.said("warning");
+  assert.equal(privWarn.length, 1);
+  assert.equal(privWarn[0].metadata?.chat, "ada", "private-chat wake warning stays in the private chat");
+});
+
+test("SW20-45 out: rests until reset day while silent, looks again once on a newer sign of life without re-notifying, and wakes once topped up", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+  const t0 = Date.now() + 60_000;
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: t0 - 30_000 });
+  noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working", now: t0 });
+  assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "OUT-SIGN-1", content: "Finish the report" });
+
+  const untilIso = new Date(t0 + 3 * 24 * 3_600_000).toISOString();
+  let stillOut = true;
+  let calls = 0;
+  const engine = pretendEngine({
+    skywakeFly: async () => {
+      calls += 1;
+      if (stillOut) {
+        return {
+          ok: false,
+          sent: false,
+          reason: "out",
+          detail: "WorkBuddy has reached its limit: “resets in 3 days”.",
+          until: untilIso,
+          way: null,
+          tier: "skywake",
+          system: "windows",
+          systemLabel: "Windows",
+          pc: "PC-TEST",
+          flew: false,
+          windowOpen: true,
+        };
+      }
+      return {
+        ok: true,
+        sent: true,
+        reason: null,
+        detail: "The line left its chat box.",
+        way: "own",
+        tier: "skywake",
+        system: "windows",
+        systemLabel: "Windows",
+        pc: "PC-TEST",
+        flew: true,
+        windowOpen: true,
+      };
+    },
+  });
+  const run = (at) => pulseIdleAgents({ ...p.now(), now: at, graceMs: 0, engine });
+
+  // First try finds Ada out for 3 days and notifies the lead once.
+  await run(t0);
+  assert.equal(calls, 1);
+  assert.equal(p.said("warning").filter((m) => m.metadata?.out).length, 1, "lead told once");
+
+  // No sign of life since t0: stays at rest for hours and days before until.
+  await run(t0 + 10 * 60_000);
+  await run(t0 + 6 * 3_600_000);
+  await run(t0 + 24 * 3_600_000);
+  assert.equal(calls, 1, "not called while silent before the reset day");
+
+  // Newer sign of life after t0 while still out: looked at again ONCE, not every minute, and lead is NOT told a second time for the same day.
+  const sign1 = t0 + 25 * 3_600_000;
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: sign1 });
+  await run(sign1 + 60_000);
+  assert.equal(calls, 2, "looked at again right away after a newer sign of life (same duty included)");
+  assert.equal(p.said("warning").filter((m) => m.metadata?.out).length, 1, "lead is not told a second time for the same reset day");
+
+  // One minute and one hour later without another sign of life: NOT called again.
+  await run(sign1 + 2 * 60_000);
+  await run(sign1 + 60 * 60_000);
+  assert.equal(calls, 2, "looked at once per sign of life, not every minute");
+
+  // Account topped up and Ada shows a newer sign of life: wakes immediately and clears out state.
+  stillOut = false;
+  const sign2 = sign1 + 2 * 3_600_000;
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: sign2 });
+  await run(sign2 + 60_000);
+  assert.equal(calls, 3, "topped-up IDE wakes immediately after a newer sign of life");
+  assert.equal(readWakeRecord(p.ctx, "ada").state, "sent");
+  assert.equal(readWakeRecord(p.ctx, "ada").until, null);
+});
