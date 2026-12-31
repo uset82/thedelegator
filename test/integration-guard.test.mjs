@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
+import { assignTask, cancelAssignment, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { reassignTask } from "../lib/recovery.mjs";
 import {
   assertIntegrationAuthority,
@@ -212,4 +212,123 @@ test("TD-08: interrupted push checks remote before retrying, and unexpected remo
 
   assert.throws(() => pushVerifiedCandidate(ctx, { agent: "linus", candidateRef: divergentSha, expectedRemoteSha: sha1, verifyIsolation: false }), /moved unexpectedly|not a fast-forward/);
   assert.equal(git(bare, "rev-parse", "refs/heads/develop"), driftedSha, "remote develop is never force-overwritten");
+});
+
+test("TD-08: a taken-back task whose later accepted revision holds the delivery does not block", (t) => {
+  const manifest = structuredClone(TEAM);
+  manifest.agents.zcode = { role: "builder", branch: "main", owns: ["zcode/**"], title: "ZCode stuff" };
+  const { bare, project, mainSha, ctx } = makeRepoWithBareRemote(t, { manifest });
+  changeTeam({ ...ctx, change: { lead: "linus", reviewer: "grace" } });
+  setIntegrationTarget(ctx, { branch: "develop", via: "page" });
+
+  project.write("pages/a.js", "export const a = 2;\n");
+  git(project.root, "add", "pages/a.js");
+  git(project.root, "commit", "-qm", "feat: first delivery");
+  const sharedSha = git(project.root, "rev-parse", "HEAD");
+
+  // ada delivers on sharedSha, grace asks for changes
+  const assigned = assignTask({ ...ctx, manifest: loadTeam(ctx), sender: "linus", receiver: "ada", taskId: "CH2.HANDOFF", reviewer: "grace", content: "Build handoff" });
+  deliverAssignment({ ...ctx, manifest: loadTeam(ctx), agent: "ada", taskId: "CH2.HANDOFF", sha: sharedSha, cwd: project.root, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, manifest: loadTeam(ctx), sender: "grace", taskId: "CH2.HANDOFF", agent: "ada", verdict: "changes_requested", checked: { tool: "node --test", source: sharedSha.slice(0, 7), result: "red" } });
+
+  // ada's delivery is taken back
+  cancelAssignment({ ...ctx, manifest: loadTeam(ctx), assignmentId: assigned.assignmentId, by: "owner" });
+
+  // zcode gets revision 2, delivers on a later commit that holds sharedSha, grace accepts
+  project.write("pages/b.js", "export const b = 2;\n");
+  git(project.root, "add", "pages/b.js");
+  git(project.root, "commit", "-qm", "feat: second delivery");
+  const laterSha = git(project.root, "rev-parse", "HEAD");
+
+  assignTask({ ...ctx, manifest: loadTeam(ctx), sender: "linus", receiver: "zcode", taskId: "CH2.HANDOFF", reviewer: "grace", content: "Build handoff revision 2" });
+  deliverAssignment({ ...ctx, manifest: loadTeam(ctx), agent: "zcode", taskId: "CH2.HANDOFF", sha: laterSha, cwd: project.root, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, manifest: loadTeam(ctx), sender: "grace", taskId: "CH2.HANDOFF", agent: "zcode", verdict: "accepted", checked: { tool: "node --test", source: laterSha.slice(0, 7), result: "green" } });
+
+  // Push the later commit: ready, task listed once, owner zcode
+  const preview = previewIntegration(ctx, { candidateRef: laterSha });
+  assert.equal(preview.readyToPush, true);
+  assert.equal(preview.blockers.length, 0, `unexpected blockers: ${JSON.stringify(preview.blockers)}`);
+  assert.equal(preview.tasks.length, 1);
+  assert.equal(preview.tasks[0].owner, "zcode");
+
+  const pushed = pushVerifiedCandidate(ctx, { agent: "linus", candidateRef: laterSha, expectedRemoteSha: null });
+  assert.equal(pushed.observedRemoteSha, laterSha);
+  assert.equal(git(bare, "rev-parse", "refs/heads/develop"), laterSha);
+  assert.equal(git(bare, "rev-parse", "refs/heads/main"), mainSha);
+});
+
+test("TD-08: a taken-back task with no later accepted delivery blocks with the taken-back sentence", (t) => {
+  const manifest = structuredClone(TEAM);
+  manifest.agents.zcode = { role: "builder", branch: "main", owns: ["zcode/**"], title: "ZCode stuff" };
+  const { bare, project, mainSha, ctx } = makeRepoWithBareRemote(t, { manifest });
+  changeTeam({ ...ctx, change: { lead: "linus", reviewer: "grace" } });
+  setIntegrationTarget(ctx, { branch: "develop", via: "page" });
+
+  project.write("pages/a.js", "export const a = 2;\n");
+  git(project.root, "add", "pages/a.js");
+  git(project.root, "commit", "-qm", "feat: first delivery");
+  const sharedSha = git(project.root, "rev-parse", "HEAD");
+
+  const assigned = assignTask({ ...ctx, manifest: loadTeam(ctx), sender: "linus", receiver: "ada", taskId: "CH2.HANDOFF2", reviewer: "grace", content: "Build handoff" });
+  deliverAssignment({ ...ctx, manifest: loadTeam(ctx), agent: "ada", taskId: "CH2.HANDOFF2", sha: sharedSha, cwd: project.root, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, manifest: loadTeam(ctx), sender: "grace", taskId: "CH2.HANDOFF2", agent: "ada", verdict: "changes_requested", checked: { tool: "node --test", source: sharedSha.slice(0, 7), result: "red" } });
+
+  cancelAssignment({ ...ctx, manifest: loadTeam(ctx), assignmentId: assigned.assignmentId, by: "owner" });
+
+  // zcode delivers on a later commit but is NOT accepted
+  project.write("pages/b.js", "export const b = 2;\n");
+  git(project.root, "add", "pages/b.js");
+  git(project.root, "commit", "-qm", "feat: second delivery");
+  const laterSha = git(project.root, "rev-parse", "HEAD");
+
+  assignTask({ ...ctx, manifest: loadTeam(ctx), sender: "linus", receiver: "zcode", taskId: "CH2.HANDOFF2", reviewer: "grace", content: "Build handoff revision 2" });
+  deliverAssignment({ ...ctx, manifest: loadTeam(ctx), agent: "zcode", taskId: "CH2.HANDOFF2", sha: laterSha, cwd: project.root, tests: { command: "npm test", result: "passed" } });
+
+  // Push: blocked with the taken-back sentence
+  const preview = previewIntegration(ctx, { candidateRef: laterSha });
+  assert.equal(preview.readyToPush, false);
+  assert.ok(preview.blockers.some((b) => b.includes("was taken back, and nothing later of this task is accepted")),
+    `expected taken-back blocker, got: ${JSON.stringify(preview.blockers)}`);
+});
+
+test("TD-08: a taken-back task accepted on a side branch that does not hold the delivery blocks", (t) => {
+  const manifest = structuredClone(TEAM);
+  manifest.agents.zcode = { role: "builder", branch: "main", owns: ["zcode/**"], title: "ZCode stuff" };
+  const { bare, project, mainSha, ctx } = makeRepoWithBareRemote(t, { manifest });
+  changeTeam({ ...ctx, change: { lead: "linus", reviewer: "grace" } });
+  setIntegrationTarget(ctx, { branch: "develop", via: "page" });
+
+  // Side branch diverges from the initial commit, before sharedSha
+  git(project.root, "checkout", "-q", "-b", "side");
+  project.write("pages/c.js", "export const c = 2;\n");
+  git(project.root, "add", "pages/c.js");
+  git(project.root, "commit", "-qm", "feat: side branch");
+  const sideSha = git(project.root, "rev-parse", "HEAD");
+  git(project.root, "checkout", "-q", "main");
+
+  project.write("pages/a.js", "export const a = 2;\n");
+  git(project.root, "add", "pages/a.js");
+  git(project.root, "commit", "-qm", "feat: first delivery");
+  const sharedSha = git(project.root, "rev-parse", "HEAD");
+
+  const assigned = assignTask({ ...ctx, manifest: loadTeam(ctx), sender: "linus", receiver: "ada", taskId: "CH2.HANDOFF3", reviewer: "grace", content: "Build handoff" });
+  deliverAssignment({ ...ctx, manifest: loadTeam(ctx), agent: "ada", taskId: "CH2.HANDOFF3", sha: sharedSha, cwd: project.root, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, manifest: loadTeam(ctx), sender: "grace", taskId: "CH2.HANDOFF3", agent: "ada", verdict: "changes_requested", checked: { tool: "node --test", source: sharedSha.slice(0, 7), result: "red" } });
+
+  cancelAssignment({ ...ctx, manifest: loadTeam(ctx), assignmentId: assigned.assignmentId, by: "owner" });
+
+  // zcode delivers on the side branch (which does NOT contain sharedSha), grace accepts
+  assignTask({ ...ctx, manifest: loadTeam(ctx), sender: "linus", receiver: "zcode", taskId: "CH2.HANDOFF3", reviewer: "grace", content: "Build handoff side branch" });
+  deliverAssignment({ ...ctx, manifest: loadTeam(ctx), agent: "zcode", taskId: "CH2.HANDOFF3", sha: sideSha, cwd: project.root, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, manifest: loadTeam(ctx), sender: "grace", taskId: "CH2.HANDOFF3", agent: "zcode", verdict: "accepted", checked: { tool: "node --test", source: sideSha.slice(0, 7), result: "green" } });
+
+  // Merge side into main: candidate contains both sharedSha and sideSha
+  git(project.root, "merge", "-q", "side");
+  const mergedSha = git(project.root, "rev-parse", "HEAD");
+
+  // Push: blocked because ada's cancelled delivery sharedSha is not held by sideSha
+  const preview = previewIntegration(ctx, { candidateRef: mergedSha });
+  assert.equal(preview.readyToPush, false);
+  assert.ok(preview.blockers.some((b) => b.includes("was taken back, and nothing later of this task is accepted")),
+    `expected taken-back blocker, got: ${JSON.stringify(preview.blockers)}`);
 });
