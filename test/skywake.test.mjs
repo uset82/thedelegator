@@ -800,11 +800,51 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.deepEqual([r.ok, r.sent, blunt.world.sent, blunt.box.value], [false, false, [], GREY], "hands that can't replace it send nothing at all");
   });
 
-  test("the front is the last way, and only that one waits long for the user's pause", async () => {
+  test("the front is the last way, and only that one waits for the user's pause", async () => {
     const world = desktop([chat({ ways: { direct: "no", own: "no" } })]);
     const r = await wake(team(world));
     assert.deepEqual([r.ok, r.way, world.sent.length], [true, "front", 1]);
-    assert.deepEqual(world.steps("type").map((j) => [j.ways[0], j.waitQuietMs]), [["direct", 8000], ["own", 8000], ["front", 20_000]]);
+    assert.deepEqual(world.steps("type").map((j) => [j.ways[0], j.waitQuietMs]), [["direct", 0], ["own", 0], ["front", 2000]]);
+  });
+
+  test("what the user writes after the look stays: the pause that the hands ask for is longer than they wait and the look is old", async () => {
+    for (const way of ["own", "direct", "front"]) {
+      // The look sees an empty box. Then the user begins to write there, stops to think, and only now the step comes.
+      const world = desktop([chat()], {
+        answer: async (job) => {
+          if (job.mode === "look") return void (await new Promise((r) => setTimeout(r, 60)));
+          if (job.do !== "type") return null;
+          world.windows[0].controls[0].value = "please look at";
+          const quiet = 300; // ms since their last key
+          return quiet + job.waitQuietMs < job.quietMs ? { ok: false, reason: "user_active", detail: "The user is there." } : null;
+        },
+      });
+      world.helper.status = { ways: [way] };
+      const r = await wake(team(world));
+      assert.deepEqual([r.reason, r.sent, world.sent, world.windows[0].controls[0].value], ["user_active", false, [], "please look at"], way);
+      const [{ quietMs, waitQuietMs }] = world.steps("type");
+      assert.ok(quietMs >= waitQuietMs + 2050, `${way}: ${quietMs} ms of quiet, for a look that alone took 60`);
+    }
+  });
+
+  test("for the front it waits while the user goes on working, and looks again before each try", async () => {
+    const busy = { ok: false, reason: "user_active", detail: "No pause in time.", frontStayed: true };
+    const working = async (answers, meanwhile = () => {}) => {
+      const world = desktop([chat()], { answer: (job) => (job.do === "type" && job.text && answers.length ? (meanwhile(world), answers.shift()) : null) });
+      world.helper.status = { ways: ["front"] };
+      world.helper.patient = { pauseMs: 20_000 };
+      const r = await wake(team(world));
+      return { r, world, order: world.jobs.map((j) => (j.mode === "step" ? j.do : j.mode)).filter((j) => j !== "windows").join(" ") };
+    };
+    const done = await working([busy, busy]);
+    assert.deepEqual([done.r.ok, done.r.way, done.world.sent, done.order], [true, "front", [LINE], "look type look type look type"]);
+    const wrote = await working([busy, busy], (world) => (world.windows[0].controls[0].value = "please look at"));
+    assert.deepEqual([wrote.r.reason, wrote.order, wrote.world.windows[0].controls[0].value], ["draft_waiting", "look type look", "please look at"], "they wrote there meanwhile");
+    // It was in front already when the user came: their hands win, and it doesn't come a second time.
+    for (const begun of [{ frontStayed: false }, { gaveBack: true }]) {
+      const over = await working([{ ...busy, ...begun }]);
+      assert.deepEqual([over.r.reason, over.world.steps("type").length, over.world.sent], ["user_active", 1, []], JSON.stringify(begun));
+    }
   });
 
   test("a program that comes to the front by itself is named in the receipt, the borrowed front isn't", async () => {
@@ -921,7 +961,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     let r = await wake(team(slow));
     assert.deepEqual([r.ok, r.sent, r.way, slow.steps().map((j) => j.do)], [true, true, "direct", ["type", "click"]]);
     const [job] = slow.steps("type");
-    assert.deepEqual([job.seeMs, job.timeoutMs], [15_000, 10_000 + 8000 + 12_500 + 40 * LINE.length], "and the core doesn't end the hands before");
+    assert.deepEqual([job.seeMs, job.timeoutMs], [15_000, 10_000 + 12_500 + 40 * LINE.length], "and the core doesn't end the hands before");
 
     const stuck = shows([LINE.slice(0, 9), LINE.slice(0, 9), LINE.slice(0, 9)]);
     stuck.helper.status = { ways: ["own"] };
@@ -1153,8 +1193,23 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
     // The user closed it again. Nobody starts it a second time within 15 minutes.
     world.windows.length = 0;
     r = await wake(ctx);
-    assert.deepEqual([r.reason, r.windowOpen, opens(world).length], ["window_closed", false, 1]);
+    assert.deepEqual([r.reason, r.windowOpen, opens(world).length], ["window_closed", null, 1], "null: its window may still come, so nobody starts a hidden copy beside it");
     assert.match(r.detail, /^It was started at \d\d:\d\d/);
+  });
+
+  test("only a window that was given its time and didn't come counts as closed", async () => {
+    // 40 seconds without a window: now its own connection may be used, if the user allowed that.
+    let world = opening(null);
+    let r = await wake(team(world));
+    assert.deepEqual([r.reason, r.windowOpen, opens(world).length], ["window_closed", false, 1]);
+    // Stop, before it opens or while it does: nothing else is started either.
+    for (const when of ["before", "during"]) {
+      const stop = new AbortController();
+      world = desktop([], { answer: (job) => (job.mode === "open" ? (stop.abort(), { ok: true, reason: null, detail: "", started: true, frontStayed: true }) : null) });
+      if (when === "before") stop.abort();
+      r = await wake(team(world), { signal: stop.signal });
+      assert.deepEqual([r.ok, r.reason, r.windowOpen, opens(world).length], [false, "stopped", null, when === "before" ? 0 : 1], when);
+    }
   });
 
   test("an editor is opened with this project's folder", async () => {
@@ -1266,6 +1321,61 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
     world = desktop([codexWith("My holiday in May", { value: "pack the" })]);
     const r = await flyCodex(world, ["Repair the shop log"]);
     assert.deepEqual([r.reason, world.steps().length], ["draft_waiting", 0]);
+  });
+
+  test("before every write it looks again whose chat is open, and whose words stand in the box", async () => {
+    const mine = "Repair the shop log", private_ = "My holiday in May", words = "pack the tent";
+    /** `meanwhile` is what the user does while the first try goes wrong with `reason`. */
+    const during = async (reason, meanwhile, ways = ["own", "direct", "front"]) => {
+      const win = codexWith(mine);
+      let tries = 0;
+      const world = desktop([win], { answer: (job) => (job.do === "type" && job.text && tries++ === 0 ? (meanwhile(win.controls[0], win.controls.at(-1)), { ok: false, reason, detail: reason }) : null) });
+      world.helper.status = { ways };
+      const r = await flyCodex(world, [mine]);
+      return { r, world, box: win.controls.at(-1), typed: world.steps("type").filter((j) => j.text).length };
+    };
+    for (const reason of ["changed", "no_way", "not_in_front"]) {
+      // They went to one of their own chats. It has a box with the same name.
+      let { r, world, typed } = await during(reason, (doc) => (doc.name = private_));
+      assert.deepEqual([r.ok, r.reason, r.sent, r.windowOpen, typed, world.sent], [false, "no_chat_box", false, true, 1, []], `${reason}: nothing goes into the user's own chat`);
+      assert.doesNotMatch(r.detail, /holiday|log/, "no title of a chat leaves the window");
+      // They began to write in this one. What they wrote is never cleared.
+      let box;
+      ({ r, world, typed, box } = await during(reason, (doc, field) => (field.value = words)));
+      assert.deepEqual([r.ok, r.reason, typed, box.value, world.sent], [false, "draft_waiting", 1, words, []], `${reason}: the user's words stay`);
+      // Their words stand behind the beginning of our line.
+      ({ r, world, typed, box } = await during(reason, (doc, field) => (field.value = `${buildSafeWakeText("codex").slice(0, 40)} ${words}`)));
+      assert.deepEqual([r.reason, typed, box.value.endsWith(words), world.sent], ["draft_waiting", 1, true, []], `${reason}: also behind our own`);
+      // Nothing of that kind happened: the next try goes in, as before.
+      ({ r, world, typed } = await during(reason, () => {}));
+      assert.deepEqual([r.ok, r.sent, typed, world.sent.length], [true, true, 2, 1], reason);
+    }
+  });
+
+  test("its line went in, and then the user opened another chat: nobody says that it was sent", async () => {
+    const win = codexWith("Repair the shop log");
+    const [doc] = win.controls;
+    const world = desktop([win], { answer: (job) => (job.do === "type" && job.enter ? ((doc.name = "My holiday in May"), { ok: true, did: true, entered: true, left: false, way: job.ways[0], frontStayed: true }) : null) });
+    const r = await flyCodex(world, ["Repair the shop log"]);
+    assert.deepEqual([r.ok, r.sent, r.reason, world.steps("type").filter((j) => j.text).length, world.steps("click").length], [false, false, "no_chat_box", 1, 0], "the empty box of another chat proves nothing");
+  });
+
+  test("a chat that names no project any more once its line went out: the line in it is the proof", async () => {
+    // Claude names the folder at the box of a new chat. When the first line is out, another page comes.
+    const line = buildSafeWakeText("claude");
+    const win = windowWith("claude", "Claude", [control("field", "Prompt"), control("button", "Folder: thedelegator"), control("button", "Send", { place: [745, 605, 30, 30] })]);
+    const world = desktop([win], {
+      answer: (job) => {
+        if (job.do !== "type" || !job.enter) return null;
+        win.controls = [control("field", "Reply to Claude"), control("text", line, { place: [40, 300, 700, 40] })];
+        return { ok: true, did: true, entered: true, left: false, way: job.ways[0], frontStayed: true };
+      },
+    });
+    const ctx = team(world);
+    ctx.repoRoot = join(ctx.repoRoot, "thedelegator");
+    mkdirSync(ctx.repoRoot, { recursive: true });
+    const r = await skywakeFly(ctx, { agent: "claude", ide: "claude_code" });
+    assert.deepEqual([r.ok, r.sent, r.reason, world.steps("type").length], [true, true, null, 1], r.detail);
   });
 
   test("a window with more controls than one look holds: whose chat is open counts all the same", async () => {
