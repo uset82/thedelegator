@@ -2,6 +2,10 @@
 // The names and places are the ones seen in the real windows on Windows on 31 December 2026.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chatsOf, chatControl, evenName, openChatIs, openChatName } from "../lib/skywake/chats.mjs";
 import { findChatBox, headProject, isElsewhere, newestChat, pausedQueue, projectHead, questionIn, showControl, TARGETS, targetFor } from "../lib/skywake/targets.mjs";
 import { showChat } from "../lib/skywake/show.mjs";
 
@@ -10,18 +14,19 @@ const field = (name, place = [338, 827, 937, 41], value = "") => ({ id: "1.2.3.1
 const button = (name, place) => ({ id: "1.2.3.2", role: "button", name, hint: "", key: "", place, on: true, can: ["press"] });
 const item = (name, place) => ({ id: "1.2.3.3", role: "item", name, hint: "", key: "", place, on: true, can: ["press", "scroll"] });
 const tab = (name, place) => ({ id: "1.2.3.4", role: "tab", name, hint: "", key: "", place, on: true, can: ["press"] });
+const document = (name) => ({ id: "1.1.1.1", role: "document", name, hint: "", key: "", place: [0, 0, 1359, 858], on: true, can: [] });
 
 /** What the core makes of a look: the same three functions it uses. */
-function seenByTheCore(controls, target, project = PROJECT, more = 0) {
+function seenByTheCore(controls, target, project = PROJECT, more = 0, chats = []) {
   const seen = { ok: true, reason: null, detail: "", controls, more };
   const found = { seen, ...findChatBox(controls, target.box), queue: pausedQueue(controls, target.box.queue), question: questionIn(controls, target.box.asks) };
-  if (!more && isElsewhere(controls, target, project)) found.elsewhere = "It doesn't show that the project is open in it.";
+  if (!more && isElsewhere(controls, target, project, chats)) found.elsewhere = "It doesn't show that the project is open in it.";
   return found;
 }
 
 /** A world of looks in order, and a memory of what was pressed. */
-function world(states, target) {
-  const founds = states.map((controls) => (controls?.seen ? controls : seenByTheCore(controls, target)));
+function world(states, target, chats = []) {
+  const founds = states.map((controls) => (controls?.seen ? controls : seenByTheCore(controls, target, PROJECT, 0, chats)));
   let looks = 0;
   const pressed = [];
   const pauses = [];
@@ -37,7 +42,7 @@ function world(states, target) {
     look,
     press,
     pause,
-    run: (extra = {}) => showChat({ found: founds[0], look, press, target, project: PROJECT, pause, ...extra }),
+    run: (extra = {}) => showChat({ found: founds[0], look, press, target, project: PROJECT, chats, pause, ...extra }),
   };
 }
 
@@ -51,6 +56,7 @@ test("table: Codex runs in the window of ChatGPT here, and counts only where the
   assert.match(codex.box.seen, /31 Dec 2026/);
   assert.equal(codex.box.send.length, 0, "no Send button was seen while the box was empty, so none is claimed");
   assert.equal(codex.show, undefined, "nothing is known that shows a Codex chat, so nothing may be pressed there");
+  assert.equal(codex.records, "codex", "whose chat is open comes from Codex's own records");
 });
 
 test("table: VS Code keeps its box and claims nothing yet that shows it", () => {
@@ -62,7 +68,7 @@ test("table: VS Code keeps its box and claims nothing yet that shows it", () => 
 
 // ── p2: Codex ──────────────────────────────────────────────────────────────────
 const CODEX = TARGETS.codex;
-const codexBox = () => field("Work with Codex", [323, 758, 713, 40]);
+const codexBox = (value = "") => field("Work with Codex", [323, 758, 713, 40], value);
 /** A mark of this project in the column of the chat itself. Pretend: what such a mark looks like was not seen yet. */
 const atTheChat = () => button(PROJECT, [323, 96, 110, 24]);
 /** The project in the list at the side of the window of ChatGPT. It names chats and projects alike. */
@@ -137,6 +143,134 @@ test("the signal that comes during a look ends it too", async () => {
   const w = world([[button("New chat", [8, 45, 28, 28])], [codexBox(), button(PROJECT, [10, 300, 200, 28])]], CODEX);
   const out = await showChat({ found: seenByTheCore([button("New chat", [8, 45, 28, 28])], CODEX), look: async () => { control.abort(); return w.look(); }, press: w.press, target: CODEX, project: PROJECT, fresh: true, pause: async () => {}, signal: control.signal });
   assert.equal(out, null);
+});
+
+// ── Codex by its own records (chats.mjs). Pretend records in a temp home, made-up names. ──────
+const RECORDS = { records: "codex" };
+/** A home like Codex's: an index of chats and a record per chat whose first line names its folder. */
+function recordsHome() {
+  const home = mkdtempSync(join(tmpdir(), "zcode-chats-"));
+  const dir = join(home, ".codex");
+  const day = join(dir, "sessions", "2026", "12", "31");
+  mkdirSync(day, { recursive: true });
+  const here = join(home, "repo");
+  const other = join(home, "other");
+  const index = [];
+  const chat = (id, name, at, cwd, source = "cli") => {
+    index.push({ id, thread_name: name, updated_at: at });
+    if (cwd) writeFileSync(join(day, `rollout-2026-12-31T10-00-00-${id}.jsonl`), `${JSON.stringify({ type: "session_meta", payload: { id, session_id: id, cwd, source } })}\n{"type":"message"}\n`);
+  };
+  chat("11111111-1111-4111-8111-111111111111", "Fix the wake of Skywake", "2026-12-31T20:00:00.000Z", here);
+  chat("22222222-2222-4222-8222-222222222222", "An older chat of this repo", "2026-12-30T20:00:00.000Z", here);
+  chat("33333333-3333-4333-8333-333333333333", "A private chat about holidays", "2026-12-31T21:00:00.000Z", other);
+  chat("44444444-4444-4444-8444-444444444444", "Subagent that ran here", "2026-12-31T21:30:00.000Z", here, { subagent: { thread_spawn: {} } });
+  chat("55555555-5555-4555-8555-555555555555", "A chat whose folder is unknown", "2026-12-31T21:40:00.000Z", null);
+  chat("66666666-6666-4666-8666-666666666666", "Twin name of two folders", "2026-12-31T19:00:00.000Z", here);
+  chat("77777777-7777-4777-8777-777777777777", "Twin name of two folders", "2026-12-29T19:00:00.000Z", other);
+  chat("88888888-8888-4888-8888-888888888888", "Short", "2026-12-31T22:00:00.000Z", here);
+  chat("99999999-9999-4999-8999-999999999999", "Shared with an unknown twin", "2026-12-31T18:00:00.000Z", here);
+  chat("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "Shared with an unknown twin", "2026-12-28T18:00:00.000Z", null);
+  // A record of an older kind, without session_meta first: it proves nothing and breaks nothing.
+  writeFileSync(join(day, "rollout-2026-12-31T09-00-00-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jsonl"), '{"timestamp":"2026-12-31T09:00:00Z"}\n{"type":"message"}\n');
+  writeFileSync(join(dir, "session_index.jsonl"), [...index.map((e) => JSON.stringify(e)), "{broken line"].join("\n"));
+  return { home, here, other, dir };
+}
+
+test("records: chatsOf gives the names of this folder's chats, newest first, and only the proven ones", () => {
+  const { home, here } = recordsHome();
+  try {
+    const chats = chatsOf({ target: RECORDS, repoRoot: here, home, platform: "win32" });
+    assert.deepEqual(chats, ["fix the wake of skywake", "an older chat of this repo"], "spaces and case evened out, the newest first");
+    assert.equal(chatsOf({ target: RECORDS, repoRoot: join(here, "sub"), home, platform: "win32" }).length, 0, "a subfolder of this project is another folder");
+    assert.deepEqual(chatsOf({ target: RECORDS, repoRoot: here.toUpperCase(), home, platform: "win32" }), chats, "on Windows the folder compares without case");
+    assert.deepEqual(chatsOf({ target: RECORDS, repoRoot: here.toUpperCase(), home, platform: "darwin" }), chats, "on Mac too");
+    assert.deepEqual(chatsOf({ target: RECORDS, repoRoot: here.toUpperCase(), home, platform: "linux" }), [], "on Linux another case is another folder");
+    assert.deepEqual(chatsOf({ target: RECORDS, repoRoot: here, home: join(home, "nowhere"), env: { CODEX_HOME: join(home, ".codex") }, platform: "win32" }), chats, "CODEX_HOME names the folder");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("records: nothing proven, broken or missing gives []", () => {
+  const { home, here } = recordsHome();
+  try {
+    assert.deepEqual(chatsOf({ target: TARGETS.zcode, repoRoot: here, home, platform: "win32" }), [], "a row without records");
+    assert.deepEqual(chatsOf({ target: RECORDS, home, platform: "win32" }), [], "no folder");
+    assert.deepEqual(chatsOf({ target: RECORDS, repoRoot: here, home: join(home, "nowhere"), platform: "win32" }), [], "no records at all");
+    assert.deepEqual(chatsOf({ target: RECORDS, repoRoot: here, home, env: { CODEX_HOME: join(home, ".codex", "nope") }, platform: "win32" }), []);
+    rmSync(join(home, ".codex", "sessions"), { recursive: true, force: true });
+    assert.deepEqual(chatsOf({ target: RECORDS, repoRoot: join(home, "x"), home, platform: "win32" }), [], "an index without records proves nothing");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("records: the document of the window names the open chat, and only this folder's chats count", () => {
+  const { home, here } = recordsHome();
+  try {
+    const chats = chatsOf({ target: RECORDS, repoRoot: here, home, platform: "win32" });
+    assert.equal(openChatName([document("Fix the Wake of  Skywake")]), "fix the wake of skywake");
+    assert.equal(openChatIs([document("Fix the Wake of  Skywake")], chats), true, "spaces and case evened out");
+    assert.equal(openChatIs([document("A private chat about holidays")], chats), false, "a chat of another folder");
+    assert.equal(openChatIs([document("")], chats), false, "no name");
+    assert.equal(openChatIs([], chats), false, "no document");
+    assert.equal(openChatIs([document("Fix the wake of Skywake")], []), false, "nothing proven");
+    assert.equal(isElsewhere([codexBox(), document("Fix the wake of Skywake")], CODEX, PROJECT, chats), false, "this project's chat is open");
+    assert.equal(isElsewhere([codexBox(), document("A private chat about holidays")], CODEX, PROJECT, chats), true, "a private chat is open: elsewhere");
+    assert.equal(isElsewhere([codexBox(), document("Fix the wake of Skywake")], CODEX, PROJECT, []), true, "without the records the name is no proof");
+    assert.equal(isElsewhere([document("Fix the wake of Skywake"), codexBox()], { ...TARGETS.zcode, show: undefined }, PROJECT, chats), true, "a row without records isn't judged by a document: a name alone is no mark there");
+    const control = chatControl([document("A private chat about holidays"), item("A private chat about holidays", [10, 300, 200, 28]), button("Fix the wake of Skywake", [10, 340, 200, 28])], "fix the wake of skywake");
+    assert.equal(control?.role, "button", "the control in the list, not the document");
+    assert.equal(chatControl([document("Fix the wake of Skywake")], "fix the wake of skywake"), null, "the document alone leads nowhere");
+    assert.equal(chatControl([{ role: "button", name: "Fix the wake of Skywake", on: false, place: [10, 340, 200, 28] }], "fix the wake of skywake"), null, "a control that takes no press");
+    assert.equal(chatControl([{ role: "button", name: "Fix the wake of Skywake", place: [10, 340, 0, 28] }], "fix the wake of skywake"), null, "a control without a place on the screen");
+    assert.equal(evenName("  A   name\n with   spaces "), "a name with spaces");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+const CHATS = ["fix the wake of skywake", "an older chat of this repo"];
+/** The list at the side of the window of ChatGPT, when it is shown. */
+const sideList = () => [item("A private chat about holidays", [10, 300, 200, 28]), button("Fix the wake of Skywake", [10, 340, 200, 28]), item("An older chat of this repo", [10, 380, 200, 28])];
+
+test("Codex: another chat is open and the newest chat of this folder is in the list: one press, then found", async () => {
+  const w = world([[codexBox(), document("A private chat about holidays"), ...sideList()], [codexBox(), document("Fix the wake of Skywake")]], CODEX, CHATS);
+  const out = await w.run();
+  assert.ok(out?.box, "the chat box is there");
+  assert.equal(openChatName(out.seen.controls), "fix the wake of skywake");
+  assert.deepEqual(w.pressed, ["button:Fix the wake of Skywake"], "the newest chat of this folder, once");
+  assert.equal(w.looks, 1);
+});
+
+test("Codex: the list at the side is hidden: null, and nothing is pressed to open it", async () => {
+  const w = world([[codexBox(), document("A private chat about holidays"), button("Show sidebar", [6, 4, 28, 28]), button("New chat", [8, 45, 28, 28])], [codexBox(), document("Fix the wake of Skywake")]], CODEX, CHATS);
+  assert.equal(await w.run(), null);
+  assert.equal(w.pressed.length, 0, "Show sidebar is never pressed: that window holds the user's own chats");
+});
+
+test("Codex: half-written text in the chat that is open, or a chat that is working: nothing is pressed", async () => {
+  const draft = world([[codexBox("half a thought of the user"), document("A private chat about holidays"), ...sideList()]], CODEX, CHATS);
+  assert.equal(await draft.run(), null);
+  assert.equal(draft.pressed.length, 0);
+  const working = world([[codexBox(), document("A private chat about holidays"), button("Stop", [975, 806, 29, 28]), ...sideList()]], CODEX, CHATS);
+  assert.equal(await working.run(), null);
+  assert.equal(working.pressed.length, 0, "a chat that is working is left alone");
+});
+
+test("Codex: this project's chat is open already: nothing is pressed", async () => {
+  const w = world([[codexBox(), document("Fix the wake of Skywake"), ...sideList()]], CODEX, CHATS);
+  const out = await w.run();
+  assert.ok(out?.box);
+  assert.equal(w.pressed.length, 0);
+});
+
+test("Codex: pressed, but the window keeps showing another chat: null after ten looks", async () => {
+  const open = [codexBox(), document("A private chat about holidays"), ...sideList()];
+  const w = world([open, open], CODEX, CHATS);
+  assert.equal(await w.run(), null);
+  assert.equal(w.pressed.length, 1, "pressed once, never twice");
+  assert.equal(w.looks, 10);
 });
 
 // ── p3: VS Code ────────────────────────────────────────────────────────────────
