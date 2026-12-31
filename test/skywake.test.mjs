@@ -401,23 +401,32 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.equal(r.ok, true, "a Stop button somewhere else means something else");
   });
 
-  test("one line in the queue of a busy IDE is enough, until it gives a sign of life", async () => {
+  /** As if the last line had left the box so many minutes ago. */
+  const sentAgo = (ctx, minutes) => {
+    const file = lineFile(ctx, "opencode");
+    const { sent } = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ sent: { ...sent, at: new Date(Date.now() - minutes * 60_000).toISOString() } }));
+  };
+  const OTHER = "[TheDelegator] Wake up opencode: another task waits.";
+
+  test("one line in the queue of a busy IDE is enough", async () => {
     const world = desktop([chat()]);
     const [, button] = world.windows[0].controls;
     button.name = "Stop";
     const ctx = team(world);
-    const again = () => wake(ctx, { evenBusy: true });
+    const again = (text = null) => wake(ctx, { evenBusy: true, text });
     let r = await again();
     assert.deepEqual([r.ok, r.sent, world.sent.length], [true, true, 1]);
     assert.match(r.detail, /so the line waits in its queue/);
     for (let i = 0; i < 3; i++) r = await again();
     assert.deepEqual([r.ok, r.reason, world.sent.length, REASONS.busy.counts], [false, "busy", 1, false], "working for some minutes without a word is no failure");
     assert.match(r.detail, /^It is still at work: its button says “Stop”\. The line of \d\d:\d\d waits in its queue\.$/);
-    const line = lineFile(ctx, "opencode");
-    writeFileSync(line, JSON.stringify({ queued: new Date(Date.now() - 16 * 60_000).toISOString() }));
+    r = await again(OTHER);
+    assert.deepEqual([r.reason, world.sent.length], ["busy", 1], "it hasn't read the first one yet, so another one has to wait");
+    sentAgo(ctx, 16);
     for (let i = 0; i < 3; i++) r = await again();
     assert.deepEqual([r.ok, r.sent, r.reason, r.windowOpen, world.sent.length], [false, false, "not_sent", true, 1], "a whole night doesn't fill its queue");
-    assert.match(r.detail, /The line of \d\d:\d\d still waits in its queue.*may be asking you something/);
+    assert.match(r.detail, /^The line of \d\d:\d\d waits in its queue\. Its button still says “Stop”, and nothing was heard from it since\. It may be asking you something\.$/);
     assert.equal(REASONS.not_sent.counts, true, "so the user hears of it after three tries");
     // Its turn is over, whatever became of the line.
     button.name = "Send";
@@ -426,11 +435,70 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.doesNotMatch(r.detail, /queue/);
     button.name = "Stop";
     r = await again();
-    assert.deepEqual([r.ok, world.sent.length], [true, 3], "that one waits in the queue now");
-    // It moved since then, so that line was read. A new one may wait.
-    noteWindow(ctx, { agent: "opencode", session: "s1", turn: "working", now: Date.now() + 1000 });
+    assert.deepEqual([r.reason, world.sent.length], ["busy", 2], "it works since that line");
+  });
+
+  test("after a sign of life another line may follow, the same one only when it was seen idle", async () => {
+    const world = desktop([chat()]);
+    const [box, button] = world.windows[0].controls;
+    button.name = "Stop";
+    const ctx = team(world);
+    const again = (text = null) => wake(ctx, { evenBusy: true, text });
+    const heardAgo = (minutes) => noteWindow(ctx, { agent: "opencode", session: "s1", turn: "working", now: Date.now() - minutes * 60_000 });
+    await again();
+    sentAgo(ctx, 40);
+    // On 31 December four of the same lines stood in ZCode's queue in the morning.
+    heardAgo(20);
+    let r = await again();
+    assert.deepEqual([r.reason, world.sent], ["not_sent", [LINE]]);
+    assert.match(r.detail, /^The line of \d\d:\d\d went into its queue\. Its button still says “Stop”, and nothing was heard from it since \d\d:\d\d\. It may be asking you something\.$/);
+    heardAgo(5);
     r = await again();
-    assert.deepEqual([r.ok, world.sent.length], [true, 4]);
+    assert.deepEqual([r.reason, world.sent], ["busy", [LINE]]);
+    assert.match(r.detail, /^It is still at work: its button says “Stop”\. The line of \d\d:\d\d went into its queue\.$/);
+    // Another line may go in. That it couldn't be sent this time changes nothing for the first one.
+    world.windows[0].ways = { direct: "deaf", own: "deaf", front: "deaf" };
+    r = await again(OTHER);
+    assert.deepEqual([r.reason, box.value], ["not_sent", ""]);
+    delete world.windows[0].ways;
+    r = await again();
+    assert.deepEqual([r.reason, world.sent], ["busy", [LINE]]);
+    r = await again(OTHER);
+    assert.deepEqual([r.ok, world.sent], [true, [LINE, OTHER]]);
+    // A look finds it idle, and the user's own text stands there. So nothing is typed, but that line is history.
+    button.name = "Send";
+    box.value = "half a thought";
+    r = await again(OTHER);
+    assert.deepEqual([r.reason, box.value], ["draft_waiting", "half a thought"]);
+    box.value = "";
+    button.name = "Stop";
+    r = await again(OTHER);
+    assert.deepEqual([r.ok, world.sent], [true, [LINE, OTHER, OTHER]]);
+  });
+
+  test("a line that an idle IDE took isn't written again while it works on it", async () => {
+    const world = desktop([chat()]);
+    const [box, button] = world.windows[0].controls;
+    const ctx = team(world);
+    const again = (text = null) => wake(ctx, { evenBusy: true, text });
+    let r = await wake(ctx);
+    button.name = "Stop";
+    r = await again();
+    assert.deepEqual([r.ok, r.reason, world.sent], [false, "busy", [LINE]], "three minutes later the same line went into ZCode's queue");
+    assert.match(r.detail, /^It is still at work: its button says “Stop”\. It began with the line of \d\d:\d\d\.$/);
+    sentAgo(ctx, 16);
+    r = await again();
+    assert.deepEqual([r.reason, world.sent], ["not_sent", [LINE]]);
+    assert.match(r.detail, /^It began with the line of \d\d:\d\d\. Its button still says “Stop”, and nothing was heard from it since\. It may be asking you something\.$/);
+    // An older line of ours still stands in its box and goes out in place of the new one. So the new one wasn't sent yet.
+    button.name = "Send";
+    box.value = LINE;
+    r = await again(OTHER);
+    assert.deepEqual([r.ok, world.sent], [true, [LINE, LINE]]);
+    button.name = "Stop";
+    noteWindow(ctx, { agent: "opencode", session: "s1", turn: "working", now: Date.now() + 1000 });
+    r = await again(OTHER);
+    assert.deepEqual([r.ok, world.sent], [true, [LINE, LINE, OTHER]]);
   });
 
   test("a helper that failed is no PC without a screen, so nobody starts a hidden copy", async () => {
