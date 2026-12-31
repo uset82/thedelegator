@@ -59,11 +59,11 @@ test("table: Codex runs in the window of ChatGPT here, and counts only where the
   assert.equal(codex.records, "codex", "whose chat is open comes from Codex's own records");
 });
 
-test("table: VS Code keeps its box and claims nothing yet that shows it", () => {
+test("table: VS Code keeps its box and shows its chat by the tab Grok Chat, behind Additional Views", () => {
   const vscode = targetFor({ ide: "vsc" });
   assert.equal(vscode.id, "vscode");
   assert.deepEqual(vscode.box.words, ["Ask Grok"]);
-  assert.equal(vscode.show, undefined, "the name of the tab was read in the extension's manifest only, not seen in the window");
+  assert.deepEqual(vscode.show, { tab: ["Grok Chat"], more: "Additional Views" }, "the tab's name comes from the extension's own package.nls.json; the list is seen in the bar");
 });
 
 // ── p2: Codex ──────────────────────────────────────────────────────────────────
@@ -280,36 +280,61 @@ test("Codex: pressed, but the window keeps showing another chat: null after ten 
 });
 
 // ── p3: VS Code ────────────────────────────────────────────────────────────────
-// The name of the tab was read in the extension's manifest today and not yet seen in the
-// window. The mechanism is tested with it here; the row of the table gets `show` once it is seen.
-const VSCODE_WITH_TAB = { ...TARGETS.vscode, show: { tab: ["Grok Chat"], more: "Additional Views" } };
+// The name of the tab comes from the extension's own package.nls.json (AnUnknownArtist.xgrok 1.4.8):
+// "Grok Chat". Seen in the window on 31 December 2026: the full bar, 21 tabs from Explorer [16,47] to
+// Augment [16,927], "Additional Views" [16,971] behind which the rest hides, and "AFK Pilot" [16,531],
+// another Grok extension with another chat, which must never be pressed.
+const VSCODE = TARGETS.vscode;
 const grokChat = () => [field("Ask Grok", [907, 1036, 905, 20]), button("Send", [1794, 1105, 24, 22])];
+const bar = () => [tab("Explorer (Ctrl+Shift+E)", [16, 47, 36, 36]), tab("Extensions (Ctrl+Shift+X) - Deprecated e", [16, 223, 36, 36]), tab("AFK Pilot", [16, 531, 36, 36]), tab("Augment", [16, 927, 36, 36]), tab("Additional Views", [16, 971, 36, 36])];
 
-test("VS Code: a closed chat is opened with one press, then found", async () => {
+test("VS Code: the tab Grok Chat stands in the bar and the box isn't there: one press, then found", async () => {
   const w = world([
-    [tab("Explorer (Ctrl+Shift+E)", [16, 47, 36, 36]), tab("Grok Chat", [16, 1015, 36, 36]), button("Toggle Chat", [1242, 14, 33, 23])],
-    [tab("Explorer (Ctrl+Shift+E)", [16, 47, 36, 36]), tab("Grok Chat", [16, 1015, 36, 36])],
-    [tab("Grok Chat", [16, 1015, 36, 36]), ...grokChat()],
-  ], VSCODE_WITH_TAB);
+    [...bar(), tab("Grok Chat", [16, 969, 36, 36]), button("Toggle Chat", [1242, 14, 33, 23])],
+    [tab("Grok Chat", [16, 969, 36, 36]), ...grokChat()],
+  ], VSCODE);
   const out = await w.run();
   assert.ok(out?.box, "the chat box is there");
   assert.equal(out.box.name, "Ask Grok");
   assert.deepEqual(w.pressed, ["tab:Grok Chat"], "the tab is pressed once");
-  assert.equal(w.looks, 2);
+  assert.equal(w.looks, 1);
 });
 
 test("VS Code: a chat that is there already gets no press", async () => {
-  const w = world([[tab("Grok Chat", [16, 1015, 36, 36]), ...grokChat()]], VSCODE_WITH_TAB);
+  const w = world([[...bar(), tab("Grok Chat", [16, 969, 36, 36]), ...grokChat()]], VSCODE);
   const out = await w.run();
   assert.ok(out?.box);
-  assert.equal(w.pressed.length, 0, "a second press would close it");
+  assert.equal(w.pressed.length, 0, "a second press on the active tab closes the bar");
   assert.equal(w.looks, 0);
 });
 
-test("VS Code: no such tab and no list gives null, with nothing pressed", async () => {
-  const w = world([[tab("Explorer (Ctrl+Shift+E)", [16, 47, 36, 36]), button("Toggle Chat", [1242, 14, 33, 23])]], VSCODE_WITH_TAB);
+test("VS Code: the tab hides behind Additional Views: that one is pressed, then only an item named Grok Chat", async () => {
+  const w = world([
+    [...bar(), button("Toggle Chat", [1242, 14, 33, 23])],
+    // the menu of Additional Views is open
+    [...bar(), { id: "5.5.5.1", role: "menu", name: "Additional Views", place: [60, 700, 220, 260], on: true }, { id: "5.5.5.2", role: "menuitem", name: "Remote Explorer", place: [61, 702, 218, 22], on: true }, { id: "5.5.5.3", role: "menuitem", name: "Grok Chat", place: [61, 724, 218, 22], on: true }, { id: "5.5.5.4", role: "menuitem", name: "Grok Chat Assistant", place: [61, 746, 218, 22], on: true }],
+    [tab("Grok Chat", [16, 969, 36, 36]), ...grokChat()],
+  ], VSCODE);
+  const out = await w.run();
+  assert.ok(out?.box, "the chat box is there");
+  assert.deepEqual(w.pressed, ["tab:Additional Views", "menuitem:Grok Chat"], "two presses: the list, then only the item with exactly that name");
+  assert.equal(w.looks, 2);
+});
+
+test("VS Code: Additional Views shows nothing named Grok Chat: null, and AFK Pilot is never pressed", async () => {
+  const w = world([
+    [...bar()],
+    [...bar(), { id: "5.5.5.2", role: "menuitem", name: "Remote Explorer", place: [61, 702, 218, 22], on: true }, { id: "5.5.5.3", role: "menuitem", name: "Grok Chat Assistant", place: [61, 724, 218, 22], on: true }],
+  ], VSCODE);
   assert.equal(await w.run(), null);
-  assert.equal(w.pressed.length, 0, "Toggle Chat is never pressed: it closes the chat that is open");
+  assert.deepEqual(w.pressed, ["tab:Additional Views"], "only the list was opened; a name that merely starts alike is not pressed");
+  assert.equal(showControl([...bar(), { role: "menuitem", name: "AFK Pilot", place: [61, 724, 218, 22], on: true }], ["Grok Chat"]), null, "AFK Pilot is another Grok extension");
+});
+
+test("VS Code: the chat is Copilot's, not Grok's: null, and nothing is pressed", async () => {
+  const w = world([[...bar()], [...bar(), field("Chat Input (Agent)", [907, 1036, 905, 20]), button("Allow Once", [1200, 900, 100, 28])]], VSCODE);
+  assert.equal(await w.run(), null);
+  assert.ok(!w.pressed.some((p) => /Allow|AFK Pilot|Toggle Chat/.test(p)), "Allow is never pressed for the user, nor AFK Pilot, nor Toggle Chat");
 });
 
 // ── p4: ZCode ──────────────────────────────────────────────────────────────────
