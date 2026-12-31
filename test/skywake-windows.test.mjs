@@ -77,6 +77,16 @@ test("SW20-01 windows: no SetCursorPos or fixed literal true for flew/did/left/f
   assert.match(cs, /This program doesn't respond\. Close it and open it again\./);
   assert.match(cs, /It was pressed once, but its tick didn't change\./);
   assert.match(cs, /Nothing moved\. It is at its end already, or it can't scroll\./);
+  assert.match(cs, /Parked\(/);
+  assert.match(cs, /Chrome_RenderWidgetHostHWND/);
+  assert.match(cs, /workbuddyai-app/);
+  assert.match(cs, /WorkBuddy has no inner page to read\./);
+  assert.match(cs, /AskRoot\(/);
+  assert.match(cs, /PaintPage\(/);
+  assert.match(cs, /RestoreGhost\(/);
+  assert.match(cs, /SetLayeredWindowAttributes/);
+  assert.match(cs, /HwndTopmost/);
+  assert.match(cs, /ApplyStepHint/);
 });
 
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";
@@ -194,11 +204,16 @@ $rb2 = New-Object System.Windows.Forms.RadioButton
 $rb2.Name = 'two'; $rb2.Text = 'Choice two'; $rb2.AccessibleName = 'Choice two'
 $rb2.Location = New-Object System.Drawing.Point(140, 190); $rb2.AutoSize = $true
 $rb2.Add_CheckedChanged({ try { if ($rb2.Checked) { Add-Content -LiteralPath (Join-Path $env:SW20_OUT 'form-events.txt') -Value 'radio:two' -Encoding UTF8 } } catch {} })
+$bare = New-Object System.Windows.Forms.TextBox
+$bare.Name = 'bare'; $bare.AccessibleName = 'Bare field'
+$bare.Width = 360; $bare.Location = New-Object System.Drawing.Point(20, 230)
+$bare.Text = ([string][char]0xFEFF) + [Environment]::NewLine + 'Ask anything. Use @ to add context and / for skills and commands.'
+$bare.Add_TextChanged({ try { Add-Content -LiteralPath (Join-Path $env:SW20_OUT 'form-events.txt') -Value ('bare:' + $bare.Text) -Encoding UTF8 } catch {} })
 $tall = New-Object System.Windows.Forms.Label
 $tall.Text = 'scroll marker'; $tall.AccessibleName = 'scroll marker'
 $tall.Location = New-Object System.Drawing.Point(20, 520); $tall.AutoSize = $true
 $form.Controls.Add($tb); $form.Controls.Add($pw); $form.Controls.Add($btn); $form.Controls.Add($cb)
-$form.Controls.Add($hint); $form.Controls.Add($rb1); $form.Controls.Add($rb2); $form.Controls.Add($tall)
+$form.Controls.Add($hint); $form.Controls.Add($bare); $form.Controls.Add($rb1); $form.Controls.Add($rb2); $form.Controls.Add($tall)
 [System.Windows.Forms.Application]::Run($form)
 `;
   const guardScript = `
@@ -609,6 +624,29 @@ $form.Add_Shown({ [System.Threading.Thread]::Sleep(20000) })
       assert.equal(hintHeld(), "type here too", `${ways} longer text once`);
     }
 
+    const bareHint = "Ask anything. Use @ to add context and / for skills and commands.";
+    const bareHeld = () => {
+      const lines = events().trim().split(/\r?\n/).filter((l) => l.startsWith("bare:"));
+      return lines.length ? lines.at(-1).slice(5) : "";
+    };
+    for (const ways of [["own"], ["direct"], ["front"]]) {
+      const lookBare = await lookNow();
+      const bare = (lookBare.controls ?? []).find((c) => c.role === "field" && c.name === "Bare field");
+      assert.ok(bare, `bare field found for ${ways}`);
+      assert.equal(bare.hint, "", `bare field has no hint of its own: ${JSON.stringify(bare)}`);
+      const typedBare = await h.call({
+        mode: "step", window: win.window, do: "type",
+        control: { id: bare.id, role: bare.role, name: bare.name, hint: bareHint, place: bare.place },
+        text: "hello from skywake", clear: true, enter: false, ways,
+        quietMs: 1, waitQuietMs: 8000, seeMs: 2500, from: null, pointer: null, stop: null, timeoutMs: 15000,
+      }, 25000);
+      assert.equal(typedBare.ok, true, `${ways} bare: ${typedBare.reason} ${typedBare.detail}`);
+      assert.equal(typedBare.did, true, `${ways} bare did: ${JSON.stringify(typedBare)}`);
+      assert.equal(typedBare.value, "hello from skywake");
+      await sleep(250);
+      assert.equal(bareHeld(), "hello from skywake", `${ways} bare holds only the new text`);
+    }
+
     const scrolled = await h.call({
       mode: "step", window: win.window, do: "scroll", amount: 3,
       ways: ["own"], quietMs: 1, waitQuietMs: 0, seeMs: 2500, from: null, pointer: null, stop: null, timeoutMs: 10000,
@@ -741,11 +779,12 @@ $form.Controls.Add($tb)
     await sleep(2500);
     const look = async () => h.call({ mode: "look", window: win.window, most: 80, hidden: false, picture: null });
     let box = null, field = null, lastControls = [];
-    for (let i = 0; i < 50 && (!box || !field); i++) {
+    const parked = (c) => (c?.place?.[0] ?? 0) > 10000 || (c?.place?.[1] ?? 0) > 10000;
+    for (let i = 0; i < 80 && (!box || !field); i++) {
       const seen = await look();
       lastControls = seen.controls ?? [];
-      box = lastControls.find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
-      field = lastControls.find((c) => c.role === "field" && (c.hint === "type here" || c.key === "who" || /name of the ide/i.test(c.name ?? "")));
+      box = lastControls.find((c) => c.role === "check" && /I was here/i.test(c.name ?? "") && !parked(c));
+      field = lastControls.find((c) => c.role === "field" && (c.hint === "type here" || c.key === "who" || /name of the ide/i.test(c.name ?? "")) && !parked(c));
       if (!box || !field) await sleep(300);
     }
     assert.ok(box, `web check box found: ${lastControls.map((c) => c.role + ":" + c.name).join(", ")}`);
@@ -761,8 +800,12 @@ $form.Controls.Add($tb)
       ways, times: 1, quietMs: 1, waitQuietMs: 8000, seeMs: 2500, from: null, pointer: null, stop: null, timeoutMs: 15000,
     }, 25000);
     const ensureOff = async () => {
-      const now = ((await look()).controls ?? []).find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
-      if (now) box = now;
+      let now = ((await look()).controls ?? []).find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
+      for (let k = 0; k < 8 && (!now || parked(now)); k++) {
+        await sleep(80);
+        now = ((await look()).controls ?? []).find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
+      }
+      if (now && !parked(now)) box = now;
       if (box?.value === "on") {
         const off = await clickBox(["own", "direct"]);
         assert.equal(off.ok, true, `reset web tick: ${off.reason} ${off.detail}`);
@@ -774,14 +817,22 @@ $form.Controls.Add($tb)
       const startN = Number((startTitle.match(/SW20 Web Form (\d+)/) ?? [])[1] ?? 0);
       let seen = startN;
       for (const want of ["on", "off", "on"]) {
-        const fresh = ((await look()).controls ?? []).find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
-        if (fresh) box = fresh;
+        let fresh = ((await look()).controls ?? []).find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
+        for (let k = 0; k < 8 && (!fresh || parked(fresh)); k++) {
+          await sleep(80);
+          fresh = ((await look()).controls ?? []).find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
+        }
+        if (fresh && !parked(fresh)) box = fresh;
         const r = await clickBox(ways);
         assert.equal(r.ok, true, `web ${ways} ${want}: ${r.reason} ${r.detail}`);
         assert.equal(r.did, true, `web ${ways} ${want}: ${r.detail}`);
         assert.equal(r.value, want);
         await sleep(400);
-        const after = ((await look()).controls ?? []).find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
+        let after = ((await look()).controls ?? []).find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
+        for (let k = 0; k < 8 && (!after || parked(after)); k++) {
+          await sleep(80);
+          after = ((await look()).controls ?? []).find((c) => c.role === "check" && /I was here/i.test(c.name ?? ""));
+        }
         assert.equal(after?.value, want, `web look ${ways} ${want}`);
         const title = await titleNow();
         const n = Number((title.match(/SW20 Web Form (\d+)/) ?? [])[1] ?? seen);
@@ -812,6 +863,165 @@ $form.Controls.Add($tb)
       await sleep(300);
       assert.match(await titleNow(), /hold type here too$/, `web ${ways} longer text once`);
     }
+  });
+
+  test("SW20-01 windows live: WorkBuddy look uses the inner page and answers within 5 seconds", async (t) => {
+    const hangLog = "C:\\Users\\carlos\\.workbuddy-ai\\logs\\Diagnostics\\main-hang.log";
+    const beforeLog = existsSync(hangLog) ? readFileSync(hangLog, "utf8") : "";
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-wb-"));
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    const deafFile = put(join(root, "deaf.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -ReferencedAssemblies System.Windows.Forms @"
+using System;
+using System.Threading;
+using System.Windows.Forms;
+public class SW20UpdateStandin : Form {
+  protected override void WndProc(ref Message m) {
+    if (m.Msg == 0x003D) Thread.Sleep(40000);
+    base.WndProc(ref m);
+  }
+}
+"@
+$form = New-Object SW20UpdateStandin
+$form.Text = 'SW20 Update Standin'
+[System.Windows.Forms.Application]::Run($form)
+`);
+    const coverFile = put(join(root, "cover.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'SW20 Cover Form'
+$form.WindowState = 'Maximized'
+$form.ShowInTaskbar = $false
+[System.Windows.Forms.Application]::Run($form)
+`);
+    const deaf = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", deafFile], { stdio: "ignore" });
+    const cover = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", coverFile], { stdio: "ignore" });
+    t.after(() => { try { deaf.kill(); } catch {} try { cover.kill(); } catch {} });
+    const h = startHelper();
+    t.after(() => h.close());
+    const findWin = async (pred) => {
+      for (let i = 0; i < 60; i++) {
+        const ws = await h.call({ mode: "windows" });
+        const win = (ws.windows ?? []).find(pred);
+        if (win) return win;
+        await sleep(250);
+      }
+      return null;
+    };
+    const standin = await findWin((w) => (w.title ?? "") === "SW20 Update Standin");
+    const coverWin = await findWin((w) => (w.title ?? "") === "SW20 Cover Form");
+    const wb = await findWin((w) => /workbuddy/i.test(w.program ?? "") && /WorkBuddy/i.test(w.title ?? "") && !w.minimised);
+    assert.ok(standin, "stand-in window listed");
+    assert.ok(coverWin, "cover window listed");
+    assert.ok(wb, "WorkBuddy window listed");
+    for (let i = 0; i < 5; i++) {
+      let seen = null, chat = null, send = null, ms = 0;
+      for (let wait = 0; wait < 20; wait++) {
+        const t0 = Date.now();
+        seen = await h.call({ mode: "look", window: wb.window, most: 120, hidden: false, picture: null }, 12000);
+        ms = Date.now() - t0;
+        const controls = seen.controls ?? [];
+        chat = controls.find((c) => c.role === "field" && !c.secret);
+        send = controls.find((c) => c.role === "button" && /^(send|stop)$/i.test(c.name ?? ""));
+        if (seen.ok && chat && send) break;
+        const stop = controls.find((c) => c.role === "button" && /^stop$/i.test(c.name ?? ""));
+        if (!(seen.ok && chat && stop)) break;
+        await sleep(200);
+      }
+      assert.ok(ms < 5000, `WorkBuddy look ${i + 1} took ${ms} ms`);
+      assert.equal(seen.ok, true, `WorkBuddy look ${i + 1}: ${seen.reason} ${seen.detail}`);
+      const controls = seen.controls ?? [];
+      assert.ok(chat, `WorkBuddy look ${i + 1} chat box: ${controls.map((c) => c.role + ":" + c.name).join(", ")}`);
+      assert.ok(send, `WorkBuddy look ${i + 1} Send or Stop: ${controls.map((c) => c.role + ":" + c.name).join(", ")}`);
+    }
+    const afterLog = existsSync(hangLog) ? readFileSync(hangLog, "utf8") : "";
+    assert.equal(afterLog, beforeLog, "main-hang.log got a new line");
+  });
+
+  test("SW20-01 windows live: open shows the Edge page behind a maximised window 10 times", async (t) => {
+    const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    assert.equal(existsSync(edge), true, "Edge is installed");
+    const root = mkdtempSync(join(tmpdir(), "sw20-win-open-"));
+    t.after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch {} });
+    const html = put(join(root, "form.html"), readFileSync(new URL("../.delegator/skywake-test/form.html", import.meta.url), "utf8"));
+    const coverFile = put(join(root, "cover.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'SW20 Open Cover'
+$form.WindowState = 'Maximized'
+[System.Windows.Forms.Application]::Run($form)
+`);
+    const cover = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", coverFile], { stdio: "ignore" });
+    t.after(() => { try { cover.kill(); } catch {} });
+    const h = startHelper();
+    t.after(() => h.close());
+    const findWin = async (pred) => {
+      for (let i = 0; i < 60; i++) {
+        const ws = await h.call({ mode: "windows" });
+        const win = (ws.windows ?? []).find(pred);
+        if (win) return win;
+        await sleep(250);
+      }
+      return null;
+    };
+    const coverWin = await findWin((w) => (w.title ?? "") === "SW20 Open Cover");
+    assert.ok(coverWin, "maximised cover window listed");
+    const hwndOf = (token) => String(token).split(":")[1];
+    const styleOf = (token) => {
+      const r = spawnSync("powershell.exe", ["-NoProfile", "-Command", `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class S {
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(IntPtr h, out uint k, out byte a, out uint f);
+}
+"@
+$h = [IntPtr]${hwndOf(token)}
+$ex = [S]::GetWindowLong($h, -20)
+$k=0; $a=0; $f=0
+$got = [S]::GetLayeredWindowAttributes($h, [ref]$k, [ref]$a, [ref]$f)
+Write-Output ("ex=$ex layered=$got alpha=$a")
+`], { encoding: "utf8", timeout: 8000 });
+      return String(r.stdout ?? "").trim();
+    };
+    const closeHwnd = (token) => {
+      spawnSync("powershell.exe", ["-NoProfile", "-Command", `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class C { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }
+"@
+[C]::PostMessage([IntPtr]${hwndOf(token)}, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+`], { timeout: 8000 });
+    };
+    const opened = [];
+    t.after(() => { for (const token of opened) closeHwnd(token); });
+    let passed = 0;
+    for (let i = 0; i < 10; i++) {
+      const openedNow = await h.call({
+        mode: "open", program: "msedge",
+        args: ["--app=" + pathToFileURL(html).href, "--user-data-dir=" + join(root, "edge-profile-" + i), "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-default-apps"],
+        target: "", waitMs: 15000,
+      }, 25000);
+      assert.equal(openedNow.ok, true, `open ${i + 1}: ${openedNow.reason} ${openedNow.detail}`);
+      assert.equal(openedNow.frontStayed, true, `open ${i + 1} frontStayed`);
+      opened.push(openedNow.window);
+      let seen = null, fields = [];
+      for (let lookN = 0; lookN < 2; lookN++) {
+        seen = await h.call({ mode: "look", window: openedNow.window, most: 80, hidden: false, picture: null });
+        fields = (seen.controls ?? []).filter((c) => c.role === "field" && c.key);
+        if (fields.length) break;
+      }
+      assert.ok(fields.length > 0, `open ${i + 1} page fields in first or second look: ${(seen?.controls ?? []).map((c) => c.role + ":" + c.name).join(", ")}`);
+      const style = styleOf(openedNow.window);
+      assert.doesNotMatch(style, /alpha=1/, `open ${i + 1} style restored: ${style}`);
+      closeHwnd(openedNow.window);
+      await sleep(400);
+      passed += 1;
+    }
+    assert.equal(passed, 10, "open showed the page 10 of 10");
   });
 }
 

@@ -223,6 +223,9 @@ namespace SkyWake
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int idx);
+    [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int idx, int value);
+    [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
+    [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte alpha, out uint flags);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
     [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h, ref POINT p);
@@ -527,6 +530,20 @@ namespace SkyWake
       }
     }
 
+    static bool Parked(int x, int y) { return x <= -10000 || y <= -10000; }
+
+    bool RealRect(IntPtr hwnd, out Native.RECT wr)
+    {
+      for (int i = 0; i < 12; i++)
+      {
+        Native.GetWindowRect(hwnd, out wr);
+        if (!Parked(wr.Left, wr.Top)) return true;
+        Thread.Sleep(40);
+      }
+      Native.GetWindowRect(hwnd, out wr);
+      return !Parked(wr.Left, wr.Top);
+    }
+
     class UiRow
     {
       public string id, role, name, hint, key, value, raw;
@@ -708,10 +725,13 @@ namespace SkyWake
       {
         List<UiRow> rows = new List<UiRow>();
         AutomationElement root;
-        try { root = AutomationElement.FromHandle(hwnd); } catch { return rows; }
+        try { root = UiaRoot(hwnd); } catch { return rows; }
+        if (root == null) return rows;
         CacheRequest cr = MakeCache();
-        AutomationElementCollection all;
-        using (cr.Activate()) all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+        List<AutomationElement> all = new List<AutomationElement>();
+        AutomationElementCollection found;
+        using (cr.Activate()) found = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+        foreach (AutomationElement el in found) all.Add(el);
         int idx = 0;
         foreach (AutomationElement el in all)
         {
@@ -721,6 +741,7 @@ namespace SkyWake
             if (info.IsOffscreen || info.ProcessId == (int)selfPid) continue;
             Rect br = info.BoundingRectangle;
             if (double.IsNaN(br.Width) || double.IsNaN(br.Height) || br.Width < 1 || br.Height < 1 || br.Width > 1000000 || br.Height > 1000000) continue;
+            if (Parked((int)Math.Round(br.Left), (int)Math.Round(br.Top))) continue;
             bool writable;
             string val = ValOf(el, out writable);
             string role = RoleOf(info.ControlType, writable);
@@ -777,6 +798,13 @@ namespace SkyWake
     {
       IntPtr r;
       Native.SendMessageTimeoutW(hwnd, 0x003D, IntPtr.Zero, new IntPtr(-4), 0x0002, 700, out r);
+      Native.EnumChildWindows(hwnd, delegate(IntPtr c, IntPtr l)
+      {
+        if (Native.ClassOf(c).IndexOf("Chrome_RenderWidgetHostHWND", StringComparison.OrdinalIgnoreCase) < 0) return true;
+        IntPtr x;
+        Native.SendMessageTimeoutW(c, 0x003D, IntPtr.Zero, new IntPtr(-4), 0x0002, 150, out x);
+        return true;
+      }, IntPtr.Zero);
       int count = 0;
       Native.EnumChildWindows(hwnd, delegate(IntPtr c, IntPtr l)
       {
@@ -785,6 +813,83 @@ namespace SkyWake
         Native.SendMessageTimeoutW(c, 0x003D, IntPtr.Zero, new IntPtr(-4), 0x0002, 150, out x);
         return true;
       }, IntPtr.Zero);
+    }
+
+    const int GwlExStyle = -20;
+    const int WsExTransparent = 0x20;
+    const int WsExLayered = 0x80000;
+    const uint LwaAlpha = 2;
+    const uint SwpNoSize = 0x0001;
+    const uint SwpNoMove = 0x0002;
+    const uint SwpNoActivate = 0x0010;
+    const uint SwpFrameChanged = 0x0020;
+    const uint SwpShowWindow = 0x0040;
+    static readonly IntPtr HwndTopmost = new IntPtr(-1);
+    static readonly IntPtr HwndNoTopmost = new IntPtr(-2);
+
+    static bool HasDocument(List<UiRow> rows)
+    {
+      if (rows == null) return false;
+      foreach (UiRow r in rows) if (r.role == "document" && (r.name ?? "").Length > 0) return true;
+      foreach (UiRow r in rows) if (r.role == "document") return true;
+      return false;
+    }
+
+    static bool GhostStyle(IntPtr hwnd)
+    {
+      int ex = Native.GetWindowLong(hwnd, GwlExStyle);
+      if ((ex & WsExLayered) == 0 || (ex & WsExTransparent) == 0) return false;
+      uint key; byte alpha; uint flags;
+      if (!Native.GetLayeredWindowAttributes(hwnd, out key, out alpha, out flags)) return false;
+      return alpha == 1 && (flags & LwaAlpha) != 0;
+    }
+
+    static void RestoreGhost(IntPtr hwnd)
+    {
+      if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd) || !GhostStyle(hwnd)) return;
+      int ex = Native.GetWindowLong(hwnd, GwlExStyle);
+      Native.SetWindowLong(hwnd, GwlExStyle, ex & ~WsExLayered & ~WsExTransparent);
+    }
+
+    static void PutBehindFront(IntPtr hwnd)
+    {
+      IntPtr fg = Native.GetForegroundWindow();
+      if (fg == IntPtr.Zero || fg == hwnd || !Native.IsWindow(fg)) return;
+      Native.SetWindowPos(hwnd, fg, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+    }
+
+    bool PaintPage(IntPtr hwnd, DateTime lookDeadline)
+    {
+      RestoreGhost(hwnd);
+      int oldEx = Native.GetWindowLong(hwnd, GwlExStyle);
+      bool painted = false;
+      try
+      {
+        Native.SetWindowLong(hwnd, GwlExStyle, oldEx | WsExLayered | WsExTransparent);
+        Native.SetLayeredWindowAttributes(hwnd, 0, 1, LwaAlpha);
+        Native.SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+        Thread.Sleep(400);
+        Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+        DateTime until = DateTime.UtcNow.AddMilliseconds(3000);
+        while (DateTime.UtcNow < until && DateTime.UtcNow < lookDeadline)
+        {
+          AskReader(hwnd);
+          int rem = Math.Max(1, (int)(lookDeadline - DateTime.UtcNow).TotalMilliseconds);
+          List<UiRow> rows = Snap(hwnd, rem);
+          if (HasDocument(rows)) { painted = true; break; }
+          Thread.Sleep(180);
+        }
+      }
+      finally
+      {
+        if (Native.IsWindow(hwnd))
+        {
+          Native.SetWindowLong(hwnd, GwlExStyle, oldEx);
+          Native.SetWindowPos(hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
+          PutBehindFront(hwnd);
+        }
+      }
+      return painted;
     }
 
     static bool LooksChromium(IntPtr hwnd)
@@ -804,36 +909,55 @@ namespace SkyWake
     {
       IntPtr hwnd; uint pid;
       if (!ParseToken(Str(job, "window"), out hwnd, out pid)) return Fail(id, "window_closed", "There is no such window.");
-      EnsureVisible(hwnd);
+      if (!IsWorkBuddy(hwnd))
+      {
+        EnsureVisible(hwnd);
+        RestoreGhost(hwnd);
+      }
       if (!Native.IsWindow(hwnd)) return Fail(id, "window_closed", "There is no such window.");
       if (Native.IsHungAppWindow(hwnd)) return Fail(id, "failed", HungSay);
       uiaMs = 7000;
-      if (!UiaAnswers(hwnd, 4000)) return Fail(id, "failed", HungSay);
+      if (!IsWorkBuddy(hwnd) && !UiaAnswers(hwnd, 4000)) return Fail(id, "failed", HungSay);
+      string rootWhy;
+      if (AskRoot(hwnd, out rootWhy) == IntPtr.Zero) return Fail(id, "no_way", rootWhy);
       int most = Int(job, "most", 200);
       bool hidden = Flag(job, "hidden", false);
       string picPath = Str(job, "picture", "");
       if (string.IsNullOrEmpty(picPath)) picPath = null;
       bool chromium = LooksChromium(hwnd);
+      bool workBuddy = IsWorkBuddy(hwnd);
       DateTime lookDeadline = DateTime.UtcNow.AddMilliseconds(8000);
-      if (hidden) AskReader(hwnd);
-      if (IsWebWindow(hwnd)) KickFields(hwnd);
+      if (!workBuddy && (hidden || IsWebWindow(hwnd) || chromium)) AskReader(hwnd);
+      if (!workBuddy && IsWebWindow(hwnd)) KickFields(hwnd);
       int leftMs = Math.Max(1, (int)(lookDeadline - DateTime.UtcNow).TotalMilliseconds);
       List<UiRow> rows = Snap(hwnd, leftMs);
       if (rows == null) return Fail(id, "failed", HungSay);
       bool lookTimedOut = false;
-      DateTime until = DateTime.UtcNow.AddMilliseconds(hidden ? 3000 : chromium ? 2000 : 0);
-      while ((hidden || chromium) && DateTime.UtcNow < until && DateTime.UtcNow < lookDeadline)
+      DateTime until = DateTime.UtcNow.AddMilliseconds(hidden ? 3000 : chromium && !workBuddy ? 2000 : 0);
+      while ((hidden || (chromium && !workBuddy)) && DateTime.UtcNow < until && DateTime.UtcNow < lookDeadline)
       {
-        int fields = 0;
-        foreach (UiRow r in rows) if (r.role == "field") fields++;
-        if (rows.Count >= 3 && fields > 0) break;
+        int fields = 0, parkedRows = 0, page = 0;
+        foreach (UiRow r in rows)
+        {
+          if (r.role == "field") fields++;
+          if (Parked(r.sx, r.sy)) parkedRows++;
+          if (r.role == "document" || r.role == "check" || (r.role == "field" && r.key.Length > 0)) page++;
+        }
+        if (parkedRows == 0 && ((chromium && page > 0) || (!chromium && rows.Count >= 3 && fields > 0))) break;
         Thread.Sleep(180);
         int rem = Math.Max(1, (int)(lookDeadline - DateTime.UtcNow).TotalMilliseconds);
         List<UiRow> nextRows = Snap(hwnd, rem);
         if (nextRows == null) { lookTimedOut = true; break; }
         rows = nextRows;
       }
-      Native.RECT wr; Native.GetWindowRect(hwnd, out wr);
+      if (chromium && !workBuddy && !HasDocument(rows) && DateTime.UtcNow < lookDeadline)
+      {
+        PaintPage(hwnd, lookDeadline);
+        int rem = Math.Max(1, (int)(lookDeadline - DateTime.UtcNow).TotalMilliseconds);
+        List<UiRow> paintedRows = Snap(hwnd, rem);
+        if (paintedRows != null) rows = paintedRows;
+      }
+      Native.RECT wr; RealRect(hwnd, out wr);
       rows.Sort(delegate(UiRow x, UiRow y) { int c = OrderOf(x.role).CompareTo(OrderOf(y.role)); return c != 0 ? c : x.order.CompareTo(y.order); });
       int take = Math.Max(0, most <= 0 ? 200 : most);
       List<object> ctrls = new List<object>();
@@ -921,7 +1045,7 @@ namespace SkyWake
       List<object> place = Arr(control.ContainsKey("place") ? control["place"] : null);
       if (place.Count == 4 && matchHwnd != IntPtr.Zero)
       {
-        Native.RECT wr; Native.GetWindowRect(matchHwnd, out wr);
+        Native.RECT wr; RealRect(matchHwnd, out wr);
         int px = Convert.ToInt32(place[0], CultureInfo.InvariantCulture);
         int py = Convert.ToInt32(place[1], CultureInfo.InvariantCulture);
         int pw = Convert.ToInt32(place[2], CultureInfo.InvariantCulture);
@@ -979,7 +1103,7 @@ namespace SkyWake
     static string ShownValue(string val, string hint)
     {
       string v = val ?? "";
-      if (hint != null && hint.Length > 0 && v == hint) return "";
+      if (hint != null && NormText(hint).Length > 0 && SameText(v, hint)) return "";
       return v;
     }
     static string CheckValue(int n) { return n == 1 ? "on" : n == 2 ? "mixed" : n == 0 ? "off" : "mixed"; }
@@ -988,19 +1112,35 @@ namespace SkyWake
     static string TypeBefore(string raw, string hint)
     {
       string v = raw ?? "";
-      if (hint != null && hint.Length > 0 && v == hint) return "";
+      if (hint != null && NormText(hint).Length > 0 && SameText(v, hint)) return "";
       return v;
     }
     static string RawOf(UiRow r) { return r == null ? "" : (r.raw ?? r.value ?? ""); }
+    string stepHint = "";
+    void ApplyStepHint(UiRow r)
+    {
+      if (r == null || NormText(r.hint).Length > 0) return;
+      if (NormText(stepHint).Length > 0) r.hint = stepHint;
+    }
+    bool HintShowing(UiRow r, string text)
+    {
+      if (r == null) return false;
+      ApplyStepHint(r);
+      return NormText(r.hint).Length > 0 && SameText(text, r.hint);
+    }
     bool FieldCleared(IntPtr hwnd, UiRow r, string av)
     {
-      if (IsEmptyText(av)) return true;
+      if (IsEmptyText(av) || HintShowing(r, av)) return true;
       if (r != null && r.native != IntPtr.Zero && Native.ClassOf(r.native).IndexOf("Chrome", StringComparison.OrdinalIgnoreCase) < 0)
-        return IsEmptyText(ClassicText(r.native));
+      {
+        string classic = ClassicText(r.native);
+        return IsEmptyText(classic) || HintShowing(r, classic);
+      }
       return false;
     }
     bool FieldHoldsText(IntPtr hwnd, UiRow r)
     {
+      ApplyStepHint(r);
       string raw = RawOf(r);
       if (!IsEmptyText(raw)) return true;
       if (r != null && r.native != IntPtr.Zero && Native.ClassOf(r.native).IndexOf("Chrome", StringComparison.OrdinalIgnoreCase) < 0)
@@ -1032,6 +1172,92 @@ namespace SkyWake
       return Native.ClassOf(hwnd).IndexOf("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
+    string uiaNoWay = "";
+
+    static bool IsWorkBuddy(IntPtr hwnd)
+    {
+      uint pid; Native.GetWindowThreadProcessId(hwnd, out pid);
+      try
+      {
+        string p = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+        return p == "workbuddyai-app";
+      }
+      catch { return false; }
+    }
+
+    static IntPtr FindRenderHost(IntPtr parent)
+    {
+      IntPtr found = IntPtr.Zero;
+      if (parent == IntPtr.Zero) return found;
+      Native.EnumChildWindows(parent, delegate(IntPtr c, IntPtr l)
+      {
+        if (Native.ClassOf(c).IndexOf("Chrome_RenderWidgetHostHWND", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+          found = c;
+          return false;
+        }
+        return true;
+      }, IntPtr.Zero);
+      return found;
+    }
+
+    static bool PlaceInside(Native.RECT inner, Native.RECT outer)
+    {
+      int cx = (inner.Left + inner.Right) / 2;
+      int cy = (inner.Top + inner.Bottom) / 2;
+      return cx >= outer.Left && cx <= outer.Right && cy >= outer.Top && cy <= outer.Bottom;
+    }
+
+    IntPtr AskRoot(IntPtr hwnd, out string why)
+    {
+      why = "";
+      if (!IsWorkBuddy(hwnd)) return hwnd;
+      IntPtr page = FindRenderHost(hwnd);
+      if (page != IntPtr.Zero) return page;
+
+      uint pid; Native.GetWindowThreadProcessId(hwnd, out pid);
+      Native.RECT wr; RealRect(hwnd, out wr);
+      int normal = 0;
+      List<IntPtr> parked = new List<IntPtr>();
+      Native.EnumWindows(delegate(IntPtr h, IntPtr l)
+      {
+        uint p; Native.GetWindowThreadProcessId(h, out p);
+        if (p != pid) return true;
+        string cls = Native.ClassOf(h);
+        if (cls.IndexOf("Chrome_WidgetWin_1", StringComparison.OrdinalIgnoreCase) >= 0 && Native.IsWindowVisible(h) && !Native.IsIconic(h) && Native.Title(h).Trim().Length > 0)
+          normal++;
+        if (cls.IndexOf("Chrome_WidgetWin_0", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+          IntPtr host = FindRenderHost(h);
+          if (host != IntPtr.Zero) parked.Add(host);
+        }
+        return true;
+      }, IntPtr.Zero);
+
+      IntPtr placeMatch = IntPtr.Zero;
+      int placeHits = 0;
+      foreach (IntPtr host in parked)
+      {
+        Native.RECT hr; Native.GetWindowRect(host, out hr);
+        if (PlaceInside(hr, wr)) { placeMatch = host; placeHits++; }
+      }
+      if (placeHits == 1) return placeMatch;
+      if (placeHits == 0 && normal == 1 && parked.Count == 1) return parked[0];
+      why = parked.Count == 0
+        ? "WorkBuddy has no inner page to read."
+        : "WorkBuddy's inner page may belong to another window.";
+      return IntPtr.Zero;
+    }
+
+    AutomationElement UiaRoot(IntPtr hwnd)
+    {
+      string why;
+      IntPtr ask = AskRoot(hwnd, out why);
+      uiaNoWay = why ?? "";
+      if (ask == IntPtr.Zero) return null;
+      try { return AutomationElement.FromHandle(ask); } catch { return null; }
+    }
+
     bool KickControl(IntPtr hwnd, string id, int waitMs = 300)
     {
       bool kicked = false;
@@ -1039,7 +1265,8 @@ namespace SkyWake
       {
         try
         {
-          AutomationElement root = AutomationElement.FromHandle(hwnd);
+          AutomationElement root = UiaRoot(hwnd);
+          if (root == null) return 0;
           CacheRequest cr = MakeCache();
           using (cr.Activate())
           {
@@ -1073,7 +1300,8 @@ namespace SkyWake
       {
         try
         {
-          AutomationElement root = AutomationElement.FromHandle(hwnd);
+          AutomationElement root = UiaRoot(hwnd);
+          if (root == null) return 0;
           CacheRequest cr = MakeCache();
           using (cr.Activate())
           {
@@ -1109,7 +1337,7 @@ namespace SkyWake
       return Mta(delegate()
       {
         List<UiRow> list = Snap(hwnd);
-        foreach (UiRow x in list) if (x.id == id) return x;
+        foreach (UiRow x in list) if (x.id == id) { ApplyStepHint(x); return x; }
         if (template == null) return null;
         UiRow best = null;
         int bestD = int.MaxValue;
@@ -1119,6 +1347,7 @@ namespace SkyWake
           int d = Math.Abs(x.sx - template.sx) + Math.Abs(x.sy - template.sy);
           if (d <= 16 && d < bestD) { best = x; bestD = d; }
         }
+        ApplyStepHint(best);
         return best;
       });
     }
@@ -1140,7 +1369,8 @@ namespace SkyWake
       {
         try
         {
-          AutomationElement root = AutomationElement.FromHandle(hwnd);
+          AutomationElement root = UiaRoot(hwnd);
+          if (root == null) return false;
           CacheRequest cr = MakeCache();
           using (cr.Activate())
           {
@@ -1251,7 +1481,8 @@ namespace SkyWake
 
     int DirectScrollWindow(IntPtr hwnd, List<UiRow> rows, int amount, int seeMs, IntPtr userFront, StepResult res)
     {
-      AutomationElement root = AutomationElement.FromHandle(hwnd);
+      AutomationElement root = UiaRoot(hwnd);
+      if (root == null) { res.reason = "no_way"; res.detail = uiaNoWay.Length > 0 ? uiaNoWay : "WorkBuddy has no inner page to read."; res.hardStop = true; return 0; }
       AutomationElement best = null;
       int bestArea = -1;
       bool bestDoc = false;
@@ -1316,7 +1547,9 @@ namespace SkyWake
           foreach (UiRow r in rows) if (r.id == wanted) { row = r; break; }
           matchHwnd = hwnd;
           if (row == null || !Matches(row, control)) { res.reason = "changed"; res.detail = "The control isn't the same any more."; res.hardStop = true; return 0; }
-          AutomationElement root = AutomationElement.FromHandle(hwnd);
+          ApplyStepHint(row);
+          AutomationElement root = UiaRoot(hwnd);
+          if (root == null) { res.reason = "no_way"; res.detail = uiaNoWay.Length > 0 ? uiaNoWay : "WorkBuddy has no inner page to read."; res.hardStop = true; return 0; }
           CacheRequest cr = MakeCache();
           AutomationElement target = null;
           using (cr.Activate())
@@ -1346,6 +1579,7 @@ namespace SkyWake
             string cur;
             string hint = "";
             try { hint = (target.Current.HelpText ?? "").Trim(); } catch {}
+            if (NormText(hint).Length == 0) hint = row.hint ?? "";
             try { ro = vp.Current.IsReadOnly; cur = vp.Current.Value ?? ""; } catch (Exception ex) { res.detail = ex.Message; return 0; }
             if (ro) { res.detail = "Field is read only"; return 0; }
             string before = clear ? cur : TypeBefore(cur, hint);
@@ -1364,15 +1598,15 @@ namespace SkyWake
               catch {}
               Thread.Sleep(300);
               try { after = vp.Current.Value ?? ""; } catch {}
-              bool okNow = clear ? (text.Length == 0 ? (IsEmptyText(after) || after == hint) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, before));
+              bool okNow = clear ? (text.Length == 0 ? (IsEmptyText(after) || SameText(after, hint)) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, before));
               if (okNow) break;
               Thread.Sleep(100);
             }
             res.value = ShownValue(after, hint);
-            res.did = clear ? (text.Length == 0 ? (IsEmptyText(after) || after == hint) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, before));
+            res.did = clear ? (text.Length == 0 ? (IsEmptyText(after) || SameText(after, hint)) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, before));
             if (!res.did && clear && text.Length > 0 && after != null && NormText(after).EndsWith(NormText(text)))
             {
-              try { vp.SetValue(cur); RestoreFront(userFront); res.detail = "Text not replaced exactly; old text put back with ValuePattern"; }
+              try { vp.SetValue(TypeBefore(cur, hint)); RestoreFront(userFront); res.detail = "Text not replaced exactly; old text put back with ValuePattern"; }
               catch { res.detail = "Text not replaced exactly; old text could not be put back"; }
               return 0;
             }
@@ -1606,6 +1840,7 @@ namespace SkyWake
       foreach (UiRow r in rows) if (r.id == wanted) { row = r; break; }
       matchHwnd = hwnd;
       if (row == null || !Matches(row, control)) { res.reason = "changed"; res.detail = "The control isn't the same any more."; res.hardStop = true; return res; }
+      ApplyStepHint(row);
       bool classic = row.native != IntPtr.Zero && Native.ClassOf(row.native).IndexOf("Chrome", StringComparison.OrdinalIgnoreCase) < 0;
       try
       {
@@ -1626,7 +1861,7 @@ namespace SkyWake
             Thread.Sleep(40);
             string after = ClassicText(t);
             res.value = ShownValue(after, row.hint);
-            res.did = clear ? (text.Length == 0 ? (IsEmptyText(after) || after == row.hint) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, classicStart));
+            res.did = clear ? (text.Length == 0 ? (IsEmptyText(after) || SameText(after, row.hint)) : SameText(after, text)) : (text.Length > 0 && after.Contains(text) && !SameText(after, classicStart));
             if (!res.did && text.Length > 0)
             {
               Native.Send(t, 0x00B1, IntPtr.Zero, new IntPtr(-1), 500);
@@ -1710,7 +1945,7 @@ namespace SkyWake
               {
                 val = RawOf(fresh);
                 string start = TypeBefore(RawOf(row), row.hint);
-                bool okNow = clear ? (text.Length == 0 ? (IsEmptyText(val) || val == (row.hint ?? "")) : SameText(val, text)) : (text.Length > 0 && val.Contains(text) && !SameText(val, start));
+                bool okNow = clear ? (text.Length == 0 ? (IsEmptyText(val) || SameText(val, row.hint ?? "")) : SameText(val, text)) : (text.Length > 0 && val.Contains(text) && !SameText(val, start));
                 if (okNow) { seen = true; break; }
               }
               Thread.Sleep(80);
@@ -1990,6 +2225,7 @@ namespace SkyWake
       if (!front) { res.reason = "not_in_front"; res.detail = "Windows kept the window in the background."; res.hardStop = true; return res; }
         string ctrlId = control != null ? Str(control, "id") : "";
         UiRow frontTemplate = ctrlId.Length > 0 ? FindFresh(hwnd, ctrlId) : null;
+        ApplyStepHint(frontTemplate);
       try
       {
         if (ctrlId.Length > 0)
@@ -1998,7 +2234,8 @@ namespace SkyWake
           {
             try
             {
-              AutomationElement root = AutomationElement.FromHandle(hwnd);
+              AutomationElement root = UiaRoot(hwnd);
+              if (root == null) return false;
               CacheRequest cr = MakeCache();
               using (cr.Activate())
               {
@@ -2102,13 +2339,13 @@ namespace SkyWake
             {
               afterVal = RawOf(fresh);
               string frontBeforeVal = TypeBefore(RawOf(frontTemplate), frontTemplate != null ? frontTemplate.hint : "");
-              bool okNow = clear ? (text.Length == 0 ? (IsEmptyText(afterVal) || afterVal == (fresh.hint ?? "")) : SameText(afterVal, text)) : (text.Length > 0 && afterVal.Contains(text) && !SameText(afterVal, frontBeforeVal));
+              bool okNow = clear ? (text.Length == 0 ? (IsEmptyText(afterVal) || SameText(afterVal, fresh.hint ?? "")) : SameText(afterVal, text)) : (text.Length > 0 && afterVal.Contains(text) && !SameText(afterVal, frontBeforeVal));
               if (okNow) { seen = true; break; }
             }
           }
           Thread.Sleep(80);
         }
-        if (text.Length == 0) seen = clear && afterVal != null && (IsEmptyText(afterVal) || (frontTemplate != null && afterVal == (frontTemplate.hint ?? "")));
+        if (text.Length == 0) seen = clear && afterVal != null && (IsEmptyText(afterVal) || (frontTemplate != null && SameText(afterVal, frontTemplate.hint ?? "")));
         if (!seen && clear && text.Length > 0 && afterVal != null && NormText(afterVal).EndsWith(NormText(text)))
         {
           if (Native.GetForegroundWindow() == target) { for (int k = 0; k < text.Length; k++) SendBackspace(); }
@@ -2180,7 +2417,9 @@ namespace SkyWake
       EnsureVisible(hwnd);
       if (Native.IsHungAppWindow(hwnd)) return Fail(id, "failed", HungSay);
       uiaMs = 4000;
-      if (!UiaAnswers(hwnd, 4000)) return Fail(id, "failed", HungSay);
+      if (!IsWorkBuddy(hwnd) && !UiaAnswers(hwnd, 4000)) return Fail(id, "failed", HungSay);
+      string rootWhy;
+      if (AskRoot(hwnd, out rootWhy) == IntPtr.Zero) return Fail(id, "no_way", rootWhy);
       IntPtr frontStart = Native.GetForegroundWindow();
       string stopPath = Str(job, "stop", "");
       int quietMs = Int(job, "quietMs", 2000);
@@ -2197,6 +2436,8 @@ namespace SkyWake
       Dictionary<string, object> control = null;
       object co;
       if (job.TryGetValue("control", out co) && co is Dictionary<string, object>) control = (Dictionary<string, object>)co;
+      stepHint = control != null ? Str(control, "hint") : "";
+      try {
       string text = Str(job, "text", "");
       bool clear = Flag(job, "clear", false);
       bool enterKey = Flag(job, "enter", false);
@@ -2213,9 +2454,18 @@ namespace SkyWake
       if (control != null && Str(control, "id").Length > 0)
       {
         string wanted = Str(control, "id");
+        Native.RECT ready; RealRect(hwnd, out ready);
         List<UiRow> snapRows = Snap(hwnd);
         if (snapRows == null) return Fail(id, "failed", HungSay);
         foreach (UiRow r in snapRows) if (r.id == wanted) { row = r; break; }
+        if (row == null)
+        {
+          Thread.Sleep(80);
+          snapRows = Snap(hwnd);
+          if (snapRows == null) return Fail(id, "failed", HungSay);
+          foreach (UiRow r in snapRows) if (r.id == wanted) { row = r; break; }
+        }
+        ApplyStepHint(row);
         matchHwnd = hwnd;
         if (row == null || !Matches(row, control))
         {
@@ -2316,6 +2566,7 @@ namespace SkyWake
       if (chosen.entered.HasValue) outp["entered"] = chosen.entered;
       if (chosen.way == "front") outp["gaveBack"] = chosen.gaveBack;
       return outp;
+      } finally { stepHint = ""; }
     }
 
     string FindProgram(string program)
@@ -2478,11 +2729,25 @@ namespace SkyWake
         a["window"] = null; a["started"] = true; a["frontStayed"] = frontStayed;
         return a;
       }
+      RestoreGhost(found);
+      if (LooksChromium(found))
+      {
+        DateTime paintUntil = DateTime.UtcNow.AddMilliseconds(8000);
+        AskReader(found);
+        List<UiRow> openRows = Snap(found, 3000);
+        if (!HasDocument(openRows)) PaintPage(found, paintUntil);
+        if (frontBefore != IntPtr.Zero && Native.IsWindow(frontBefore) && Native.GetForegroundWindow() != frontBefore)
+        {
+          frontStayed = false;
+          Native.Activate(frontBefore);
+        }
+        PutBehindFront(found);
+      }
       uint fpid; Native.GetWindowThreadProcessId(found, out fpid);
       Dictionary<string, object> ok = Ok(id);
       ok["window"] = Token(found, fpid);
       ok["started"] = newWindow;
-      ok["frontStayed"] = frontStayed;
+      ok["frontStayed"] = frontBefore != IntPtr.Zero && Native.GetForegroundWindow() == frontBefore;
       return ok;
     }
 
