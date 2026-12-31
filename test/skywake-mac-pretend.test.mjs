@@ -745,6 +745,69 @@ test("open: program names compare without case, spaces or dashes", () => {
   assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
 });
 
+test("open: an already-running program ignores --args; the folder opens as a document in a new window", () => {
+  const { world, app, cover } = openWorld({ running: true });
+  const old = world.window({ app, title: "Old note", at: [160, 120], size: [900, 640], front: false });
+  const res = run(world, [{ mode: "open", program: "Notes", args: ["--new-window"], target: "/tmp/project", waitMs: 2000 }]);
+  const answer = res.answers[0];
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.equal(answer.started, false, "an already-running program is not started again");
+  const wins = world.state.windows.filter((w) => w.app === app);
+  assert.equal(wins.length, 2, "a new window of the running program appeared");
+  const fresh = wins.find((w) => w !== old);
+  assert.ok(fresh, "the new window is named, not the user's old one");
+  assert.equal(answer.window, `w:${fresh.number}:${fresh.pid}`);
+  assert.equal(fresh.pid, app.pid, "the new window belongs to the running process");
+  assert.equal(fresh.openTarget, "/tmp/project", "the folder was handed over as a document");
+  assert.deepEqual(Array.from(fresh.openArgs ?? []), [], "a running program ignores the switches after --args");
+  const task = world.state.tasks.find((t) => t.path === "/usr/bin/open");
+  assert.ok(task, "the helper used /usr/bin/open");
+  const doc = task.args.indexOf("/tmp/project");
+  const at = task.args.indexOf("--args");
+  assert.ok(doc > 0, "the folder is a positional argument of open: " + JSON.stringify(task.args));
+  assert.ok(at === -1 || doc < at, "the folder stands before --args, as a document: " + JSON.stringify(task.args));
+  assert.equal(world.frontPid(), cover.pid, "the user's front stayed");
+});
+
+test("open: a fresh program gets the folder as a document and its switches only behind --args", () => {
+  const { world, app } = openWorld();
+  const res = run(world, [{ mode: "open", program: "Notes", args: ["--new-window", "-NSFoo", "bar"], target: "/tmp/project", waitMs: 2000 }]);
+  const answer = res.answers[0];
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.equal(answer.started, true);
+  const opened = world.state.windows.find((w) => w.app === app);
+  assert.ok(opened, "a window of the program was opened");
+  assert.equal(opened.openTarget, "/tmp/project", "the folder comes as a document, not after --args");
+  assert.deepEqual(Array.from(opened.openArgs ?? []), ["--new-window", "-NSFoo"], "the program's own switches stay behind --args");
+  const task = world.state.tasks.find((t) => t.path === "/usr/bin/open");
+  assert.ok(task, "the helper used /usr/bin/open");
+  const at = task.args.indexOf("--args");
+  const doc = task.args.indexOf("/tmp/project");
+  assert.ok(at > 0, "the switches come after --args: " + JSON.stringify(task.args));
+  assert.ok(doc > 0 && doc < at, "the folder is a positional document before --args: " + JSON.stringify(task.args));
+  assert.deepEqual(Array.from(task.args.slice(at + 1)), ["--new-window", "-NSFoo", "bar"], "only the program's switches follow --args");
+});
+
+test("open: a program that opens no window is window_closed, not ok with window null", () => {
+  const { world } = openWorld({ onOpen: () => null });
+  const res = run(world, [{ mode: "open", program: "Notes", target: "/tmp/project", waitMs: 600 }]);
+  const answer = res.answers[0];
+  assert.equal(answer.ok, false, "no window at all is not a success: " + JSON.stringify(answer));
+  assert.equal(answer.reason, "window_closed", "the reason is window_closed, as on Linux: " + JSON.stringify(answer));
+  assert.match(answer.detail, /no window/i);
+});
+
+test("open: a running program with no document opens no new window (the pretend Mac follows macOS here)", () => {
+  const { world, app } = openWorld({ running: true });
+  const old = world.window({ app, title: "Old note", at: [160, 120], size: [900, 640], front: false });
+  const res = run(world, [{ mode: "open", program: "Notes", args: ["--new-window"], waitMs: 500 }]);
+  const answer = res.answers[0];
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.equal(answer.started, false);
+  assert.equal(answer.window, `w:${old.number}:${old.pid}`, "the program's existing window is named");
+  assert.equal(world.state.windows.filter((w) => w.app === app).length, 1, "no new window appeared: a running program ignores --args");
+});
+
 // ---------------------------------------------------------------------------
 // 9. Front way, hung program, safety.
 // ---------------------------------------------------------------------------

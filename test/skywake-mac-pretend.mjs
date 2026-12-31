@@ -954,15 +954,19 @@ export function createMac(options = {}) {
         ? s.apps.find((candidate) => candidate.installed && (candidate.bundle === bundlePath || candidate.name === bundlePath || candidate.bundleId === bundlePath || candidate.bundle.replace(/\.app$/, "") === bundlePath.replace(/\.app$/, "")))
         : driverAppFor(args[0]);
       if (!app || !app.installed) { task.exit = 1; return task; }
-      let target = positional.length ? positional[0] : null;
-      let openArgs = [];
-      if (appArgs.length) {
-        openArgs = appArgs.filter((arg) => arg.startsWith("-"));
-        const plain = appArgs.filter((arg) => !arg.startsWith("-"));
-        if (plain.length) target = plain[0];
-      }
+      // macOS `open`: positional arguments are documents handed to the program.
+      // What follows --args is the program's own argv, and it reaches only a program
+      // that is just starting. A program that already runs ignores --args: a
+      // document opens in a new window, switches after --args reach nothing, and
+      // with no document the running program simply stays as it is.
+      const target = positional.length ? positional[0] : null;
+      const openArgs = appArgs.filter((arg) => arg.startsWith("-"));
       if (newInstance) openArgs.push("-n");
-      launchApp(world2, app, { mode: "open", args: openArgs, target, again: app.running, ignoreArgs: true });
+      if (app.running && !target && !newInstance) {
+        task.exit = 0;
+        return task;
+      }
+      launchApp(world2, app, { mode: "open", args: openArgs, target, again: app.running, ignoreArgs: !newInstance });
       task.exit = 0;
       return task;
     }
