@@ -3235,6 +3235,10 @@ print(json.dumps({"mid_type": mid_type, "mid_clear": mid_clear, "mid_enter": mid
   assert.equal(r.status, 0, `x11 takeover: ${r.stderr || r.stdout}`);
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
   assert.equal(got.mid_type.out.reason, "user_active", "mid type: user took the window -> user_active");
+  assert.equal(got.mid_type.out.letters, 1);
+  assert.equal(got.mid_clear.out.letters, 0, "selection isn't typing");
+  assert.equal(got.mid_enter.out.letters, 1, "the user took over after one key");
+  assert.ok(!("letters" in got.came_enter.out), "press has no letter count");
   assert.equal(got.mid_type.calls.length, 1, "mid type: only the first chunk was typed: " + JSON.stringify(got.mid_type.calls));
   assert.equal(got.mid_type.calls[0][got.mid_type.calls[0].length - 1], "a", "mid type: one letter reached the field before the user left");
   assert.ok(!got.mid_type.calls.some((c) => c.includes("Return")), "mid type: no Enter after the user left");
@@ -3391,6 +3395,9 @@ print(json.dumps({"plain": plain, "clear": clear, "enter": enter}, ensure_ascii=
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
   const typeKeys = got.plain.events.filter((e) => Array.isArray(e) && e[0] === "key" && e[1] !== "Return");
   assert.equal(typeKeys.length, 5, "plain: one xdotool type call per letter: " + JSON.stringify(got.plain.events));
+  assert.equal(got.plain.out.letters, 5);
+  assert.equal(got.clear.out.letters, 2, "the two clear keys do not count");
+  assert.equal(got.enter.out.letters, 2, "Enter does not count");
   assert.deepEqual(typeKeys.map((e) => e[1]), ["h", "e", "l", "l", "o"], "plain: one letter per call, in order");
   for (const key of typeKeys) {
     const i = got.plain.events.indexOf(key);
@@ -3987,6 +3994,7 @@ print(json.dumps(out))
   const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 30000 });
   assert.equal(r.status, 0, `hyprland mid-text: ${r.stderr || r.stdout}`);
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.deepEqual([got.leave.out.letters, got.stop.out.letters], [1, 1]);
   assert.equal(got.leave.out.ok, false);
   assert.equal(got.leave.out.reason, "user_active", "the user leaving mid-text is user_active: " + JSON.stringify(got.leave.out));
   assert.equal(got.leave.out.detail, "The user came into that window. 1 of 4 letters went out.");
@@ -4098,6 +4106,7 @@ print(json.dumps(out))
   const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 30000 });
   assert.equal(r.status, 0, `gnome mid-text: ${r.stderr || r.stdout}`);
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.deepEqual([got.leave.out.letters, got.stop.out.letters], [1, 1]);
   assert.equal(got.leave.out.ok, false);
   assert.equal(got.leave.out.reason, "user_active", "the user leaving mid-text is user_active: " + JSON.stringify(got.leave.out));
   assert.equal(got.leave.out.detail, "The user came into that window. 1 of 4 letters went out.");
@@ -4355,6 +4364,7 @@ print(json.dumps({"out": out, "asked": state["asked"], "xset": state["xset"], "t
   assert.equal(got.out.did, true);
   assert.equal(got.out.way, "own");
   assert.deepEqual(got.typed, ["h", "i"], "both letters went into the box");
+  assert.equal(got.out.letters, 2);
   assert.equal(got.text, "oldhi");
   assert.equal(got.grabs, 1, "grab_focus was asked once");
   assert.ok(got.asked.includes(111), "the user's window was asked back through the window manager (EWMH)");
@@ -4385,6 +4395,52 @@ sys.modules["gi.repository.Atspi"] = atspi_mod
 def now():
     return time.monotonic()
 `;
+
+test("linux: type reports letters even on refusal, unread fields and exceptions", () => {
+  const py = ["python3", "python"].find((cmd) => spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }).status === 0);
+  assert.ok(py, "python is needed for the pretend programs");
+  const script = OWN_RESTORE_START + `
+win = {"window": "w:1:2"}
+ctl = {"id": "1:0", "role": "field"}
+mod.status = lambda: {"ready": True, "display": "x11"}
+mod.list_windows = lambda: [win]
+mod._program_answers = lambda w: "alive"
+mod._user_active = lambda *a: None
+mod._frame_of = lambda w: [0, 0, 50, 50]
+mod._resolve = lambda i: object()
+mod._control = lambda *a: ctl
+mod._fit = lambda *a: True
+mod._show_pointer = lambda *a: (False, None)
+mod._in_front = lambda: 2
+mod._x_window_id = lambda w: 2
+mod._type_before = lambda o: ""
+mod._shown_of = lambda o, raw: raw
+mod._raw_text_of = lambda o: "hello"
+atspi_mod.EditableText = types.SimpleNamespace(set_text_contents=lambda o, s: True, insert_text=lambda *a: True)
+def step(**options):
+    job = dict(mode="step", do="type", window=win["window"], control=ctl, ways=["direct"], text="hello", clear=True)
+    job.update(options)
+    return mod._serve(job)
+for clear in (True, False):
+    r = step(clear=clear)
+    assert r["did"] and r["letters"] == 5, r
+r = step(window="gone")
+assert r["reason"] == "window_closed" and r["letters"] == 0, r
+r = step(enter=True)
+assert r["reason"] == "no_way" and r["letters"] == 0, r
+mod._type_before = lambda o: None
+r = step()
+assert not r["ok"] and r["letters"] == 0, r
+mod._type_before = lambda o: ""
+def broken(o):
+    raise RuntimeError("read back failed")
+mod._raw_text_of = broken
+r = step()
+assert not r["ok"] and "read back failed" in r["detail"] and r["letters"] == 5, r
+`;
+  const r = spawnSync(py, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 8000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
 
 test("linux: own does not pull the user back from a third window: the keyboard stays where the user went", () => {
   const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);

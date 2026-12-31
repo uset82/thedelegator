@@ -468,6 +468,7 @@ test("type direct: clear replaces, no clear appends, behind a cover, frontStayed
   assert.equal(res.answers[0].value, "abc 123");
   assert.equal(res.answers[0].frontStayed, true);
   assert.equal(res.answers[1].value, "abc 123!");
+  assert.deepEqual(res.answers.map((answer) => answer.letters), [7, 1]);
   assert.equal(win.children[0].text, "abc 123!");
   assert.equal(world.frontPid(), cover.pid);
 });
@@ -479,6 +480,7 @@ test("type by own keys: unicode, focus first, readback waits up to seeMs", () =>
   assert.equal(res.answers[0].way, "own");
   assert.equal(res.answers[0].did, true);
   assert.equal(res.answers[0].value, "café 😀");
+  assert.equal(res.answers[0].letters, 6);
   assert.equal(win.children[0].text, "café 😀");
   assert.ok(world.state.keys.length >= 1);
   assert.equal(win.children[0].shown, "café 😀");
@@ -489,6 +491,7 @@ test("type: a field that refuses focus gets no key at all (did false, nothing ty
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "abc", clear: true, enter: false, ways: ["own", "front"], seeMs: 800 }]);
   assert.equal(res.answers[0].ok, false);
   assert.equal(res.answers[0].did, false);
+  assert.equal(res.answers[0].letters, 0);
   assert.equal(world.state.keys.length, 0);
   assert.equal(win.children[0].text, "");
 });
@@ -523,6 +526,7 @@ test("take back: only our own letters, and only when the field shows them gone d
     assert.equal(a.did, false, `${way}: ${JSON.stringify(a)}`);
     assert.equal(a.reason, "failed", way); // `no_way` would say that nothing was touched
     assert.match(a.detail, /taken back/, way);
+    assert.equal(a.letters, 5, way);
     assert.doesNotMatch(a.detail, /could not/, way);
     assert.equal(d.win.children[0].text, " world", way);
     assert.equal(a.value, " world", way);
@@ -1136,6 +1140,9 @@ test("a window that closes mid-text gives window_closed and no more letters", ()
     assert.equal(answer.reason, "window_closed", `${way}: ${JSON.stringify(answer)}`);
     const after = world.state.keys.filter((key) => key.at > closed).length;
     assert.ok(closed !== null && after <= 1, `${way}: ${after} keys although the window was closed`);
+    const sent = world.state.events.filter((event) => event.kind === "type").length;
+    assert.ok(sent > 0 && sent < 120, way);
+    assert.equal(answer.letters, sent, way);
   }
 });
 
@@ -1579,6 +1586,7 @@ test("keys: every letter is a key of its own, addressed to the program; accents,
     const answer = step({ ways: [way], text });
     assert.equal(answer.did, true, `${way}: ${JSON.stringify(answer)}`);
     assert.equal(box.text, text, way);
+    assert.equal(answer.letters, [...text].length, way);
     assert.deepEqual(world.state.events.filter((e) => e.kind === "type").map((e) => e.text), [...text], way);
     assert.equal(world.state.events.some((e) => e.kind === "to-whoever-is-in-front"), false, way);
   }

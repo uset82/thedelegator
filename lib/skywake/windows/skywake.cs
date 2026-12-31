@@ -394,6 +394,30 @@ namespace SkyWake
     IntPtr matchHwnd = IntPtr.Zero;
     int ownTypedCount = 0;   // how many letters of the current line OwnType has sent (SW20-01)
 
+    // A timed-out UI Automation worker can outlive its step. Keep its count
+    // with that step, even when the helper has already started the next one.
+    sealed class TypeProgress
+    {
+      public volatile int letters;
+      // The other helpers count Unicode code points. Windows delivers UTF-16 units.
+      public void Sent(string text, int index)
+      {
+        if (index == 0 || !Char.IsSurrogatePair(text, index - 1)) letters++;
+      }
+    }
+    TypeProgress progress;
+
+    static void HandOver(TypeProgress progress, string text, string want, Action<string> put)
+    {
+      // The provider can accept the text and then throw or time out.
+      // Count only the new text, never an old value prepended for append.
+      int count = text.Length;
+      for (int i = 0; i + 1 < text.Length; i++)
+        if (Char.IsSurrogatePair(text, i)) count--;
+      progress.letters += count;
+      put(want);
+    }
+
     public Helper()
     {
       Native.Dpi();
@@ -456,6 +480,13 @@ namespace SkyWake
         if (mode == "status") ans = Status(id);
         else if (mode == "windows") ans = Windows(id);
         else if (mode == "look") ans = Look(id, job);
+        else if (mode == "step" && Str(job, "do").ToLowerInvariant() == "type")
+        {
+          progress = new TypeProgress();
+          try { ans = Step(id, job); }
+          catch (Exception ex) { ans = Fail(id, "failed", ex is TimeoutException ? TooSlow : ex.Message); }
+          ans["letters"] = progress.letters;
+        }
         else if (mode == "step") ans = Step(id, job);
         else if (mode == "open") ans = Open(id, job);
         else ans = Fail(id, "failed", "Unknown mode: " + mode);
@@ -2611,6 +2642,7 @@ namespace SkyWake
       StepResult res = new StepResult();
       res.way = "direct";
       bool directEnterFocus = false;
+      TypeProgress typing = progress;
       try
       {
         Mta(delegate()
@@ -2666,7 +2698,7 @@ namespace SkyWake
             string before = clear ? cur : TypeBefore(cur, hint);
             string want = clear ? text : before + text;
             if (UserCame(hwnd)) { ForUser(res, UserHere); return 0; }
-            try { vp.SetValue(want); } catch (Exception ex) { res.detail = ex.Message; return 0; }
+            try { HandOver(typing, text, want, vp.SetValue); } catch (Exception ex) { res.detail = ex.Message; return 0; }
             guard.Round();
             string after = "";
             DateTime readUntil = Cap(DateTime.UtcNow.AddMilliseconds(seeMs));
@@ -2865,7 +2897,7 @@ namespace SkyWake
         {
           ushort u = text[i + k];
           Native.Send(hwnd, 0x0100, new IntPtr(0xE7), new IntPtr(1), 500);
-          Native.Send(hwnd, 0x0102, new IntPtr(u), new IntPtr(1), 500);
+          if (Native.Send(hwnd, 0x0102, new IntPtr(u), new IntPtr(1), 500)) progress.Sent(text, i + k);
           Native.Send(hwnd, 0x0101, new IntPtr(0xE7), unchecked((IntPtr)(int)0xC0000001), 500);
           ownTypedCount = i + k + 1;
         }
@@ -2956,7 +2988,7 @@ namespace SkyWake
               int len = Native.SendMessageW(t, 0x000E, IntPtr.Zero, IntPtr.Zero).ToInt32();
               Native.Send(t, 0x00B1, new IntPtr(len), new IntPtr(len), 500);
             }
-            Native.Send(t, 0x00C2, new IntPtr(1), text, 800);
+            HandOver(progress, text, text, delegate(string value) { Native.Send(t, 0x00C2, new IntPtr(1), value, 800); });
             Thread.Sleep(40);
             string after = ClassicText(t);
             res.value = ShownValue(after, row.hint);
@@ -3278,7 +3310,10 @@ namespace SkyWake
         Native.INPUT u = new Native.INPUT(); u.type = 1; u.u.ki.wVk = 0; u.u.ki.wScan = (ushort)c; u.u.ki.dwFlags = 0x0004 | 0x0002;
         Native.INPUT[] letter = new Native.INPUT[] { d, u };
         if (StopNow) break;
-        if (FrontOver(target) || Native.SendInput(2, letter, size) != 2) break;
+        if (FrontOver(target)) break;
+        uint delivered = Native.SendInput(2, letter, size);
+        if (delivered > 0) progress.Sent(text, sent); // key down, even if key up failed
+        if (delivered != 2) break;
         sent++;
       }
       return sent;

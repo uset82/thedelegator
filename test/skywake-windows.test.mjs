@@ -185,7 +185,7 @@ test("SW20-01 windows: a real key looks who is in front right before it goes out
     assert.ok(look > 0 && !/Thread\.Sleep|SelectAllUia|KickControl|FindFresh|WbFieldNow|SendCtrlA|SendUnicode|\n    \}\n/.test(before.slice(look)), `line ${line}: a fresh look stands right before ${key}`);
   }
   const from = cs.indexOf("int SendUnicode(string text, IntPtr target)"), letters = cs.slice(from, cs.indexOf("return sent;", from));
-  assert.match(letters, /foreach \(char c in text\)[^]*if \(FrontOver\(target\) \|\| Native\.SendInput\(2, [^\n]*\) != 2\) break;/);
+  assert.match(letters, /foreach \(char c in text\)[^]*if \(FrontOver\(target\)\) break;\s*uint delivered = Native\.SendInput\(2, letter, size\);[^]*if \(delivered != 2\) break;/);
   // Keys that belong together go out in one call. With a pause after Ctrl the A came to the window
   // where the user was by then, and marked everything there.
   assert.equal(cs.split("Native.SendInput(").length - 1, 5, "a letter, Enter, Backspace, Ctrl+A and the empty mouse message, each in one place");
@@ -202,7 +202,7 @@ test("SW20-01 windows: Stop is asked before every real key and every Enter, with
   assert.match(cs, /bool StopNow \{ get \{ return StopHit\(stepStop\); \} \}/);
   assert.match(cs, /stepStop = Str\(job, "stop", ""\);\n\s*int timeoutMsJob/, "every step has its own stop file, WorkBuddy's too");
   // Before the look at the front window, because nothing that takes time may stand after that one.
-  assert.match(cs, /if \(StopNow\) break;\n\s*if \(FrontOver\(target\) \|\| Native\.SendInput\(2,/);
+  assert.match(cs, /if \(StopNow\) break;\s*if \(FrontOver\(target\)\) break;\s*uint delivered = Native\.SendInput\(2,/);
   const enters = [...cs.matchAll(/(?<!bool )SendEnter(?:Key|Own)\(|Native\.Send\(hwnd, 0x0100, new IntPtr\(0x0D\)/g)];
   assert.equal(enters.length, 6, "WorkBuddy in front and behind, direct, a classic field, a web field, front");
   const backs = [...cs.matchAll(/(?<!bool )SendBackspace\(\)/g)];
@@ -249,7 +249,7 @@ test("SW20-01 windows: no way deletes or types into a field whose text can't be 
   const own = part("StepResult OwnStep(", "void SendEmptyMouse()");
   const web = own.slice(own.indexOf("OwnActivate(hwnd);"));
   for (const [name, code, check, later] of [
-    ["direct", part("StepResult DirectStep(", "StepResult OwnStep("), "if (RawOf(row) == null) { Unread(res); return 0; }", ["vp.SetValue("]],
+    ["direct", part("StepResult DirectStep(", "StepResult OwnStep("), "if (RawOf(row) == null) { Unread(res); return 0; }", ["HandOver(typing, text, want, vp.SetValue)"]],
     ["own, a classic field", own, "if (RawOf(row) == null) return Unread(res);", ["ClassicText(t)", "Native.Send(t, 0x00B1", "Native.Send(t, 0x00C2"]],
     ["own, a web field", web, "if (RawOf(curRow ?? row) == null) return Unread(res);", ["if (FieldHoldsText(hwnd, curRow ?? row))", "SelectAllUia(hwnd, wanted)", "OwnType(hwnd, text, stopPath)"]],
     ["front", part("StepResult FrontStep(", "Dictionary<string, object> Step("), "if (ctrlId.Length > 0 && RawOf(curRow ?? frontTemplate) == null) return Unread(res);", ["if (clear)", "SelectAllUia(hwnd, ctrlId)", "SendCtrlA(target)", "SendUnicode(text, target)"]],
@@ -377,6 +377,64 @@ test("SW20-38 windows: the user in or away from the step window wins over a fail
   assert.ok(frontWait.indexOf("FrontOver(target)") < frontWait.lastIndexOf("the box didn't take the focus"), "front asks whether the user left or came in before it gives up on the focus");
   assert.match(wb, /if \(!WbFocusOk\(hwnd, control, Math\.Min\(seeMs, 1500\)\)\)\n\s*\{\n\s*if \(guard\.UserIn \|\| \(way == "front" && guard\.UserMoved\)\)/);
   assert.match(step, /if \(guard\.UserIn \|\| guard\.UserMoved\)\n\s*\{\n\s*chosen = ForUser\(lastAtt \?\? new StepResult\(\), guard\.UserIn \? UserHere : UserAway\);/);
+});
+
+test("SW20-48 windows: type reports letters even on refusal and interruption", { skip: process.platform !== "win32" }, () => {
+  // Compile a private copy. Drive Handle and the real typing loops, replacing window
+  // discovery and the two native key sinks. No pointer host or desktop is needed.
+  let cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8");
+  const stub = (start, end, change) => {
+    const a = cs.indexOf(start), b = cs.indexOf(end, a);
+    assert.ok(a >= 0 && b > a, start);
+    cs = cs.slice(0, a) + change(cs.slice(a, b)) + cs.slice(b);
+  };
+  stub("void OwnType(", "string ClassicText(", (s) => s
+    .replaceAll("UserCame(hwnd)", "false")
+    .replaceAll("!guard.UserIn", "remaining > 0")
+    .replaceAll("Native.Send(", "FakeSend("));
+  stub("int SendUnicode(", "static string OnlySent(", (s) => s
+    .replaceAll("FrontOver(target)", "remaining == 0")
+    .replaceAll("Native.SendInput(", "FakeInput("));
+  stub("public Helper()", "public void Dispose()", () => "public Helper() {} ");
+  cs = cs
+    .replace("Dictionary<string, object> Step(", `
+    int remaining;
+    bool FakeSend(IntPtr h, uint msg, IntPtr w, IntPtr l, uint ms) {
+      if (msg == 0x0102 && remaining-- == 0) throw new OperationCanceledException();
+      if (msg == 0x0101 && remaining == 0) throw new OperationCanceledException();
+      return true;
+    }
+    uint FakeInput(uint count, Native.INPUT[] keys, int size) { if (remaining == -1) return 1; remaining--; return count; }
+    Dictionary<string, object> Step(object id, Dictionary<string, object> job) {
+      string text = Str(job, "text"), method = Str(job, "method");
+      remaining = Int(job, "limit", 100);
+      if (method == "refuse") return Fail(id, "user_active", "busy");
+      if (method == "own") OwnType(IntPtr.Zero, text, "");
+      if (method == "front" && SendUnicode(text, IntPtr.Zero) < text.Length)
+        return Fail(id, "stopped", "cut off");
+      if (method == "direct") HandOver(progress, text, "old" + text, delegate(string value) {});
+      return Ok(id);
+    }
+    Dictionary<string, object> UnusedStep(`);
+  assert.doesNotMatch(cs.slice(cs.indexOf("void OwnType("), cs.indexOf("string ClassicText(")), /Native\.Send\(/);
+  assert.doesNotMatch(cs.slice(cs.indexOf("int SendUnicode("), cs.indexOf("static string OnlySent(")), /Native\.SendInput\(/);
+  const cases = [
+    ["own", 100, 6], ["refuse", 0, 0], ["own", 3, 3], ["front", 2, 2], ["front", -1, 1],
+    ["front", 100, 6], ["direct", 100, 6], ["direct", 100, 0, ""],
+    ...["own", "front", "direct"].map((method) => [method, 100, 3, "a😀b"]),
+  ];
+  const jobs = cases.map(([method, limit, , text = "abcdef"]) => JSON.stringify({ mode: "step", do: "type", method, limit, text }));
+  const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName Accessibility,UIAutomationClient,UIAutomationTypes
+    $refs = 'System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','Accessibility','UIAutomationClient','UIAutomationTypes','WindowsBase'
+    Add-Type -TypeDefinition ([Console]::In.ReadToEnd()) -ReferencedAssemblies $refs -IgnoreWarnings -WarningAction SilentlyContinue
+    $helper = New-Object SkyWake.Helper
+    ${jobs.map((job) => `$helper.Handle('${job}')`).join("\n")}
+  `], { input: cs, encoding: "utf8", windowsHide: true, timeout: 30000 });
+  assert.equal(run.status, 0, run.stderr || String(run.error));
+  const replies = run.stdout.trim().split(/\r?\n/).map((line) => JSON.parse(line));
+  assert.deepEqual(replies.map((r) => [r.ok, r.letters]), cases.map(([, limit, n]) => [limit === 100, n]));
 });
 
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";

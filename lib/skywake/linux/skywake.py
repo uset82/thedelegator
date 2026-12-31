@@ -1417,6 +1417,8 @@ def _answer(job, result, base):
     out.setdefault("ok", False)
     out["v"] = 2
     out["id"] = job.get("id")
+    if job.get("do") == "type":
+        out["letters"] = job.get("_letters", 0)
     return out
 
 
@@ -1512,6 +1514,7 @@ def step_direct(job, win, old, obj):
         if took is False:
             # Chromium's web inputs say no to EditableText: the next way can type.
             return _answer(job, {"ok": False, "reason": "no_way", "detail": "The field took no text from the accessibility service; the next way can try."}, base)
+        job["_letters"] = len(text)
         _may_have_sent(job)
         end = time.monotonic() + _see_ms(job) / 1000.0
         seen = None
@@ -2351,6 +2354,7 @@ def step_own(job, win, old, obj):
                 if not o.type(text[i]):
                     ok = False
                     break
+                job["_letters"] = i + 1
             end = time.monotonic() + see / 1000.0
             seen = None
             while time.monotonic() < end:
@@ -3208,6 +3212,8 @@ def handle_step(job):
 
 def _handle_step(job):
     base = {"v": 2, "id": job.get("id"), "ok": False, "reason": None, "detail": "", "way": None, "did": False, "flew": False, "at": None, "ms": 0}
+    if job.get("do") == "type":
+        base["letters"] = job["_letters"] = 0
     win = next((w for w in list_windows() if w["window"] == job.get("window")), None)
     if win is None:
         base.update({"ok": False, "reason": "window_closed", "detail": "That window is not open any more."})
@@ -3563,6 +3569,7 @@ def step_front(job, win, old, obj):
                         if r.returncode != 0:
                             ok = False
                             break
+                        job["_letters"] = i + 1
                     if ans is None:
                         end = time.monotonic() + see / 1000.0
                         seen = None
@@ -3908,6 +3915,7 @@ def _front_hyprland(job, win, old, obj):
                         if r.returncode != 0:
                             ok = False
                             break
+                        job["_letters"] = i + 1
                     if ans is None:
                         end = time.monotonic() + see / 1000.0
                         seen = None
@@ -4127,6 +4135,7 @@ def _front_gnome(job, win, old, obj):
                             if not rp.get("ok"):
                                 ans = {"ok": False, "reason": rp.get("reason") or "not_allowed", "did": False, "detail": rp.get("detail") or "GNOME's portal didn't allow typing.", "value": _shown_of(obj, before)}
                                 break
+                            job["_letters"] = i + 1
                         if ans is None:
                             end = time.monotonic() + see / 1000.0
                             seen = None
@@ -4542,12 +4551,17 @@ def _serve(job):
 
     threading.Thread(target=run, daemon=True).start()
     if done.wait(wait_s):
-        return box.get("answer") or {"v": 2, "id": job.get("id"), "ok": False, "reason": "failed", "detail": "SkyWake gave no answer."}
-    job["_abandoned"] = True
-    mode = job.get("mode")
-    win = _win_of(job) if mode in ("look", "step") else None
-    detail = _took_too_long_say(win) if mode in ("look", "step") else "SkyWake took too long to answer this job."
-    return {"v": 2, "id": job.get("id"), "ok": False, "reason": "failed", "detail": detail}
+        answer = box.get("answer") or {"v": 2, "id": job.get("id"), "ok": False, "reason": "failed", "detail": "SkyWake gave no answer."}
+    else:
+        job["_abandoned"] = True
+        mode = job.get("mode")
+        win = _win_of(job) if mode in ("look", "step") else None
+        detail = _took_too_long_say(win) if mode in ("look", "step") else "SkyWake took too long to answer this job."
+        answer = {"v": 2, "id": job.get("id"), "ok": False, "reason": "failed", "detail": detail}
+    # A failed readback or an abandoned worker may already have typed a prefix.
+    if job.get("mode") == "step" and job.get("do") == "type":
+        answer["letters"] = job.get("_letters", 0)
+    return answer
 
 
 def main():
