@@ -38,20 +38,15 @@
 //     flag; a minimised window is brought back without the front unless the app needs the front.
 //   * Password AXValue holds dots; AXTitle is empty for AXStaticText, whose words are AXValue.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import zlib from "node:zlib";
 
 export const HELPER_PATH = fileURLToPath(new URL("../lib/skywake/mac/skywake.js", import.meta.url));
-// SW20-18: the repaired Mac hands live in .delegator/skywake-test/mac-ready (git ignored) until they
-// are put in. SW20_MAC_HELPER names the helper to run; with no variable, mac-ready is used when it is there.
-export const MAC_READY_HELPER = fileURLToPath(new URL("../.delegator/skywake-test/mac-ready/skywake.js", import.meta.url));
+// SW20_MAC_HELPER names another helper to run instead, for example one that was broken on purpose.
 export function resolvedHelperPath(options = {}) {
-  if (options.helperPath) return options.helperPath;
-  if (process.env.SW20_MAC_HELPER) return process.env.SW20_MAC_HELPER;
-  if (existsSync(MAC_READY_HELPER)) return MAC_READY_HELPER;
-  return HELPER_PATH;
+  return options.helperPath || process.env.SW20_MAC_HELPER || HELPER_PATH;
 }
 export function readHelper(path = HELPER_PATH) {
   return readFileSync(path, "utf8");
@@ -207,6 +202,7 @@ export function createMac(options = {}) {
     screens: [],
     frontPid: null,
     lastInputAt: (options.startMs ?? 0) - 60000,
+    lastClickAt: -1e9, modifiers: 0,
     secureInput: Boolean(options.secureInput),
     locked: Boolean(options.locked),
     screenRecording: options.screenRecording !== false,
@@ -233,7 +229,23 @@ export function createMac(options = {}) {
     images: [],
     unknown: [],
     kCFNull: null,
+    // What a macOS call takes, in milliseconds: { AXUIElementCopyAttributeValue: 1, ... }. Without
+    // it calls are free, and then nothing can happen between a look and the key after it.
+    costs: options.costs ?? {},
+    // true: every bound call is written down in order, as { at, name, what }.
+    calls: options.calls ? [] : null,
+    // Every program that came to the front, as [when, pid]: also one that was there for no time at all.
+    fronts: [],
+    // Functions this Mac doesn't have, such as GetFrontProcess one day.
+    missing: new Set(options.missing ?? []),
+    workspacePid: undefined,
   };
+
+  let inFront = null;
+  Object.defineProperty(s, "frontPid", {
+    get: () => inFront,
+    set(pid) { if (pid !== inFront) s.fronts.push([s.now, pid]); inFront = pid; },
+  });
 
   const defaultScreens = options.screens ?? [{ x: 0, y: 0, width: 1440, height: 900, scale: 1 }];
   s.screens = defaultScreens.map((screen, index) => ({
@@ -305,6 +317,8 @@ export function createMac(options = {}) {
       manualAccessibility: false,
       hung: Boolean(spec.hung),
       refusesFront: Boolean(spec.refusesFront),
+      // From macOS 14 on, activateWithOptions of a program in the background may do nothing.
+      refusesActivate: Boolean(spec.refusesActivate),
       jumpOnTouch: Boolean(spec.jumpOnTouch),
       takesFrontOnOpen: Boolean(spec.takesFrontOnOpen),
       minimiseNeedsFront: Boolean(spec.minimiseNeedsFront),
@@ -379,11 +393,11 @@ export function createMac(options = {}) {
     const chosen = window && !window.closed ? window : (ordered[0] ?? app.windows.find((w) => !w.closed) ?? null);
     if (chosen) {
       app.mainWindowNumber = chosen.number;
-      app.focusedWindowNumber = app.focusedWindowNumber ?? chosen.number;
+      app.focusedWindowNumber = chosen.number;
+      // An app's other windows keep their relative order but sit below its chosen window.
+      for (const other of ordered.slice().reverse()) if (other !== chosen) other.z = ++s.zTop;
       chosen.z = ++s.zTop;
-      for (const other of ordered) if (other !== chosen) other.z = ++s.zTop;
     }
-    // An app's other windows keep their relative order but sit below its chosen window.
     return true;
   }
   function frontApp() {
@@ -403,11 +417,12 @@ export function createMac(options = {}) {
       app.windows.find((win) => !win.closed) ?? null;
     return w ? { window: w, node: w.focusedNode } : { window: null, node: null };
   }
-  function focusNode(node) {
+  function focusNode(node, keyboard = true) {
     if (!node) return false;
     const w = node.w;
     w.focusedNode = node;
-    node.w.app.focusedWindowNumber = w.number;
+    // Focus set from outside stays inside its window: the program's keyboard stays where it is.
+    if (keyboard) node.w.app.focusedWindowNumber = w.number;
     if (node.selection && node.text !== undefined) {
       const len = String(node.text).length;
       if (!node.selection || node.selection.location + node.selection.length > len) node.selection = { location: len, length: 0 };
@@ -461,6 +476,9 @@ export function createMac(options = {}) {
       node.changeDelayMs = spec.changeDelayMs;
       node.ignoreSelectAll = Boolean(spec.ignoreSelectAll);
       node.rejectSet = Boolean(spec.rejectSet);
+      node.ignoresSet = Boolean(spec.ignoresSet); // says yes to a new AXValue and keeps the old one
+      node.addsAfter = String(spec.addsAfter ?? ""); // completes what is written, as an address bar does
+      node.keepsText = Boolean(spec.keepsText); // says yes to every order to delete, and deletes nothing
       node.webEditor = Boolean(spec.webEditor);
       node.showDelayMs = spec.showDelayMs ?? 0;
       node.enterText = spec.enterText; // optional text the program submits instead of the box
@@ -722,9 +740,11 @@ export function createMac(options = {}) {
   function typeInto(world2, app, node, text) {
     const before = node.text;
     const { location, length } = node.selection ?? { location: node.text.length, length: 0 };
-    const next = node.text.slice(0, location) + text + node.text.slice(location + length);
+    // What the program adds stays selected, so the next letter writes over it, as in an address bar.
+    const added = node.addsAfter ?? "";
+    const next = node.text.slice(0, location) + text + added + node.text.slice(location + length);
     replaceText(node, next);
-    node.selection = { location: location + text.length, length: 0 };
+    node.selection = { location: location + text.length, length: added.length };
     s.events.push({ at: s.now, kind: "type", pid: app.pid, node, text, before, after: next });
     return next;
   }
@@ -747,7 +767,9 @@ export function createMac(options = {}) {
         return;
       }
       case 51: { // delete (backspace)
-        if ((node.selection?.length ?? 0) > 0) {
+        if (node.keepsText) {
+          // The key arrives and changes nothing.
+        } else if ((node.selection?.length ?? 0) > 0) {
           deleteSelection(node);
         } else {
           const at = Math.min(node.selection?.location ?? text.length, text.length);
@@ -1005,14 +1027,24 @@ export function createMac(options = {}) {
     setDesktop(w, desktop) { w.desktop = Number(desktop); },
     setFront(pid, window = null) { return setFront(pid, window); },
     focus(node) { return focusNode(node); },
-    // the user acts
-    userActs(pid = null, { input = true } = {}) {
+    // the user acts: with a click or with a key, which macOS tells apart. "switch" is Cmd+Tab: Cmd
+    // is held for 0.12 seconds, and the program comes to the front when it is let go.
+    // With window: that very window of the program. Then it has the keyboard, too.
+    userActs(pid = null, { input = true, window = null } = {}) {
+      if (input === "switch") {
+        s.modifiers = 1 << 20;
+        s.lastInputAt = s.now;
+        schedule(s.now + 120, () => { s.modifiers = 0; world.userActs(pid, { input: "key", window }); });
+        return;
+      }
       if (pid !== null && pid !== undefined) {
         const app = appForPid(pid);
-        if (app && !app.refusesFront) setFront(app.pid);
+        if (app && !app.refusesFront) setFront(app.pid, window);
         else if (app) s.frontPid = app.pid;
+        if (app && window) app.focusedWindowNumber = window.number;
       }
       if (input) s.lastInputAt = s.now;
+      if (input === "click" || input === true) s.lastClickAt = s.now;
     },
     touchInput(pid = null) { world.userActs(pid, { input: true }); },
     // files
@@ -1040,9 +1072,9 @@ export function createMac(options = {}) {
     // internal helpers shared with the bridge (not test API)
     _internal: {
       schedule, runUntil, advance, appForPid, addApp, setFront, focusedNodeOf, focusNode,
-      onKeyEvent, onUnicode, submitField, scrollAreaTo, scrollMax, effectivePlace, nodeVisibleInArea,
+      onTop: () => ++s.zTop, onKeyEvent, onUnicode, submitField, scrollAreaTo, scrollMax, effectivePlace, nodeVisibleInArea,
       runCommand, launchApp, onscreenWindows, offscreenWindows, screenFrame, screenScaleAt,
-      newestPanel, record, openWindowFor, allNodes, syncWindowGeometry,
+      newestPanel, record, openWindowFor, allNodes, syncWindowGeometry, replaceText,
       xattrGet: null, xattrSet: null, performAction: null,
     },
   };
@@ -1363,6 +1395,8 @@ function performAction(world, el, action) {
   if (el.kind === "window") {
     if (action === "AXRaise") {
       if (el.win.app.refusesFront || el.win.desktop !== 0) return AX_FAILURE;
+      // On top, but the keyboard stays where it was: it follows AXMain.
+      if (el.win.app.raiseOnlyOrders) { el.win.z = world._internal.onTop(); return AX_OK; }
       world._internal.setFront(el.win.app.pid, el.win);
       return AX_OK;
     }
@@ -1505,6 +1539,7 @@ function setAttribute(world, el, name, value) {
       }
       case "AXMain": {
         if (plain) app.mainWindowNumber = w.number;
+        if (plain && s.frontPid === app.pid) app.focusedWindowNumber = w.number;
         return AX_OK;
       }
       case "AXFocused": return AX_OK;
@@ -1535,7 +1570,7 @@ function setAttribute(world, el, name, value) {
     case "AXFocused": {
       if (plain) {
         if (node.focusable === false) return AX_FAILURE;
-        if (!node.focusRefused) world._internal.focusNode(node);
+        if (!node.focusRefused) world._internal.focusNode(node, false);
       } else if (nodeFocused(node)) {
         node.w.focusedNode = null;
       }
@@ -1545,7 +1580,8 @@ function setAttribute(world, el, name, value) {
       if (TEXT_KINDS.has(node.kind)) {
         if (node.rejectSet) return AX_FAILURE;
         if (node.role === "AXTextField" && node.subrole === "AXSecureTextField") return AX_FAILURE;
-        const text = String(plain ?? "");
+        if (node.ignoresSet) return AX_OK;
+        const text = String(plain ?? "") + (node.addsAfter ?? "");
         if (node.webEditor) {
           // A page editor's words live in the page: setting AXValue shows them, the page does not see them.
           node.shown = text;
@@ -1575,6 +1611,16 @@ function setAttribute(world, el, name, value) {
         return AX_OK;
       }
       return AX_ATTRIBUTE_UNSUPPORTED;
+    }
+    case "AXSelectedText": {
+      // Writes over what is selected. A page's own editor doesn't offer it.
+      if (!TEXT_KINDS.has(node.kind) || node.webEditor) return AX_ATTRIBUTE_UNSUPPORTED;
+      if (node.keepsText) return AX_OK;
+      const { location, length } = node.selection ?? { location: node.text.length, length: 0 };
+      world._internal.replaceText(node, node.text.slice(0, location) + String(plain ?? "") + node.text.slice(location + length));
+      node.selection = { location: location + String(plain ?? "").length, length: 0 };
+      s.events.push({ at: s.now, kind: "set-selected", node, text: String(plain ?? "") });
+      return AX_OK;
     }
     case "AXSelectedTextRange": {
       if (!TEXT_KINDS.has(node.kind)) return AX_ATTRIBUTE_UNSUPPORTED;
@@ -1707,9 +1753,13 @@ const C_FUNCTIONS = {
   },
   IsSecureEventInputEnabled(world) { return world.state.secureInput; },
   // Apple: seconds since the last event of that type, or a large value if none ever came.
-  CGEventSourceSecondsSinceLastEventType(world) {
-    return Math.max(0, (world.state.now - world.state.lastInputAt) / 1000);
+  // 1 to 4 are the clicks: left and right, down and up.
+  CGEventSourceSecondsSinceLastEventType(world, args) {
+    const clicks = [1, 2, 3, 4].includes(Number(args[1]));
+    return Math.max(0, (world.state.now - (clicks ? world.state.lastClickAt : world.state.lastInputAt)) / 1000);
   },
+  // The keys that are held right now: 1 << 20 is Cmd.
+  CGEventSourceFlagsState(world) { return world.state.modifiers; },
   CGEventCreateKeyboardEvent(world, args) {
     return { t: "CGEvent", keyCode: Number(args[1]) || 0, down: Boolean(args[2]), flags: 0, unicode: null };
   },
@@ -1729,6 +1779,19 @@ const C_FUNCTIONS = {
     }
     event.unicode = text;
   },
+  // Asks the system itself, so it is always up to date. The number of a process says nothing about its pid.
+  GetFrontProcess(world, args) {
+    const app = world._internal.appForPid(world.state.frontPid);
+    if (!app) return -600; // procNotFound
+    args[0][0] = app.pid * 4096 + 1;
+    return 0;
+  },
+  GetProcessPID(world, args) {
+    const app = world.state.apps.find((one) => one.running && one.pid * 4096 + 1 === Number(args[0][0]));
+    if (!app) return -600;
+    args[1][0] = app.pid;
+    return 0;
+  },
   CGEventPostToPid(world, args) {
     const app = world._internal.appForPid(Number(args[0]));
     const event = targetOf(args[1]);
@@ -1738,6 +1801,7 @@ const C_FUNCTIONS = {
   CGEventPost(world, args) {
     const app = world._internal.appForPid(world.state.frontPid);
     const event = targetOf(args[1]);
+    world.state.events.push({ at: world.state.now, kind: "to-whoever-is-in-front", pid: app?.pid ?? null });
     if (event && event.t === "CGEvent") deliverEvent(world, app, event);
   },
   CFRelease(world, args) {
@@ -2102,7 +2166,9 @@ function memberGet(world, target, prop) {
     }
     case "NSWorkspace": {
       if (prop === "frontmostApplication") {
-        const app = world._internal.appForPid(s.frontPid);
+        // Measured by others on macOS 26 and 27: this answer only changes when the run loop turns.
+        if (s.workspacePid === undefined) s.workspacePid = s.frontPid;
+        const app = world._internal.appForPid(s.workspacePid);
         return app ? makeHandle(world, { t: "NSRunningApplication", app }, true) : null;
       }
       if (prop === "runningApplications") {
@@ -2301,6 +2367,7 @@ function memberCall(world, target, prop, args) {
       if (prop === "runUntilDate" || prop === "runModeBeforeDate") {
         const other = targetOf(args[0]);
         if (other?.t === "NSDate") world._internal.runUntil(other.ms);
+        s.workspacePid = s.frontPid;
         return undefined;
       }
       break;
@@ -2347,7 +2414,7 @@ function memberCall(world, target, prop, args) {
       const app = target.app;
       if (prop === "activateWithOptions") {
         if (!app.running) return false;
-        if (app.refusesFront) return false;
+        if (app.refusesFront || app.refusesActivate) return false;
         world._internal.setFront(app.pid);
         return true;
       }
@@ -2824,10 +2891,14 @@ function makeDollar(world) {
   });
 }
 
+const ORDERS = new Set(["CGEventPostToPid", "CGEventPost", "AXUIElementSetAttributeValue", "AXUIElementPerformAction"]);
+
 function makeObjC(world) {
   const objc = {
     import() { return {}; },
     bindFunction(name, spec) {
+      const s = world.state;
+      if (s.missing.has(name)) throw new Error(`Can't find function ${name}`);
       const impl = C_FUNCTIONS[name];
       const retType = String(Array.isArray(spec) ? spec[0] : "").trim().toLowerCase();
       if (!impl) {
@@ -2836,7 +2907,17 @@ function makeObjC(world) {
         };
       }
       return function bound(...args) {
+        // An order takes effect at the end of its time, and an answer is as old as the time it took.
+        const ms = Number(s.costs[name]) || 0;
+        if (ms && ORDERS.has(name)) world._internal.advance(ms);
+        if (s.calls) {
+          const what = /^AXUIElement(CopyAttributeValue|SetAttributeValue|PerformAction)$/.test(name) ? targetOf(args[1])?.value
+            : name === "CGEventPostToPid" ? (targetOf(args[1])?.down ? "down" : "up")
+            : name === "GetFrontProcess" ? s.frontPid : null; // whom a look finds in front
+          s.calls.push({ at: s.now, name, what });
+        }
         const result = impl(world, args);
+        if (ms && !ORDERS.has(name)) world._internal.advance(ms);
         if (result && typeof result === "object" && !isHandle(result)) {
           if (retType === "id") return makeHandle(world, result, true);
           if (retType.includes("*")) return makeHandle(world, result, false);

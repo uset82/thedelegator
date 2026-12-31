@@ -7,14 +7,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMac, el, runHelper, runScript, readHelper } from "./skywake-mac-pretend.mjs";
 
-// SW20-18: with the repaired hands in .delegator/skywake-test/mac-ready (or SW20_MAC_HELPER set to a
-// helper) every rule must pass; without them the rules that wait for SW20-03 are todo, so an archive
-// of the commit stays green while the hands are not landed yet.
-const macReadyHere = Boolean(process.env.SW20_MAC_HELPER
-  ? existsSync(process.env.SW20_MAC_HELPER)
-  : existsSync(new URL("../.delegator/skywake-test/mac-ready/skywake.js", import.meta.url)));
-const waitFor = macReadyHere ? false : "SW20-03: waits for the Mac hands in .delegator/skywake-test/mac-ready";
-
 const CODE = 4412;
 const COVER = 4413;
 const HUNG_TEXT = "This program doesn't respond. Close it and open it again.";
@@ -85,7 +77,7 @@ function arrowWidth(layer) {
 // ---------------------------------------------------------------------------
 // 1. The frame: the helper runs whole, one ASCII line per job, ends on EOF.
 // ---------------------------------------------------------------------------
-test("the whole helper runs in Node: one line per job, in order, ASCII, ends on EOF", { todo: waitFor }, () => {
+test("the whole helper runs in Node: one line per job, in order, ASCII, ends on EOF", () => {
   const { world, win, cover, id } = desk();
   const res = run(world, [
     { mode: "windows" },
@@ -102,7 +94,7 @@ test("the whole helper runs in Node: one line per job, in order, ASCII, ends on 
   assert.equal(res.raw.some((line) => line.startsWith("SkyWake")), false);
 });
 
-test("an accent and an emoji in a name come back as \\uXXXX on the wire and parse equal", { todo: waitFor }, () => {
+test("an accent and an emoji in a name come back as \\uXXXX on the wire and parse equal", () => {
   const { world, id } = desk({ kids: [el("static", { name: "café 😀", place: [40, 40, 300, 24] })] });
   const res = run(world, [{ mode: "look", window: id, most: 10 }]);
   assert.equal(res.ascii, true);
@@ -192,7 +184,7 @@ test("without Screen Recording a window still has its title (from Accessibility)
   assert.equal(window.title, "Notes");
 });
 
-test("look names the exact window, never one with the same title", { todo: waitFor }, () => {
+test("look names the exact window, never one with the same title", () => {
   const world = createMac();
   const a = world.addApp({ name: "Chat", pid: CODE });
   const b = world.addApp({ name: "Other", pid: COVER });
@@ -212,7 +204,7 @@ test("look names the exact window, never one with the same title", { todo: waitF
 // ---------------------------------------------------------------------------
 // 3. Look.
 // ---------------------------------------------------------------------------
-test("look: fields and buttons before text, most/more, hint-as-value is empty, disabled is on:false, key, secret has value null", { todo: waitFor }, () => {
+test("look: fields and buttons before text, most/more, hint-as-value is empty, disabled is on:false, key, secret has value null", () => {
   const world = createMac();
   const code = world.addApp({ name: "Code", pid: CODE });
   const win = world.window({ app: code, title: "Form", at: [100, 80], size: [1000, 700], children: [
@@ -247,7 +239,7 @@ test("look: fields and buttons before text, most/more, hint-as-value is empty, d
   assert.equal(res.raw.join("\n").includes("hunter2"), false, "a password value must never leave the helper");
 });
 
-test("look: a long name is cut at 200 and kept; a heading and its words are listed once", { todo: waitFor }, () => {
+test("look: a long name is cut at 200 and kept; a heading and its words are listed once", () => {
   const long = "L".repeat(240);
   const { world, id } = desk({ kids: [
     el("static", { name: long, place: [40, 160, 600, 24] }),
@@ -260,7 +252,7 @@ test("look: a long name is cut at 200 and kept; a heading and its words are list
   assert.equal(texts.filter((t) => t === "Big title").length, 1, "a heading's words are listed once");
 });
 
-test("look: a window picture is a real PNG of the window even when covered", { todo: waitFor }, () => {
+test("look: a window picture is a real PNG of the window even when covered", () => {
   const dir = mkdtempSync(join(tmpdir(), "sw20pic-"));
   try {
     const { world, id } = desk();
@@ -295,7 +287,7 @@ test("look: a missing Screen Recording permission gives picture:null with a reas
   }
 });
 
-test("look: a minimised window is opened behind the front and minimised again; one that would take the front is not_allowed", { todo: waitFor }, () => {
+test("look: a minimised window is opened behind the front and minimised again; one that would take the front is not_allowed", () => {
   const { world, win, cover, id } = desk();
   win.minimised = true;
   world.setFront(cover.pid);
@@ -334,7 +326,7 @@ test("windows answers while the screen is locked; look answers screen_locked", (
   assert.equal(res.answers[1].reason, "screen_locked");
 });
 
-test("an Electron page appears only after AXManualAccessibility is switched on", { todo: waitFor }, () => {
+test("an Electron page appears only after AXManualAccessibility is switched on", () => {
   const world = createMac();
   const code = world.addApp({ name: "Code", pid: CODE, electron: true, needsManualAccessibility: true });
   const win = world.window({ app: code, title: "Workbench", at: [100, 80], size: [1200, 800], children: [
@@ -352,7 +344,7 @@ test("an Electron page appears only after AXManualAccessibility is switched on",
 // ---------------------------------------------------------------------------
 // 4. Step: order, identity, user activity.
 // ---------------------------------------------------------------------------
-test("a user in the window stops the step before the pointer flies or anything is touched", { todo: waitFor }, () => {
+test("a user in the window stops the step before the pointer flies or anything is touched", () => {
   const { world, win, controls } = desk();
   world.setFront(CODE, win);
   world.userActs(CODE);
@@ -363,7 +355,7 @@ test("a user in the window stops the step before the pointer flies or anything i
   assert.equal(world.state.panels.length, 0, "the pointer must not fly before the user check");
 });
 
-test("the helper waits for the user's pause (waitQuietMs) and then does the step", { todo: waitFor }, () => {
+test("the helper waits for the user's pause (waitQuietMs) and then does the step", () => {
   const { world, win, controls } = desk();
   world.setFront(CODE, win);
   world.userActs(CODE);
@@ -393,7 +385,7 @@ test("window_closed: a closed window gives window_closed and touches nothing", (
   assert.equal(res.answers[0].reason, "window_closed");
 });
 
-test("click behind a cover: direct presses once, front stays; a program that jumps forward is put back and frontStayed is false", { todo: waitFor }, () => {
+test("click behind a cover: direct presses once, front stays; a program that jumps forward is put back and frontStayed is false", () => {
   const { world, win, cover, controls } = desk();
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "click", control: controls.save, ways: ["direct"], seeMs: 2500 }]);
   assert.equal(res.answers[0].ok, true);
@@ -414,7 +406,7 @@ test("click behind a cover: direct presses once, front stays; a program that jum
 // ---------------------------------------------------------------------------
 // 5. Tick boxes and radio buttons.
 // ---------------------------------------------------------------------------
-test("tick box: the new state shows after 400 ms; pressed once; reads on then off in two steps", { todo: waitFor }, () => {
+test("tick box: the new state shows after 400 ms; pressed once; reads on then off in two steps", () => {
   const { world, win, controls } = desk();
   const id = `w:${win.number}:${win.pid}`;
   const res = run(world, [{ mode: "step", window: id, do: "click", control: controls.check, ways: ["direct", "own", "front"], seeMs: 2500 }]);
@@ -430,7 +422,7 @@ test("tick box: the new state shows after 400 ms; pressed once; reads on then of
   assert.equal(win.children[2].checked, 0);
 });
 
-test("tick box: unchanged at the seeMs deadline is failed, pressed once, no second way", { todo: waitFor }, () => {
+test("tick box: unchanged at the seeMs deadline is failed, pressed once, no second way", () => {
   const { world, win, controls } = desk({ kids: [
     el("check", { name: "Send copy", place: [40, 130, 220, 24], changeDelayMs: 60000 }),
     el("field", { name: "Note", place: [40, 80, 320, 32] }),
@@ -442,15 +434,17 @@ test("tick box: unchanged at the seeMs deadline is failed, pressed once, no seco
   assert.equal(win.children[0].checked, 0);
 });
 
-test("seeMs is respected for a tick box: 150 ms gives up before the 400 ms tick", { todo: waitFor }, () => {
+test("seeMs is respected for a tick box: 150 ms gives up before the 400 ms tick", () => {
   const { world, win } = desk({ kids: [el("check", { name: "Send copy", place: [40, 130, 220, 24] })] });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "click", control: { id: `${win.number}.${win.pid}.0.check`, role: "check", name: "Send copy", place: [40, 130, 220, 24] }, ways: ["direct"], seeMs: 150 }]);
   assert.equal(res.answers[0].ok, false);
+  // Its tick came by itself after the hands had given up, while they still watched for a program that
+  // comes forward late. Pressed a second time it would be gone again.
   assert.equal(win.children[0].presses, 1);
-  assert.equal(win.children[0].checked, 0);
+  assert.equal(win.children[0].checked, 1);
 });
 
-test("a radio button already on needs no press", { todo: waitFor }, () => {
+test("a radio button already on needs no press", () => {
   const { world, win } = desk({ kids: [el("radio", { name: "Choice", place: [40, 130, 220, 24], value: 1 })] });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "click", control: { id: `${win.number}.${win.pid}.0.radio`, role: "radio", name: "Choice", place: [40, 130, 220, 24] }, ways: ["direct", "own"], seeMs: 400 }]);
   assert.equal(res.answers[0].value, "on");
@@ -461,7 +455,7 @@ test("a radio button already on needs no press", { todo: waitFor }, () => {
 // ---------------------------------------------------------------------------
 // 6. Typing.
 // ---------------------------------------------------------------------------
-test("type direct: clear replaces, no clear appends, behind a cover, frontStayed true", { todo: waitFor }, () => {
+test("type direct: clear replaces, no clear appends, behind a cover, frontStayed true", () => {
   const { world, win, cover, controls } = desk({ field: { text: "old" } });
   const id = `w:${win.number}:${win.pid}`;
   const res = run(world, [
@@ -477,7 +471,7 @@ test("type direct: clear replaces, no clear appends, behind a cover, frontStayed
   assert.equal(world.frontPid(), cover.pid);
 });
 
-test("type by own keys: unicode, focus first, readback waits up to seeMs", { todo: waitFor }, () => {
+test("type by own keys: unicode, focus first, readback waits up to seeMs", () => {
   const { world, win, controls } = desk({ field: { showDelayMs: 600 } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "café 😀", clear: true, enter: false, ways: ["own"], seeMs: 2500 }]);
   assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
@@ -489,7 +483,7 @@ test("type by own keys: unicode, focus first, readback waits up to seeMs", { tod
   assert.equal(win.children[0].shown, "café 😀");
 });
 
-test("type: a field that refuses focus gets no key at all (did false, nothing typed)", { todo: waitFor }, () => {
+test("type: a field that refuses focus gets no key at all (did false, nothing typed)", () => {
   const { world, win, controls } = desk({ field: { focusRefused: true } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "abc", clear: true, enter: false, ways: ["own", "front"], seeMs: 800 }]);
   assert.equal(res.answers[0].ok, false);
@@ -498,7 +492,7 @@ test("type: a field that refuses focus gets no key at all (did false, nothing ty
   assert.equal(win.children[0].text, "");
 });
 
-test("never twice: a slow field is waited for, not typed a second time", { todo: waitFor }, () => {
+test("never twice: a slow field is waited for, not typed a second time", () => {
   const { world, win, controls } = desk({ field: { showDelayMs: 1200 } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "hello", clear: false, enter: false, ways: ["own", "front"], seeMs: 2500 }]);
   assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
@@ -506,7 +500,7 @@ test("never twice: a slow field is waited for, not typed a second time", { todo:
   assert.equal(win.children[0].text, "hello");
 });
 
-test("clear true in a field that cannot be selected writes nothing (no second text)", { todo: waitFor }, () => {
+test("clear true in a field that cannot be selected writes nothing (no second text)", () => {
   const { world, win, controls } = desk({ field: { text: "keep", ignoreSelectAll: true } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "new", clear: true, enter: false, ways: ["own"], seeMs: 500 }]);
   assert.equal(res.answers[0].ok, false);
@@ -515,7 +509,70 @@ test("clear true in a field that cannot be selected writes nothing (no second te
   assert.equal(world.state.events.filter((e) => e.kind === "type").length, 0, "no letter may be typed");
 });
 
-test("enter: left is true when the same field loses the text within 1.5 s; entered is true", { todo: waitFor }, () => {
+test("take back: only our own letters, and only when the field shows them gone does the next way type", () => {
+  const type = (d, ways, more = {}) => run(d.world, [{ mode: "step", window: d.id, do: "type", control: d.controls.field,
+    text: "hello", clear: true, enter: false, ways, seeMs: 400, ...more }]).answers[0];
+  const typed = (d) => d.world.state.events.filter((e) => e.kind === "type").map((e) => e.text).join("");
+
+  // The program completes the text, so the field holds something else than it should: ours comes out
+  // again, and the answer says what stands there now.
+  for (const way of ["direct", "own", "front"]) {
+    const d = desk({ field: { addsAfter: " world" } });
+    const a = type(d, [way]);
+    assert.equal(a.did, false, `${way}: ${JSON.stringify(a)}`);
+    assert.equal(a.reason, "failed", way); // `no_way` would say that nothing was touched
+    assert.match(a.detail, /taken back/, way);
+    assert.doesNotMatch(a.detail, /could not/, way);
+    assert.equal(d.win.children[0].text, " world", way);
+    assert.equal(a.value, " world", way);
+  }
+
+  // The program says yes to the order and keeps the text: no second way, or it would stand there twice.
+  for (const ways of [["direct", "own"], ["own", "front"], ["front", "own"]]) {
+    const d = desk({ field: { addsAfter: " world", keepsText: true } });
+    const a = type(d, ways);
+    assert.equal(a.ok, false, `${ways}: ${JSON.stringify(a)}`);
+    assert.equal(a.reason, "failed", String(ways));
+    assert.equal(a.way, ways[0], String(ways));
+    assert.match(a.detail, /could not be taken back/, String(ways));
+    assert.equal(d.win.children[0].text, "hello world", String(ways));
+    assert.equal(a.value, "hello world", String(ways));
+    assert.equal(typed(d), ways[0] === "direct" ? "" : "hello", String(ways));
+  }
+
+  // The same words stood there before, and the program took nothing: they are the user's.
+  for (const clear of [false, true]) {
+    const d = desk({ field: { text: "say hello", ignoresSet: true } });
+    const a = type(d, ["direct"], { clear });
+    assert.equal(a.ok, false, JSON.stringify(a));
+    assert.equal(a.did, false, JSON.stringify(a));
+    assert.equal(d.win.children[0].text, "say hello", `clear ${clear}`);
+  }
+});
+
+test("take back: a text that shows late comes out where it was typed, never the user's own words", () => {
+  // Every reading takes 6 ms here, so for some of these delays the text shows up just after the hands
+  // have stopped waiting for it.
+  for (const [text, at] of [["hello, ", 7], ["hello there", 0], ["", 0]]) {
+    const once = text.slice(0, at) + "hello" + text.slice(at);
+    let back = 0;
+    for (let showDelayMs = 300; showDelayMs <= 700; showDelayMs += 4) {
+      const d = desk({ code: { slowReadMs: 6 }, field: { text, showDelayMs } });
+      const field = d.win.children[0];
+      field.selection = { location: at, length: 0 };
+      const a = run(d.world, [{ mode: "step", window: d.id, do: "type", control: d.controls.field, text: "hello",
+        clear: false, enter: false, ways: ["own"], seeMs: 400 }]).answers[0];
+      const said = JSON.stringify([showDelayMs, field.text, a]);
+      const gone = a.reason === "no_way"; // so nothing may be left of it
+      if (gone) back += 1;
+      else if (!a.did) assert.match(a.detail, /could not be taken back/, said);
+      assert.equal(field.text, gone ? text : once, said);
+    }
+    assert.ok(back > 0, `"${text}": at least one of them has to come late`);
+  }
+});
+
+test("enter: left is true when the same field loses the text within 1.5 s; entered is true", () => {
   const { world, win, controls } = desk();
   const entered = [];
   win.children[0].props.onEnter = (node, text) => entered.push(text);
@@ -529,7 +586,7 @@ test("enter: left is true when the same field loses the text within 1.5 s; enter
   assert.equal(win.children[0].text, "");
 });
 
-test("enter: text that stays in the box gives left:false; a late leave (>1.5 s) is not proof either", { todo: waitFor }, () => {
+test("enter: text that stays in the box gives left:false; a late leave (>1.5 s) is not proof either", () => {
   const stays = desk({ field: { enterLeaves: false } });
   const r1 = run(stays.world, [{ mode: "step", window: `w:${stays.win.number}:${stays.win.pid}`, do: "type", control: stays.controls.field, text: "hello", clear: true, enter: true, ways: ["own"], seeMs: 2500 }]);
   assert.equal(r1.answers[0].ok, true);
@@ -544,7 +601,7 @@ test("enter: text that stays in the box gives left:false; a late leave (>1.5 s) 
   assert.equal(r2.answers[0].left, false);
 });
 
-test("entered is false when the text is in the field but Enter was never pressed for lack of focus", { todo: waitFor }, () => {
+test("entered is false when the text is in the field but Enter was never pressed for lack of focus", () => {
   const { world, win, controls } = desk({ field: { focusRefused: true } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "hi", clear: true, enter: true, ways: ["direct"], seeMs: 2500 }]);
   assert.equal(res.answers[0].did, true, JSON.stringify(res.answers[0]));
@@ -554,7 +611,7 @@ test("entered is false when the text is in the field but Enter was never pressed
   assert.equal(world.state.enters.length, 0, "no Enter may be sent");
 });
 
-test("web editor: AXValue shows the text but the page does not see it; Enter sends nothing; keys work", { todo: waitFor }, () => {
+test("web editor: AXValue shows the text but the page does not see it; Enter sends nothing; keys work", () => {
   const direct = desk({ field: { webEditor: true } });
   const r1 = run(direct.world, [{ mode: "step", window: `w:${direct.win.number}:${direct.win.pid}`, do: "type", control: direct.controls.field, text: "wrong", clear: true, enter: true, ways: ["direct"], seeMs: 400 }]);
   assert.equal(direct.world.state.enters.length, 1);
@@ -576,7 +633,7 @@ test("web editor: AXValue shows the text but the page does not see it; Enter sen
 // ---------------------------------------------------------------------------
 // 7. Press and scroll.
 // ---------------------------------------------------------------------------
-test("press: a text-changing key must change the text; other keys say sent, not seen", { todo: waitFor }, () => {
+test("press: a text-changing key must change the text; other keys say sent, not seen", () => {
   const { world, win, controls } = desk({ field: { text: "ab" } });
   const id = `w:${win.number}:${win.pid}`;
   const res = run(world, [
@@ -591,7 +648,7 @@ test("press: a text-changing key must change the text; other keys say sent, not 
   assert.equal(res.answers[1].detail, "sent, not seen");
 });
 
-test("scroll: moves the biggest scrollable thing; nothing at the end is ok with did:false and a reason", { todo: waitFor }, () => {
+test("scroll: moves the biggest scrollable thing; nothing at the end is ok with did:false and a reason", () => {
   const world = createMac();
   const code = world.addApp({ name: "Code", pid: CODE });
   const win = world.window({ app: code, title: "Long page", at: [100, 80], size: [1000, 700], children: [
@@ -632,7 +689,7 @@ function openWorld(appOptions = {}) {
   const app = world.addApp({ name: "Notes", pid: 4420, running: false, ...appOptions });
   return { world, app, cover };
 }
-test("open: a fresh program with args and target; window is w:number:pid; started true; front stays", { todo: waitFor }, () => {
+test("open: a fresh program with args and target; window is w:number:pid; started true; front stays", () => {
   const { world, app, cover } = openWorld();
   const res = run(world, [{ mode: "open", program: "Notes", args: ["--new-window"], target: "note.txt", waitMs: 2000 }]);
   const answer = res.answers[0];
@@ -648,7 +705,7 @@ test("open: a fresh program with args and target; window is w:number:pid; starte
   assert.equal(world.frontPid(), cover.pid);
 });
 
-test("open: an already-running browser hands off to the old process 800 ms later; its switches and target reach the new window; started false", { todo: waitFor }, () => {
+test("open: an already-running browser hands off to the old process 800 ms later; its switches and target reach the new window; started false", () => {
   const { world } = openWorld({ running: true, name: "Chrome", pid: 4500, window: { size: [900, 700], title: "Old tab" } });
   const chrome = world.app("Chrome");
   world.window({ app: chrome, title: "Old tab", at: [160, 120], size: [900, 700], front: false });
@@ -668,7 +725,7 @@ test("open: an already-running browser hands off to the old process 800 ms later
   assert.ok((fresh.openArgs ?? []).includes("--new-window"), "the browser receives its switches before the target");
 });
 
-test("open: a program that is not installed is failed with a detail; a program that takes the front is put back", { todo: waitFor }, () => {
+test("open: a program that is not installed is failed with a detail; a program that takes the front is put back", () => {
   const missing = openWorld();
   const r1 = run(missing.world, [{ mode: "open", program: "NoSuchApp", waitMs: 500 }]);
   assert.equal(r1.answers[0].ok, false);
@@ -682,7 +739,7 @@ test("open: a program that is not installed is failed with a detail; a program t
   assert.equal(takes.world.frontPid(), COVER, "the user's front is given back");
 });
 
-test("open: program names compare without case, spaces or dashes", { todo: waitFor }, () => {
+test("open: program names compare without case, spaces or dashes", () => {
   const { world } = openWorld({ name: "Visual Studio Code", pid: 4421 });
   const res = run(world, [{ mode: "open", program: "visualstudiocode", waitMs: 2000 }]);
   assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
@@ -691,7 +748,7 @@ test("open: program names compare without case, spaces or dashes", { todo: waitF
 // ---------------------------------------------------------------------------
 // 9. Front way, hung program, safety.
 // ---------------------------------------------------------------------------
-test("front way: borrows the front for one step, gives it back, frontStayed false and gaveBack true", { todo: waitFor }, () => {
+test("front way: borrows the front for one step, gives it back, frontStayed false and gaveBack true", () => {
   const { world, win, cover, controls } = desk();
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "hey", clear: true, enter: false, ways: ["front"], seeMs: 2500 }]);
   assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]));
@@ -703,7 +760,7 @@ test("front way: borrows the front for one step, gives it back, frontStayed fals
   assert.equal(world.frontPid(), cover.pid);
 });
 
-test("front way: a program the system keeps in the background gives not_in_front and sends no key", { todo: waitFor }, () => {
+test("front way: a program the system keeps in the background gives not_in_front and sends no key", () => {
   const { world, win, cover, controls } = desk({ code: { refusesFront: true } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "hey", clear: true, enter: false, ways: ["front"], seeMs: 2500 }]);
   assert.equal(res.answers[0].ok, false);
@@ -745,7 +802,7 @@ test("hung program: look and step name it at once; windows still answers", () =>
 // timeout (0.25 s) and returns -25204. Time is the pretend Mac's virtual clock, so these
 // numbers are exact, not wall-clock guesses.
 
-test("slow program: a look that runs over its own timeoutMs is too slow, not hung; a longer timeoutMs reads it all", { todo: waitFor }, () => {
+test("slow program: a look that runs over its own timeoutMs is too slow, not hung; a longer timeoutMs reads it all", () => {
   // 30 rows, 30 ms per AX call: reading them all takes about 4.9 s.
   const slowWorld = () => {
     const world = createMac();
@@ -792,7 +849,7 @@ test("slow program: a look that runs over its own timeoutMs is too slow, not hun
   }
 });
 
-test("slow program: a look whose program stops answering for its name is named hung, before timeoutMs", { todo: waitFor }, () => {
+test("slow program: a look whose program stops answering for its name is named hung, before timeoutMs", () => {
   const world = createMac();
   world.addApp({ name: "Cover", pid: COVER });
   const app = world.addApp({ name: "Slow", pid: 4420, slowReadMs: 30 });
@@ -813,7 +870,7 @@ test("slow program: a look whose program stops answering for its name is named h
   assert.ok(took < 3200, `answered before timeoutMs: ${took} ms`);
 });
 
-test("slow program: a step is given up at its own timeoutMs, named too slow, and types nothing", { todo: waitFor }, () => {
+test("slow program: a step is given up at its own timeoutMs, named too slow, and types nothing", () => {
   // 40 nested groups around one field: the walk to the field reads 40 levels.
   const world = createMac();
   world.addApp({ name: "Cover", pid: COVER });
@@ -857,7 +914,7 @@ test("slow program: a step is given up at its own timeoutMs, named too slow, and
   assert.ok(tookLong > 2500 && tookLong < 12000, `the long job finished in its own time: ${tookLong} ms`);
 });
 
-test("slow program: a step whose program stops answering for its name is named hung and sends no key", { todo: waitFor }, () => {
+test("slow program: a step whose program stops answering for its name is named hung and sends no key", () => {
   const { world, win, code, id } = desk({ code: { slowReadMs: 30 } });
   const look = run(world, [{ mode: "look", window: id, most: 20, hidden: false, timeoutMs: 9000 }]);
   assert.equal(look.answers[0].ok, true, JSON.stringify(look.answers[0]));
@@ -887,7 +944,7 @@ test("slow program: a step whose program stops answering for its name is named h
 // empty one, so nothing is typed into it, no key is said to have changed it, and an unread box
 // after Enter is no proof that the line left.
 
-test("unreadable text: look gives null for a field whose AXValue can't be read; a real '' and a hint-only field stay ''", { todo: waitFor }, () => {
+test("unreadable text: look gives null for a field whose AXValue can't be read; a real '' and a hint-only field stay ''", () => {
   const lookField = (options, before) => {
     const { world, win } = desk(options);
     if (before) before(world, win);
@@ -914,7 +971,7 @@ test("unreadable text: look gives null for a field whose AXValue can't be read; 
   assert.equal(lookField({ field: { text: "half written" } }, (world, win) => { win.children[0].valueNone = true; }).value, null, "no AXValue gives null");
 });
 
-test("unreadable text: Enter sent and the box unreadable afterwards gives left:false and value:null (no proof it left)", { todo: waitFor }, () => {
+test("unreadable text: Enter sent and the box unreadable afterwards gives left:false and value:null (no proof it left)", () => {
   const { world, win, controls } = desk();
   // The Enter reaches the box (the text does leave 300 ms later), but AXValue stops answering
   // from that moment: nobody can see whether the line is gone.
@@ -932,7 +989,7 @@ test("unreadable text: Enter sent and the box unreadable afterwards gives left:f
   assert.equal(win.children[0].text, "", "the text did leave the box in the model");
 });
 
-test("unreadable text: backspace sent, the box unreadable afterwards: did true with 'sent, not seen' (no change claimed)", { todo: waitFor }, () => {
+test("unreadable text: backspace sent, the box unreadable afterwards: did true with 'sent, not seen' (no change claimed)", () => {
   // Readable before, unreadable after the key went in.
   const late = desk({ field: { text: "ab" } });
   late.world.after(5, () => { late.win.children[0].valueError = true; });
@@ -961,7 +1018,39 @@ test("unreadable text: backspace sent, the box unreadable afterwards: did true w
   assert.equal(never.win.children[0].text, "a", "the key did reach the field");
 });
 
-test("a stop file in the middle of typing gives stopped, before the whole text", { todo: waitFor }, () => {
+test("unreadable text: a direct Enter re-reads after Enter: empty when it left and can be read, null when it can't", () => {
+  // ways ["direct"] is the Mac's first try: after AXConfirm the answer is what stands in the field
+  // now (docs/skywake.md: value is what stands in the field afterwards; a field whose text can't be
+  // read has the value null), never the text from before Enter.
+  const left = desk();
+  const r1 = run(left.world, [{
+    mode: "step", window: `w:${left.win.number}:${left.win.pid}`, do: "type", control: left.controls.field, text: "hello",
+    clear: true, enter: true, ways: ["direct"], seeMs: 2500, quietMs: 100, waitQuietMs: 0, timeoutMs: 15000,
+  }]);
+  const a = r1.answers[0];
+  assert.equal(a.ok, true, JSON.stringify(a));
+  assert.equal(a.did, true);
+  assert.equal(a.entered, true, "Enter was accepted by the field");
+  assert.equal(a.left, true, "the line left the readable box");
+  assert.equal(a.value, "", "the box is empty now: value is '', not the old text");
+  assert.equal(left.win.children[0].text, "", "the text left the box in the model");
+
+  const unread = desk();
+  unread.win.children[0].props.onEnter = (node) => { node.valueError = true; };
+  const r2 = run(unread.world, [{
+    mode: "step", window: `w:${unread.win.number}:${unread.win.pid}`, do: "type", control: unread.controls.field, text: "hello",
+    clear: true, enter: true, ways: ["direct"], seeMs: 2500, quietMs: 100, waitQuietMs: 0, timeoutMs: 15000,
+  }]);
+  const b = r2.answers[0];
+  assert.equal(b.ok, true, JSON.stringify(b));
+  assert.equal(b.did, true);
+  assert.equal(b.entered, true, "Enter was accepted");
+  assert.equal(b.left, false, "an unreadable box is no proof that the text left");
+  assert.equal(b.value, null, "the text can't be read afterwards: null, not the old text");
+  assert.equal(unread.win.children[0].text, "", "the text did leave the box in the model");
+});
+
+test("a stop file in the middle of typing gives stopped, before the whole text", () => {
   const { world, win, controls } = desk();
   const stop = "/tmp/sw20-mac-stop";
   world.after(12, () => world.touch(stop));
@@ -973,17 +1062,20 @@ test("a stop file in the middle of typing gives stopped, before the whole text",
   assert.ok(win.children[0].text.length < 120);
 });
 
-test("a window that closes mid-text gives window_closed and no more letters", { todo: waitFor }, () => {
-  const { world, win, controls } = desk();
-  world.after(8, () => world.closeWindow(win));
-  const text = "b".repeat(120);
-  const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text, clear: true, enter: false, ways: ["own"], seeMs: 2500 }]);
-  assert.equal(res.answers[0].ok, false);
-  assert.equal(res.answers[0].reason, "window_closed");
-  assert.ok(win.children[0].text.length < 120);
+test("a window that closes mid-text gives window_closed and no more letters", () => {
+  for (const way of ["own", "front"]) {
+    const { world, win, box, step } = frontDesk();
+    let closed = null;
+    midText(world, box, () => { closed = world.now(); world.closeWindow(win); });
+    const answer = step({ ways: [way], text: "b".repeat(120) });
+    assert.equal(answer.ok, false, way);
+    assert.equal(answer.reason, "window_closed", `${way}: ${JSON.stringify(answer)}`);
+    const after = world.state.keys.filter((key) => key.at > closed).length;
+    assert.ok(closed !== null && after <= 1, `${way}: ${after} keys although the window was closed`);
+  }
 });
 
-test("the user comes into the window mid-text: user_active and not the whole text", { todo: waitFor }, () => {
+test("the user comes into the window mid-text: user_active and not the whole text", () => {
   const { world, win, controls } = desk();
   world.after(8, () => world.userActs(CODE));
   const text = "c".repeat(120);
@@ -994,7 +1086,7 @@ test("the user comes into the window mid-text: user_active and not the whole tex
   assert.ok(win.children[0].text.length < 120);
 });
 
-test("keys land in the control that has focus there: another window's draft stays untouched", { todo: waitFor }, () => {
+test("keys land in the control that has focus there: another window's draft stays untouched", () => {
   const { world, win, cover, controls } = desk({ coverKids: [el("field", { name: "Chat", place: [60, 60, 320, 32], text: "draft" })] });
   world.focus(cover.children[0]);
   world.setFront(COVER);
@@ -1015,7 +1107,7 @@ test("never a letter or an Enter where the field refused focus: no keys anywhere
   assert.equal(win.children[0].text, "");
 });
 
-test("never the password: look and step expose nothing of it and type/click refuse it; no key is sent", { todo: waitFor }, () => {
+test("never the password: look and step expose nothing of it and type/click refuse it; no key is sent", () => {
   const { world, win, controls } = desk();
   const id = `w:${win.number}:${win.pid}`;
   const res = run(world, [
@@ -1034,7 +1126,7 @@ test("never the password: look and step expose nothing of it and type/click refu
   assert.equal(world.state.keys.length, 0);
 });
 
-test("no_way: a field that rejects filling and allows no other way gives no_way", { todo: waitFor }, () => {
+test("no_way: a field that rejects filling and allows no other way gives no_way", () => {
   const { world, win, controls } = desk({ field: { rejectSet: true } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "abc", clear: true, enter: false, ways: ["direct"], seeMs: 800 }]);
   assert.equal(res.answers[0].ok, false);
@@ -1045,7 +1137,7 @@ test("no_way: a field that rejects filling and allows no other way gives no_way"
 // ---------------------------------------------------------------------------
 // 10. The pointer's path.
 // ---------------------------------------------------------------------------
-test("fly: the pointer lands at the control centre; it belongs to the target window; reduced motion does not fly", { todo: waitFor }, () => {
+test("fly: the pointer lands at the control centre; it belongs to the target window; reduced motion does not fly", () => {
   const { world, win, controls } = desk();
   const id = `w:${win.number}:${win.pid}`;
   const res = run(world, [{ mode: "step", window: id, do: "fly", control: controls.field, pointer: POINTER, ways: ["direct"], seeMs: 2500 }]);
@@ -1064,7 +1156,7 @@ test("fly: the pointer lands at the control centre; it belongs to the target win
   assert.deepEqual(res2.answers[0].at, [300, 176]);
 });
 
-test("pointer path: from [x,y] is the starting point, tail.width is used, press shrinks, ripple reaches radius, rest hides the tail, fade hides all", { todo: waitFor }, () => {
+test("pointer path: from [x,y] is the starting point, tail.width is used, press shrinks, ripple reaches radius, rest hides the tail, fade hides all", () => {
   const snaps = [];
   const { world, win, controls } = desk();
   const snap = (name) => {
@@ -1112,7 +1204,7 @@ test("pointer path: from [x,y] is the starting point, tail.width is used, press 
   assert.ok(widest >= 60, `ripple grows towards radius 40 (diameter 80); widest ${widest}`);
 });
 
-test("hint rule: control.hint of the step is the field's hint when the field names none; ends don't count; a hint is never written", { todo: waitFor }, () => {
+test("hint rule: control.hint of the step is the field's hint when the field names none; ends don't count; a hint is never written", () => {
   function hintDesk() {
     const world = createMac();
     const code = world.addApp({ name: "Code", pid: CODE });
@@ -1139,4 +1231,582 @@ test("hint rule: control.hint of the step is the field's hint when the field nam
   assert.equal(r3.answers[0].ok, true, JSON.stringify(r3.answers[0]));
   assert.equal(r3.answers[0].value, "");
   assert.equal(empty.win.children[0].text, "", "clearing a hint-only field empties it; the hint is not put back");
+});
+
+// ---------------------------------------------------------------------------
+// The front window belongs to the user (docs/skywake.md: "Give back only what the step itself
+// took" and "Your hands win").
+// ---------------------------------------------------------------------------
+
+const MAIL = 4414;
+/** The user is in Cover. Mail is where they may go, Code is the program of the step. */
+function frontDesk(more = {}) {
+  const made = desk({ ...more, kids: [
+    el("field", { name: "Note", hint: "Type here", place: [40, 80, 320, 32], key: "note" }),
+    el("button", { name: "Save", place: [380, 80, 90, 32], key: "save" }),
+  ] });
+  const { world, win, controls, id } = made;
+  world.addApp({ name: "Mail", pid: MAIL });
+  world.window({ app: "Mail", title: "Mail", at: [150, 120], size: [700, 500] });
+  world.setFront(COVER);
+  const seen = world.state.fronts;
+  seen.length = 0; // from here on
+  /** How often a program came to the front, and how long it stood there altogether. */
+  const came = (pid) => seen.filter(([, who]) => who === pid).length;
+  const stood = (pid) => seen.reduce((sum, [at, who], i) => sum + (who === pid ? (seen[i + 1]?.[0] ?? world.now()) - at : 0), 0);
+  const step = (more) => run(world, [{ mode: "step", window: id, do: "type", control: controls.field, text: "hello", clear: true, enter: false, ways: ["own"], seeMs: 2500, quietMs: 100, waitQuietMs: 500, timeoutMs: 15000, ...more }]).answers[0];
+  const open = (program) => run(world, [{ mode: "open", program, args: [], target: "note.txt", waitMs: 2000 }]).answers[0];
+  return { ...made, box: win.children[0], seen, came, stood, step, open };
+}
+/** Says "now" once, as soon as more than 20 letters stand in the box. */
+const midText = (world, box, then) => {
+  let done = false;
+  for (let t = 0; t < 12000; t += 5) world.after(t, () => { if (!done && box.text.length > 20) { done = true; then(); } });
+};
+
+test("front: the user goes to another program during a step or an open; it stays in front and frontStayed is true", () => {
+  const own = frontDesk();
+  own.world.after(60, () => own.world.userActs(MAIL));
+  const typed = own.step({ text: "a".repeat(400) });
+  assert.equal(own.world.frontPid(), MAIL);
+  assert.equal(typed.frontStayed, true);
+  assert.equal(own.box.text.length, 400);
+  assert.equal(own.came(CODE), 0);
+
+  const direct = frontDesk();
+  direct.box.props.onEnter = () => direct.world.userActs(MAIL);
+  const entered = direct.step({ ways: ["direct"], enter: true });
+  assert.equal(entered.ok, true, JSON.stringify(entered));
+  assert.equal(direct.world.frontPid(), MAIL);
+  assert.equal(entered.frontStayed, true);
+
+  const opening = frontDesk();
+  opening.world.addApp({ name: "Notes", pid: 4420, running: false });
+  opening.world.after(30, () => opening.world.userActs(MAIL));
+  const opened = opening.open("Notes");
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+  assert.equal(opening.world.frontPid(), MAIL);
+  assert.equal(opened.frontStayed, true);
+});
+
+test("front way: the user goes to another program: user_active, no more keys, and the front isn't taken a second time", () => {
+  const { world, box, step, stood } = frontDesk();
+  let letters = null;
+  midText(world, box, () => { letters = box.text.length; world.userActs(MAIL); });
+  const answer = step({ ways: ["front"], text: "b".repeat(400) });
+  assert.equal(answer.reason, "user_active", JSON.stringify(answer));
+  assert.equal(world.frontPid(), MAIL);
+  assert.equal(answer.frontStayed, false, "the step did take the front");
+  assert.equal(answer.gaveBack, true, "a window of the user is in front");
+  assert.ok(letters !== null && box.text.length <= letters + 1, `no more keys: ${letters} letters, then ${box.text.length}`);
+
+  // The user leaves before the window is there: it isn't brought forward for a second try.
+  const early = frontDesk();
+  early.code.refusesFront = true;
+  early.world.after(100, () => { early.code.refusesFront = false; early.world.userActs(MAIL); });
+  const never = early.step({ ways: ["front"] });
+  assert.equal(never.reason, "user_active", JSON.stringify(never));
+  assert.equal(early.came(CODE), 0);
+  assert.equal(early.box.text, "");
+  assert.ok(stood(CODE) > 0);
+});
+
+test("front: a program that comes forward by itself goes back within 0.3 seconds and frontStayed is false: on Enter, 0.7 seconds later, while the user types letters, and one just opened", () => {
+  const jumps = {
+    "on Enter": (world) => world.setFront(CODE),
+    "0.7 seconds later": (world) => world.after(700, () => world.setFront(CODE)),
+    // Letters are no click: the user types on in their own window.
+    "while the user types letters": (world) => {
+      for (let t = 0; t <= 400; t += 50) world.after(t, () => world.userActs(null, { input: "key" }));
+      world.after(120, () => world.setFront(CODE));
+    },
+    // A click that led somewhere else has nothing to do with this window.
+    "after the user went to Mail": (world) => { world.userActs(MAIL, { input: "click" }); world.after(400, () => world.setFront(CODE)); },
+    "half a second after a click in their own window": (world) => { world.userActs(COVER, { input: "click" }); world.after(500, () => world.setFront(CODE)); },
+    // The program is slow to answer, so the look comes late: 1 second after that click.
+    "while the program doesn't answer": (world) => {
+      const code = world.app("Code");
+      code.slowReadMs = 1100;
+      world.after(30, () => world.userActs(COVER, { input: "click" }));
+      world.after(1000, () => { code.slowReadMs = 0; world.setFront(CODE); });
+    },
+  };
+  for (const [name, jump] of Object.entries(jumps)) {
+    const { world, box, step, came, stood } = frontDesk();
+    box.props.onEnter = () => jump(world);
+    const answer = step({ enter: true });
+    world.advance(1500);
+    assert.equal(answer.left, true, `${name}: ${JSON.stringify(answer)}`);
+    assert.equal(world.frontPid(), name.includes("Mail") ? MAIL : COVER, name);
+    assert.equal(answer.frontStayed, false, name);
+    assert.ok(came(CODE) > 0 && stood(CODE) <= 300, `${name}: it came ${came(CODE)} times and stood in front for ${stood(CODE)} ms`);
+  }
+  const { world, open, came, stood } = frontDesk();
+  world.addApp({ name: "Notes", pid: 4420, running: false, takesFrontOnOpen: true });
+  world.after(1, () => world.userActs(MAIL));
+  const opened = open("Notes");
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+  assert.equal(world.frontPid(), MAIL, "the window from right before is back, not the one from the start");
+  assert.equal(opened.frontStayed, false);
+  assert.ok(came(4420) > 0 && stood(4420) <= 300);
+
+  const later = frontDesk();
+  later.world.addApp({ name: "Notes", pid: 4420, running: false, onOpen: (w, app) => {
+    const page = w.window({ app, title: "Notes", front: false });
+    w.after(900, () => w.setFront(app.pid));
+    return page;
+  } });
+  assert.equal(later.open("Notes").frontStayed, false);
+  assert.equal(later.world.frontPid(), COVER, "also 0.9 seconds after its window was there");
+});
+
+test("your hands win: the user brings the step's own window forward, with a click or with Cmd+Tab; it stays, user_active, frontStayed true", () => {
+  for (const input of ["click", "switch"]) {
+    const { world, box, step, seen } = frontDesk();
+    let at = null;
+    midText(world, box, () => { at = world.now(); world.userActs(CODE, { input }); });
+    const answer = step({ text: "c".repeat(400), quietMs: 0 });
+    world.advance(1500);
+    assert.ok(at !== null, input);
+    assert.equal(world.frontPid(), CODE, input);
+    assert.equal(seen.some(([when, pid]) => when > at + 130 && pid === COVER), false, `${input}: nobody throws the user out`);
+    assert.equal(answer.reason, "user_active", `${input}: ${JSON.stringify(answer)}`);
+    assert.equal(answer.frontStayed, true, input);
+    assert.ok(box.text.length < 400, `${input}: no more letters once the user is there`);
+  }
+  // During the way front, where it stands in front already.
+  const { world, box, step } = frontDesk();
+  midText(world, box, () => world.userActs(CODE, { input: "click" }));
+  const answer = step({ ways: ["front"], text: "d".repeat(400) });
+  assert.equal(answer.reason, "user_active", JSON.stringify(answer));
+  assert.equal(answer.detail, "The user came to this window.");
+  assert.equal(answer.gaveBack, false, "the user is in this window, so nothing was given back");
+  assert.equal(world.frontPid(), CODE);
+  assert.ok(box.text.length < 400);
+});
+
+test("your hands win: the user clicks into the step's window and goes on to another one: no letter and no Enter lands there", () => {
+  // With real keys not even after 1 ms. The way own writes only into its own window, so there a visit counts that a hand can make.
+  for (const [way, gap] of [["front", 1], ["front", 40], ["front", 120], ["front", 400], ["own", 80], ["own", 120], ["own", 400]]) {
+    const { world, box, step } = frontDesk();
+    const mail = world.window({ app: "Mail", title: "Letter", at: [150, 120], size: [700, 500], children: [el("field", { name: "Letter", place: [60, 60, 320, 32], text: "draft" })] });
+    world.focus(mail.children[0]);
+    world.setFront(COVER);
+    let letters = null;
+    midText(world, box, () => {
+      letters = box.text.length;
+      world.userActs(CODE, { input: "click" });
+      world.after(gap, () => world.userActs(MAIL, { input: "click" }));
+    });
+    const answer = step({ ways: [way], text: "e".repeat(400), enter: true, quietMs: 0 });
+    world.advance(1500);
+    const name = `${way}, gone again after ${gap} ms: ${letters} letters, then ${box.text.length}, ${JSON.stringify(answer)}`;
+    assert.equal(answer.reason, "user_active", name);
+    assert.equal(world.frontPid(), MAIL, name);
+    assert.equal(mail.children[0].text, "draft", name);
+    assert.equal(world.state.enters.length, 0, name);
+    assert.ok(letters !== null && box.text.length <= letters + 1, name);
+  }
+});
+
+test("open in the program the user works in: their own window goes above the new one again", () => {
+  const { world, open } = frontDesk();
+  const chrome = world.addApp({ name: "Google Chrome", pid: 4430, bundleId: "com.google.Chrome", binary: "Google Chrome",
+    onOpen: (w, app) => { const page = w.window({ app, title: "Form", at: [80, 60], size: [900, 600] }); w.setFront(app.pid, page); return page; } });
+  world.window({ app: chrome, title: "Tickets", at: [60, 50], size: [900, 600] });
+  const theirs = world.window({ app: chrome, title: "Mine", at: [70, 55], size: [900, 600] });
+  world.setFront(chrome.pid, theirs);
+  const opened = open("Google Chrome");
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+  assert.equal(world.byId(opened.window).title, "Form");
+  assert.equal(world.frontWindow().title, "Mine", "the user's next letters go where they were");
+  assert.equal(opened.frontStayed, false);
+});
+
+test("type without a field and without text, only front: the window stands in front for seeMs, no key", () => {
+  const { world, box, step, stood } = frontDesk();
+  const answer = step({ control: null, text: "", clear: false, ways: ["front"], seeMs: 1200 });
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.equal(answer.gaveBack, true);
+  assert.equal(world.frontPid(), COVER);
+  assert.ok(stood(CODE) >= 1200 && stood(CODE) < 1700, `it stood in front for ${stood(CODE)} ms`);
+  assert.equal(box.text, "");
+  assert.equal(world.state.events.filter((e) => /^(key|type)/.test(e.kind)).length, 0, "no key anywhere");
+});
+
+test("a minimised window opens although the user changes programs just then, and one the user came to isn't minimised again", () => {
+  const { world, win, step } = frontDesk();
+  world.setMinimised(win, true);
+  world.after(20, () => world.userActs(MAIL));
+  const answer = step({});
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.equal(world.frontPid(), MAIL);
+  assert.equal(win.minimised, true, "as it was before");
+
+  const looked = frontDesk();
+  looked.world.setMinimised(looked.win, true);
+  midText(looked.world, looked.box, () => looked.world.userActs(CODE, { input: "click" }));
+  const stopped = looked.step({ text: "e".repeat(400) });
+  assert.equal(stopped.reason, "user_active", JSON.stringify(stopped));
+  assert.equal(looked.win.minimised, false, "the user is looking at it");
+
+  // Also when they have gone on to Mail before the helper ends.
+  const went = frontDesk();
+  went.world.setMinimised(went.win, true);
+  midText(went.world, went.box, () => {
+    went.world.userActs(CODE, { input: "click" });
+    went.world.after(60, () => went.world.userActs(MAIL));
+  });
+  const job = { mode: "step", window: went.id, do: "type", control: went.controls.field, text: "g".repeat(400), clear: true, enter: false, ways: ["own"], seeMs: 2500, quietMs: 100, waitQuietMs: 500, timeoutMs: 15000 };
+  const [first] = run(went.world, [job, { ...job, text: "ok" }]).answers;
+  assert.equal(first.reason, "user_active", JSON.stringify(first));
+  assert.equal(went.world.frontPid(), MAIL);
+  assert.equal(went.win.minimised, false, "the user had it open");
+});
+
+test("give the front back: also where macOS refuses the first way, and not when the user has quit their program", () => {
+  const newer = frontDesk();
+  newer.world.app("Cover").refusesActivate = true;
+  newer.box.props.onEnter = () => newer.world.setFront(CODE);
+  const answer = newer.step({ enter: true });
+  assert.equal(newer.world.frontPid(), COVER, JSON.stringify(answer));
+  assert.equal(answer.frontStayed, false);
+  assert.ok(newer.stood(CODE) <= 300, `it stood in front for ${newer.stood(CODE)} ms`);
+
+  // macOS itself puts the next program in front then. That is no jump of ours, and nobody to go back to.
+  const gone = frontDesk();
+  midText(gone.world, gone.box, () => {
+    gone.world.app("Cover").running = false;
+    gone.world.closeWindow(gone.cover);
+    gone.world.setFront(CODE);
+  });
+  const typed = gone.step({ text: "f".repeat(400) });
+  assert.equal(typed.ok, true, JSON.stringify(typed));
+  assert.equal(typed.frontStayed, true);
+  assert.equal(gone.world.frontPid(), CODE);
+  assert.equal(gone.box.text.length, 400);
+});
+
+// ---------------------------------------------------------------------------
+// A look right before every single key (docs/skywake.md, "Keys only go where the text belongs").
+// ---------------------------------------------------------------------------
+
+/** About what these calls take on a Mac, so that the user can also come between a look and its key. */
+const COSTS = { AXUIElementCopyAttributeValue: 1, CGEventPostToPid: 1, CGWindowListCopyWindowInfo: 2 };
+
+/** Code has a second window with words of the user in it. */
+function twoWindows(more = {}) {
+  const made = frontDesk(more);
+  const { world, code, win } = made;
+  const other = world.window({ app: code, title: "Other", at: [140, 120], size: [900, 600], children: [el("field", { name: "Draft", place: [40, 80, 320, 32], text: "my words" })] });
+  other.focusedNode = other.children[0];
+  world.setFront(CODE, win); // this one stays the main window
+  world.setFront(COVER);
+  world.state.fronts.length = 0;
+  return { ...made, other };
+}
+/** How many keys and letters arrived there. */
+const keysIn = (world, where) => world.state.events.filter((e) => /^(key|type)/.test(e.kind) && where(e)).length;
+
+test("keys: every letter is a key of its own, addressed to the program; accents, emoji and line breaks arrive whole", () => {
+  const text = "Olá, ça va? 你好 😀\nline two -";
+  for (const way of ["own", "front"]) {
+    const { world, box, step } = frontDesk();
+    const answer = step({ ways: [way], text });
+    assert.equal(answer.did, true, `${way}: ${JSON.stringify(answer)}`);
+    assert.equal(box.text, text, way);
+    assert.deepEqual(world.state.events.filter((e) => e.kind === "type").map((e) => e.text), [...text], way);
+    assert.equal(world.state.events.some((e) => e.kind === "to-whoever-is-in-front"), false, way);
+  }
+});
+
+test("keys: the user goes to the program's other window at any moment: at most the one key on its way lands there, and they stay", () => {
+  const go = (way, act) => {
+    const made = twoWindows({ world: { costs: COSTS } });
+    const { world, box, other, step } = made;
+    const began = world.now();
+    box.text = box.shown = "old";
+    act?.(world, other);
+    const answer = step({ ways: [way], text: "hey", enter: true, quietMs: 0 });
+    return { world, other, answer, keys: world.state.events.filter((e) => /^(key|type)/.test(e.kind)).map((e) => e.at - began) };
+  };
+  for (const way of ["front", "own"]) {
+    const { keys } = go(way); // when nobody does anything
+    for (const [input, early] of [["click", 0], ["switch", 120]]) { // Cmd+` and Cmd+Tab take 0.12 seconds here
+      let onItsWay = 0;
+      for (let at = Math.max(0, keys[0] - 15 - early); at <= keys.at(-1) + 15 - early; at += 1) {
+        const { world, other, answer } = go(way, (w, window) => w.after(at, () => w.userActs(CODE, { input, window })));
+        world.advance(1500);
+        const theirs = keysIn(world, (e) => e.node === other.children[0]);
+        const name = `${way}, ${input} after ${at} ms: ${theirs} keys in their window, ${JSON.stringify(answer)}`;
+        assert.ok(theirs <= 1, name);
+        assert.equal(keysIn(world, (e) => e.pid !== CODE), 0, name);
+        assert.ok(answer.ok || answer.reason === "user_active", name);
+        assert.equal(world.frontWindow().title, "Other", name);
+        onItsWay += theirs;
+      }
+      assert.ok(onItsWay > 0, `${way}, ${input}: some of them come between a look and its key`);
+    }
+  }
+});
+
+test("front way: the user stays where they last went, at any moment and also between two windows of one program", () => {
+  /** They start in one window and go to another one. Null when they are there in the end. */
+  const thrownOut = (start, goal, input, at) => {
+    const { world, box, other, step } = twoWindows({ world: { costs: COSTS } });
+    const windows = { Cover: [COVER, world.app("Cover").windows[0]], Other: [CODE, other], Mail: [MAIL, world.app("Mail").windows[0]] };
+    box.text = box.shown = "old";
+    world.setFront(...windows[start]);
+    world.after(at, () => world.userActs(windows[goal][0], { input, window: windows[goal][1] }));
+    const answer = step({ ways: ["front"], text: "hey", enter: true, quietMs: 0 });
+    world.advance(1500);
+    const title = world.frontWindow().title;
+    const strays = keysIn(world, (e) => e.node !== box);
+    return title === goal && strays <= 1 && (answer.ok || answer.reason === "user_active") ? null
+      : `from ${start} to ${goal} with a ${input} after ${at} ms: ${title} is in front, ${strays} keys elsewhere, ${JSON.stringify(answer)}`;
+  };
+  for (const start of ["Cover", "Other"]) for (const goal of ["Cover", "Other", "Mail"]) for (const input of ["click", "switch"]) {
+    // A click in the same millisecond as our own order comes too late. A little later it doesn't.
+    for (let at = 0; at <= 330; at += 15) assert.equal(thrownOut(start, goal, input, at) && thrownOut(start, goal, input, at + 4), null);
+  }
+});
+
+test("front way: the user goes somewhere right when our window comes forward or goes back: their hand wins", () => {
+  const go = (start, act) => {
+    const made = twoWindows({ world: { costs: COSTS, calls: true } });
+    const { world, box, other, step } = made;
+    const mail = world.app("Mail").windows[0], cover = world.app("Cover").windows[0];
+    box.text = box.shown = "old";
+    world.setFront(...(start === "Cover" ? [COVER, cover] : [CODE, other]));
+    const began = world.now();
+    act?.(world, { Mail: [MAIL, mail], Other: [CODE, other] });
+    const answer = step({ ways: ["front"], text: "hey", enter: true, quietMs: 0 });
+    const orders = world.state.calls.filter((call) => /^(AXFrontmost|AXRaise)$/.test(call.what)).map((call) => call.at - began);
+    const fronts = world.state.fronts.map(([at]) => at - began);
+    world.advance(1500);
+    return { world, answer, orders, fronts };
+  };
+  for (const start of ["Cover", "Other"]) for (const goal of ["Mail", "Other"]) {
+    if (start === goal) continue;
+    const calm = go(start);
+    assert.ok(calm.orders.length >= 2, "our own orders were written down");
+    const [first, last] = [Math.min(...calm.orders), Math.max(...calm.orders, ...calm.fronts)];
+    // Our window is asked to come up to three times, 0.15 seconds apart. At the end theirs comes back.
+    for (const [what, from, to, most] of [["coming", first - 6, first + 6, 0], ["the second time", first + 146, first + 160, 0], ["going back", last - 8, last + 40, 1]]) {
+      for (const input of ["click", "switch"]) {
+        const thrownOut = [];
+        for (let at = Math.max(from, input === "switch" ? 120 : 0); at <= to; at += 1) {
+          const { world, answer } = go(start, (w, goals) => w.after(at - (input === "switch" ? 120 : 0), () => w.userActs(goals[goal][0], { input, window: goals[goal][1] })));
+          if (world.frontWindow().title !== goal || !(answer.ok || answer.reason === "user_active")) thrownOut.push(at);
+        }
+        // Only a hand in the very same millisecond as our own order to go back can be missed.
+        assert.ok(thrownOut.length <= most, `${what}, from ${start} to ${goal} with a ${input}: thrown out after ${thrownOut.join(", ")} ms (our orders: ${calm.orders.join(", ")}; back ${last})`);
+      }
+    }
+  }
+});
+
+test("the user goes on to a third window of the step's program: that one comes back, not the one from before", () => {
+  const { world, code, win, other, controls, step } = twoWindows();
+  const third = world.window({ app: code, title: "Third", at: [180, 160], size: [700, 500], children: [el("field", { name: "Reply", place: [40, 80, 320, 32], text: "more words" })] });
+  world.setFront(CODE, other);
+  win.children[1].props.onPress = () => {
+    world.after(200, () => world.userActs(CODE, { input: "click", window: third }));
+    world.after(700, () => world.setFront(CODE, win));
+  };
+  const pressed = step({ do: "click", control: { ...controls.save, id: `${win.number}.${win.pid}.1.button` }, ways: ["direct"] });
+  assert.equal(pressed.ok, true, JSON.stringify(pressed));
+  assert.equal(pressed.frontStayed, false);
+  assert.equal(world.frontWindow().title, "Third");
+});
+
+// Whether the keyboard follows a window that is only raised differs from program to program.
+for (const raiseOnlyOrders of [false, true]) test(`the user works in another window of the step's own program: it comes back, and ours never stays above it${raiseOnlyOrders ? " (the keyboard doesn't follow a raised window)" : ""}`, () => {
+  const beside = () => {
+    const made = twoWindows();
+    made.code.raiseOnlyOrders = raiseOnlyOrders;
+    made.world.setFront(CODE, made.other);
+    return made;
+  };
+  const front = beside();
+  const typed = front.step({ ways: ["front"], enter: true });
+  assert.equal(typed.left, true, JSON.stringify(typed));
+  assert.equal(typed.gaveBack, true);
+  assert.equal(typed.frontStayed, false);
+  assert.equal(front.world.frontWindow().title, "Other");
+  assert.equal(front.code.focusedWindowNumber, front.other.number, "their window has the keyboard again");
+  assert.equal(front.other.children[0].text, "my words");
+
+  // Their window keeps the keyboard, so nothing can be typed behind it.
+  const own = beside();
+  assert.equal(own.step({ ways: ["own"] }).reason, "no_way");
+  assert.equal(own.box.text, "");
+
+  // Ours jumps above it: on the press, or 0.7 seconds later.
+  for (const late of [0, 700]) {
+    const { world, win, controls, step } = beside();
+    win.children[1].props.onPress = () => world.after(late, () => world.setFront(CODE, win));
+    const pressed = step({ do: "click", control: { ...controls.save, id: `${win.number}.${win.pid}.1.button` }, ways: ["direct"] });
+    assert.equal(pressed.ok, true, `${late}: ${JSON.stringify(pressed)}`);
+    assert.equal(world.frontWindow().title, "Other", `${late}`);
+    assert.equal(pressed.frontStayed, false, `${late}`);
+  }
+
+  // A minimised one that can only open by coming to the front goes down again.
+  const { world, win, code, step } = beside();
+  code.minimiseNeedsFront = true;
+  world.setMinimised(win, true);
+  const closed = step({ ways: ["direct"] });
+  assert.equal(closed.reason, "not_allowed", JSON.stringify(closed));
+  assert.equal(world.frontWindow().title, "Other");
+  assert.equal(win.minimised, true);
+});
+
+test("keys: right before every key stands the question which window has the keyboard, and between two letters nothing slow", () => {
+  for (const [way, question] of [["own", "AXMainWindow"], ["front", "AXFocusedWindow"]]) {
+    const { world, box, step } = frontDesk({ world: { calls: true } });
+    box.text = box.shown = "old";
+    const answer = step({ ways: [way], text: "hello", enter: true });
+    assert.equal(answer.left, true, `${way}: ${JSON.stringify(answer)}`);
+    const { calls } = world.state;
+    const keys = calls.flatMap((call, i) => (call.name === "CGEventPostToPid" && call.what === "down" ? [i] : []));
+    assert.equal(keys.length, 9, `${way}: Cmd, A, Backspace, five letters and Enter`);
+    for (const [n, key] of keys.entries()) {
+      const look = calls.slice(n ? keys[n - 1] + 1 : 0, key).filter(({ name }) => !["CFEqual", "CFRelease"].includes(name));
+      assert.deepEqual([look.at(-1).name, look.at(-1).what], ["AXUIElementCopyAttributeValue", question], `${way}, key ${n + 1}`);
+      assert.ok(look.some(({ name }) => name === "GetFrontProcess"), `${way}, key ${n + 1}: who is in front`);
+      if (n > 3 && n < 8) assert.ok(!look.some(({ name }) => name === "CGWindowListCopyWindowInfo"), `${way}, key ${n + 1}: no list of all windows`);
+    }
+  }
+});
+
+test("keys: a dialog that the program opens in the middle of the text gets none of its letters", () => {
+  for (const way of ["own", "front"]) {
+    const { world, code, box, step } = frontDesk({ world: { costs: COSTS } });
+    let dialog = null;
+    let letters = 0;
+    midText(world, box, () => {
+      letters = box.text.length;
+      dialog = world.window({ app: code, title: "Save as", front: way === "front", children: [el("field", { name: "Name", text: "a.txt" })] });
+      code.mainWindowNumber = dialog.number;
+      world.focus(dialog.children[0]);
+    });
+    const answer = step({ ways: [way], text: "m".repeat(200) });
+    assert.equal(answer.reason, "user_active", `${way}: ${JSON.stringify(answer)}`);
+    assert.equal(answer.detail, way === "own" ? "Another window of that program has the keyboard now." : "The target window lost the front.");
+    assert.ok(box.text.length <= letters + 1, `${way}: ${letters} letters, then ${box.text.length}`);
+    assert.ok(keysIn(world, (e) => e.node === dialog.children[0]) <= 1, way);
+  }
+});
+
+test("keys: the user is in the step's own window from the start and begins to type: our letters end there", () => {
+  const { world, box, step } = frontDesk({ world: { costs: COSTS } });
+  world.setFront(CODE);
+  let letters = null;
+  midText(world, box, () => {
+    letters = box.text.length;
+    for (let t = 0; t < 400; t += 40) world.after(t, () => world.userActs(null, { input: "key" }));
+  });
+  const answer = step({ ways: ["own"], text: "t".repeat(400) });
+  assert.equal(answer.reason, "user_active", JSON.stringify(answer));
+  assert.ok(letters !== null && box.text.length <= letters + 1, `${letters} letters, then ${box.text.length}`);
+});
+
+test("keys: a password field somewhere takes the keyboard in the middle of the text: no more letters", () => {
+  for (const way of ["own", "front"]) {
+    const { world, box, step } = frontDesk();
+    let letters = null;
+    midText(world, box, () => { letters = box.text.length; world.state.secureInput = true; });
+    const answer = step({ ways: [way], text: "u".repeat(200) });
+    assert.equal(answer.reason, "user_active", `${way}: ${JSON.stringify(answer)}`);
+    assert.equal(answer.detail, "A secure password field has the keyboard.", way);
+    assert.ok(letters !== null && box.text.length <= letters + 1, `${way}: ${letters} letters, then ${box.text.length}`);
+  }
+});
+
+test("keys: the user leaves, and the program pulls itself to the front again at once: it is over all the same", () => {
+  const count = { seen: 0, unseen: 0 };
+  // Making the events takes time too: so they can be gone at one look and back at the next.
+  const costs = { ...COSTS, CGEventCreateKeyboardEvent: 1 };
+  for (const click of [true, false]) for (let later = 0; later < 5; later += 1) for (let gap = 1; gap <= 14; gap += 1) {
+    const { world, box, step } = frontDesk({ world: { costs, calls: true } });
+    let letters = null;
+    midText(world, box, () => world.after(later, () => {
+      letters = box.text.length;
+      if (click) world.userActs(MAIL, { input: "click" });
+      else world.setFront(MAIL);
+      world.after(gap, () => world.setFront(CODE));
+    }));
+    const answer = step({ ways: ["front"], text: "v".repeat(60), enter: true });
+    const when = `${click ? "a click, " : ""}away for ${gap} ms, ${later} ms later`;
+    assert.notEqual(letters, null, when);
+    // One look that finds somebody else in front is enough, however soon ours is back. A click
+    // is known afterwards, too. Without one, and without a look in that time, nobody can know.
+    const seen = world.state.calls.some((call) => call.name === "GetFrontProcess" && call.what === MAIL);
+    count[seen ? "seen" : "unseen"] += 1;
+    if (seen || click) {
+      assert.equal(answer.reason, "user_active", `${when}: ${JSON.stringify(answer)}`);
+      assert.ok(box.text.length <= letters + 1, `${when}: ${letters} letters, then ${box.text.length}`);
+    } else assert.equal(answer.left, true, `${when}: ${JSON.stringify(answer)}`);
+  }
+  assert.ok(count.seen >= 40 && count.unseen >= 10, JSON.stringify(count));
+});
+
+test("the user comes while a field takes its time to get the keyboard: nobody waits on, and the reason is the user", () => {
+  const { world, box, step } = frontDesk({ world: { costs: COSTS } });
+  box.focusRefused = true;
+  world.after(400, () => world.userActs(MAIL, { input: "click" }));
+  const answer = step({ ways: ["front"], text: "hello" });
+  assert.equal(answer.reason, "user_active", JSON.stringify(answer));
+  assert.ok(answer.ms < 900, `it took ${answer.ms} ms`);
+  assert.equal(world.state.keys.length, 0);
+});
+
+test("keys: a program that stops answering in the middle of the text gets no more letters", () => {
+  for (const way of ["own", "front"]) {
+    const { world, code, box, step } = frontDesk();
+    let letters = 0;
+    midText(world, box, () => { letters = box.text.length; code.hung = true; });
+    const answer = step({ ways: [way], text: "p".repeat(200) });
+    assert.equal(answer.reason, "failed", `${way}: ${JSON.stringify(answer)}`);
+    assert.equal(answer.detail, HUNG_TEXT, way);
+    assert.equal(world.state.events.filter((e) => e.kind === "event-to-hung").length <= 2, true, way);
+    assert.equal(box.text.length, letters, way);
+  }
+});
+
+test("keys: a Mac without GetFrontProcess asks NSWorkspace, and the same rules hold", () => {
+  const world = { missing: ["GetFrontProcess"], costs: COSTS };
+  for (const way of ["own", "front"]) {
+    const typed = frontDesk({ world }).step({ ways: [way], enter: true });
+    assert.equal(typed.left, true, `${way}: ${JSON.stringify(typed)}`);
+  }
+  const gone = frontDesk({ world });
+  let letters = 0;
+  midText(gone.world, gone.box, () => { letters = gone.box.text.length; gone.world.userActs(MAIL); });
+  const answer = gone.step({ ways: ["front"], text: "r".repeat(200) });
+  assert.equal(answer.reason, "user_active", JSON.stringify(answer));
+  assert.equal(gone.world.frontPid(), MAIL);
+  assert.ok(gone.box.text.length <= letters + 1, `${letters} letters, then ${gone.box.text.length}`);
+});
+
+test("keys: a text too long for the step isn't begun, and the old words stay", () => {
+  for (const way of ["own", "front"]) {
+    const { world, box, step } = frontDesk();
+    box.text = box.shown = "my old words";
+    const answer = step({ ways: [way], text: "s".repeat(4000) });
+    assert.equal(answer.reason, "failed", `${way}: ${JSON.stringify(answer)}`);
+    assert.match(answer.detail, /^This text has 4000 letters, and only \d+ can be typed in the time of this step\. Nothing was typed\.$/, way);
+    assert.equal(answer.value, "my old words", way);
+    assert.equal(box.text, "my old words", way);
+    assert.equal(world.state.keys.length, 0, way);
+  }
+});
+
+test("keys: a line that wakes an IDE stands in front for about two seconds", () => {
+  const { world, step, stood } = frontDesk({ world: { costs: COSTS } });
+  const answer = step({ ways: ["front"], text: "w".repeat(150), enter: true });
+  assert.equal(answer.left, true, JSON.stringify(answer));
+  assert.equal(world.frontPid(), COVER);
+  assert.ok(stood(CODE) <= 2500, `it stood in front for ${stood(CODE)} ms`);
 });

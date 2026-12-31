@@ -59,7 +59,7 @@ test("plain half computes window-relative real-pixel places", () => {
   assert.deepEqual(plain.controlCenter({ place: [24, 120, 300, 32] }, window), { x: 274, y: 216 });
 });
 
-test("plain half plans supported keys and splits Unicode safely", () => {
+test("plain half plans supported keys and splits a text into its letters", () => {
   assert.deepEqual(plain.keyPlan("enter"), {
     key: "enter", code: 36, modifiers: [], flags: 0, printableChord: false,
   });
@@ -72,10 +72,14 @@ test("plain half plans supported keys and splits Unicode safely", () => {
   assert.equal(plain.keyPlan("mod+l").code, 37);
   assert.equal(plain.keyPlan("mod+q"), null);
   assert.equal(plain.keyPlan("enter+a"), null);
-  const chunks = plain.unicodeChunks("x".repeat(45) + "😀é");
-  assert.equal(chunks.join(""), "x".repeat(45) + "😀é");
-  assert.ok(chunks.every((chunk) => chunk.length <= 20));
-  assert.ok(chunks.every((chunk) => !/[\uD800-\uDBFF]$/.test(chunk)));
+  // One letter for each key, and an emoji is never cut in half.
+  assert.deepEqual(plain.textLetters("xé😀\n"), ["x", "é", "😀", "\n"]);
+  assert.deepEqual(plain.textLetters(""), []);
+  assert.deepEqual(plain.textLetters(null), []);
+  // 12 ms for each letter, and a second to read the field afterwards.
+  assert.equal(plain.lettersThatFit(1000), 0);
+  assert.equal(plain.lettersThatFit(9000), 666);
+  assert.equal(plain.lettersThatFit(-5), 0);
 });
 
 test("plain half places the pointer by elapsed time and follows the contract curve", () => {
@@ -159,6 +163,10 @@ test("agreement repairs: text and tick decisions use raw measured values", () =>
   assert.equal(plain.exactText("old result", "result"), false);
   assert.equal(plain.textChanged("before", "before after", "after"), true);
   assert.equal(plain.textChanged("before", "before", "after"), false);
+  assert.equal(plain.typeDid("old", "  new\u200b ", "new", true), true);
+  assert.equal(plain.typeDid("old", "old new", "new", true), false);
+  assert.equal(plain.typeDid("old", "old new", "new", false), true);
+  assert.equal(plain.typeDid("old", "old", "new", false), false);
   assert.equal(plain.tickValue(1), "on");
   assert.equal(plain.tickValue(0), "off");
   assert.equal(plain.tickValue(2), "mixed");
@@ -173,8 +181,13 @@ test("Mac bridge keeps native calls replaceable and uses no private frameworks",
   assert.match(source, /AXManualAccessibility/);
   assert.match(source, /CGEventPostToPid/);
   assert.match(source, /CGEventKeyboardSetUnicodeString/);
-  assert.match(source, /orderWindow\(1, Number\(window\.number\)\)/);
+  assert.match(source, /orderWindowRelativeTo\(1, Number\(window\.number\)\)/);
   assert.match(source, /screencapture/);
+  assert.match(source, /SLOW_SAY = "Reading this window took too long\."/);
+  assert.match(source, /HUNG_SAY = "This program doesn't respond\. Close it and open it again\."/);
+  assert.match(source, /function answersForName\(app\)/);
+  assert.match(source, /function jobDeadline\(job\)/);
+  assert.match(source, /Number\(job && job\.timeoutMs\)/);
   assert.doesNotMatch(source, /SkyLight|SLEventPostToPid|CGRequestScreenCaptureAccess|AXIsProcessTrustedWithOptions/);
 });
 
@@ -257,73 +270,78 @@ test("Mac status runs a pretend osascript on a non-Mac PC", async () => {
   assert.deepEqual(result, { ready: true, display: "mac", ways: ["direct", "own", "front"], missing: [] });
 });
 
+// Two programs with one window each: SkyWake lists only ordinary programs (policy 0), and behind
+// another window of its own program a window gets no keys. The cover sticks out on the right.
 const LIVE_FIXTURE = String.raw`
 ObjC.import("Foundation");
 ObjC.import("AppKit");
+ObjC.import("CoreGraphics");
 function run(argv) {
-  var outputPath = argv[0];
-  var movePath = argv[1];
-  var movedPath = argv[2];
-  var field;
-  var moved = false;
-  var fileManager = $.NSFileManager.defaultManager;
+  var which = argv[0], folder = argv[1], isCover = which === "cover";
+  var field, started = false, moved = false;
+  var files = $.NSFileManager.defaultManager;
+  function there(name) { return files.fileExistsAtPath(folder + "/" + name); }
+  function save(name, text) {
+    $.NSString.stringWithString(text).dataUsingEncoding($.NSUTF8StringEncoding).writeToFileAtomically(folder + "/" + name, true);
+  }
+  // A real click on the cover's title bar, as the user goes to another program.
+  function clickCover() {
+    var high = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
+    var point = $.CGPointMake(930, high - 160 - 400 - 12);
+    [$.kCGEventLeftMouseDown, $.kCGEventLeftMouseUp].forEach(function (type) {
+      $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), type, point, $.kCGMouseButtonLeft));
+    });
+  }
   ObjC.registerSubclass({
     name: "SkyWakeMacTestHandler",
     methods: {
       "buttonPressed:": {
         types: ["void", ["id"]],
-        implementation: function (sender) {
-          var text = field.stringValue;
-          var data = $.NSString.stringWithString(text).dataUsingEncoding($.NSUTF8StringEncoding);
-          data.writeToFileAtomically(outputPath, true);
-        }
+        implementation: function (sender) { save("sent.txt", ObjC.unwrap(field.stringValue)); }
       },
-      "moveFields:": {
+      "tick:": {
         types: ["void", ["id"]],
         implementation: function (timer) {
-          if (!moved && fileManager.fileExistsAtPath(movePath)) {
-            field.setFrame($.NSMakeRect(280, 300, 300, 28));
-            var data = $.NSString.stringWithString("moved").dataUsingEncoding($.NSUTF8StringEncoding);
-            data.writeToFileAtomically(movedPath, true);
-            moved = true;
-          }
+          if (isCover) return;
+          if (!moved && there("move")) { moved = true; field.setFrame($.NSMakeRect(280, 300, 300, 28)); save("moved", "moved"); }
+          if (!started && there("mid") && ObjC.unwrap(field.stringValue).length > 20) { started = true; clickCover(); save("went", String(ObjC.unwrap(field.stringValue).length)); }
         }
       }
     }
   });
   var handler = $["SkyWakeMacTestHandler"].alloc.init;
   var app = $.NSApplication.sharedApplication;
-  app.setActivationPolicy(1);
-  var target = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(80, 100, 720, 520), 15, 2, false);
-  target.setTitle("SkyWake Mac test target");
-  target.setReleasedWhenClosed(false);
-  field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(40, 300, 300, 28));
+  app.setActivationPolicy(0);
+  var place = isCover ? $.NSMakeRect(400, 160, 600, 400) : $.NSMakeRect(80, 100, 720, 520);
+  var window = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(place, 15, 2, false);
+  window.setTitle("SkyWake Mac test " + which);
+  window.setReleasedWhenClosed(false);
+  field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(isCover ? 420 : 40, 300, isCover ? 160 : 300, 28));
   field.setBezeled(true);
   field.setDrawsBackground(true);
   field.setEditable(true);
   field.setSelectable(true);
-  field.setPlaceholderString("Ask anything");
-  field.setAccessibilityLabel("Ask anything");
-  target.contentView.addSubview(field);
-  var password = $.NSSecureTextField.alloc.initWithFrame($.NSMakeRect(40, 240, 300, 28));
-  password.setPlaceholderString("Password");
-  password.setAccessibilityLabel("Password");
-  target.contentView.addSubview(password);
-  var button = $.NSButton.alloc.initWithFrame($.NSMakeRect(40, 180, 110, 32));
-  button.setTitle("Send");
-  button.setBezelStyle($.NSRoundedBezelStyle);
-  button.setTarget(handler);
-  button.setAction("buttonPressed:");
-  button.setAccessibilityLabel("Send");
-  target.contentView.addSubview(button);
-  var cover = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(140, 160, 600, 400), 15, 2, false);
-  cover.setTitle("SkyWake Mac test cover");
-  cover.setReleasedWhenClosed(false);
-  cover.makeKeyAndOrderFront(null);
-  target.orderFrontRegardless();
-  cover.makeKeyAndOrderFront(null);
-  $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(0.1, handler, "moveFields:", null, true);
+  field.setPlaceholderString(isCover ? "The user's own words" : "Ask anything");
+  field.setAccessibilityLabel(isCover ? "The user's own words" : "Ask anything");
+  window.contentView.addSubview(field);
+  if (!isCover) {
+    var password = $.NSSecureTextField.alloc.initWithFrame($.NSMakeRect(40, 240, 300, 28));
+    password.setPlaceholderString("Password");
+    password.setAccessibilityLabel("Password");
+    window.contentView.addSubview(password);
+    var button = $.NSButton.alloc.initWithFrame($.NSMakeRect(40, 180, 110, 32));
+    button.setTitle("Send");
+    button.setBezelStyle($.NSRoundedBezelStyle);
+    button.setTarget(handler);
+    button.setAction("buttonPressed:");
+    button.setAccessibilityLabel("Send");
+    window.contentView.addSubview(button);
+  }
   app.finishLaunching;
+  window.makeKeyAndOrderFront(null);
+  if (isCover) window.makeFirstResponder(field);
+  app.activateIgnoringOtherApps(true);
+  $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(0.02, handler, "tick:", null, true);
   var ready = $.NSString.stringWithString("READY\n").dataUsingEncoding($.NSUTF8StringEncoding);
   $.NSFileHandle.fileHandleWithStandardOutput.writeData(ready);
   app.run;
@@ -373,35 +391,77 @@ const LIVE_POINTER = {
   press: { ms: 100 }, ripple: { ms: 250 }, rest: { ms: 100 }, fade: { ms: 120 },
 };
 
-test("live Mac fixture types and clicks behind a cover, hides secrets, detects change and Stop", {
+const LIVE = {
   skip: process.platform !== "darwin" || process.env.SKYWAKE_LIVE !== "1"
     ? "requires macOS with SKYWAKE_LIVE=1 and Accessibility permission" : false,
   timeout: 60000,
-}, async () => {
+};
+
+// The two test programs and the helper. The cover comes last, so the user is there.
+async function liveDesk(job) {
   const directory = await mkdtemp(join(tmpdir(), "skywake-mac-"));
-  const output = join(directory, "sent.txt");
-  const move = join(directory, "move");
-  const moved = join(directory, "moved");
-  const stop = join(directory, "stop");
-  const picture = join(directory, "pointer.png");
   const fixturePath = join(directory, "fixture.js");
   await writeFile(fixturePath, LIVE_FIXTURE);
-  const fixture = startJxa(fixturePath, [output, move, moved]);
+  const fixtures = [];
   let helper = null;
   try {
-    await waitForReady(fixture.child);
+    for (const which of ["target", "cover"]) {
+      const fixture = startJxa(fixturePath, [which, directory]);
+      fixtures.push(fixture);
+      await waitForReady(fixture.child).catch((error) => { throw new Error(`${which}: ${error.message} ${fixture.stderr()}`); });
+    }
     helper = startJxa(new URL("../lib/skywake/mac/skywake.js", import.meta.url).pathname);
     const next = answerLines(helper.child);
-    const call = async (job) => {
-      helper.child.stdin.write(JSON.stringify(job) + "\n");
+    const call = async (order) => {
+      helper.child.stdin.write(JSON.stringify(order) + "\n");
       return next();
     };
-    const listed = await call({ v: 2, id: 1, mode: "windows" });
+    let listed = null, target = null, cover = null;
+    for (let round = 0; round < 20 && !cover?.inFront; round += 1) {
+      if (round) await new Promise((resolve) => setTimeout(resolve, 250));
+      listed = await call({ v: 2, id: 1, mode: "windows" });
+      target = listed.windows?.find((item) => item.title === "SkyWake Mac test target");
+      cover = listed.windows?.find((item) => item.title === "SkyWake Mac test cover");
+    }
     assert.equal(listed.ok, true, helper.stderr());
-    const target = listed.windows.find((item) => item.title === "SkyWake Mac test target");
-    const cover = listed.windows.find((item) => item.title === "SkyWake Mac test cover");
-    assert.ok(target && cover, "fixture windows were listed");
+    assert.ok(target && cover, "fixture windows were listed: " + JSON.stringify(listed.windows?.map((item) => item.title)));
     assert.equal(cover.inFront, true);
+    await job({ directory, helper, call, target, cover });
+  } finally {
+    if (helper && helper.child.exitCode === null) helper.child.kill();
+    for (const fixture of fixtures) if (fixture.child.exitCode === null) fixture.child.kill();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+// The one question that no pretend Mac can answer: where do real letters land?
+test("live Mac: the user clicks into another program in the middle of a long text, and no letter of ours lands there", LIVE, async () => {
+  await liveDesk(async ({ directory, helper, call, target, cover }) => {
+    const field = async (window, name) => (await call({ v: 2, id: 2, mode: "look", window, most: 50, hidden: true }))
+      .controls?.find((item) => item.role === "field" && item.name === name);
+    const box = await field(target.window, "Ask anything");
+    assert.ok(box, "the target's field was listed");
+    await writeFile(join(directory, "mid"), "mid"); // from the 21st letter on, the click comes
+    const text = "x".repeat(400);
+    const step = await call({
+      v: 2, id: 3, mode: "step", window: target.window, do: "type", control: box,
+      text, clear: true, enter: true, ways: ["front"], quietMs: 1, waitQuietMs: 2000, seeMs: 2500, timeoutMs: 20000,
+    });
+    const went = await readFile(join(directory, "went"), "utf8").catch(() => "never");
+    const own = await field(target.window, "Ask anything"), other = await field(cover.window, "The user's own words");
+    console.log(`live: the user went away at ${went} letters, ${String(own?.value ?? "").length} stand in the field, in the other program: ${JSON.stringify(other?.value ?? null)}`);
+    assert.notEqual(went, "never", `the click never came: ${JSON.stringify(step).slice(0, 300)} ${helper.stderr()}`);
+    assert.deepEqual([step.ok, step.reason, step.did], [false, "user_active", false], JSON.stringify(step).slice(0, 300) + helper.stderr());
+    assert.equal(String(other?.value ?? ""), "", "no letter of ours in the other program");
+    assert.ok(String(own?.value ?? "").length < text.length, "the text ended there");
+    const front = (await call({ v: 2, id: 4, mode: "windows" })).windows.find((item) => item.inFront);
+    assert.equal(front?.window, cover.window, "the user stays where they went");
+  });
+});
+
+test("live Mac fixture types and clicks behind a cover, hides secrets, detects change and Stop", LIVE, async () => {
+  await liveDesk(async ({ directory, helper, call, target, cover }) => {
+    const [output, move, moved, stop, picture] = ["sent.txt", "move", "moved", "stop", "pointer.png"].map((name) => join(directory, name));
 
     const looked = await call({ v: 2, id: 2, mode: "look", window: target.window, most: 50, hidden: true });
     assert.equal(looked.ok, true, looked.detail + helper.stderr());
@@ -410,6 +470,16 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
     const button = looked.controls.find((item) => item.role === "button" && item.name === "Send");
     assert.ok(field && password && button, JSON.stringify(looked.controls));
     assert.equal(password.value, null);
+    // SW20-25: what does an EMPTY field of this real test window answer for AXValue? "" is a real
+    // empty string (the look gives ""); null is "no value / kCFNull / an error" (the look gives
+    // null, an unread box, and no chat box on a Mac could ever be typed into).
+    const emptyAnswer = field.value;
+    console.log("SW20-25 live: the EMPTY field answered AXValue as " + (emptyAnswer === ""
+      ? '"" (a real empty string: readable)'
+      : emptyAnswer === null
+        ? "NO VALUE (kCFNull or an error): an empty chat box would look unreadable on this Mac!"
+        : JSON.stringify(emptyAnswer)));
+    assert.equal(emptyAnswer === "" || emptyAnswer === null, true, "an empty field answers \"\" or nothing: " + JSON.stringify(emptyAnswer));
 
     const text = "SkyWake live ✅";
     const typed = await call({
@@ -469,9 +539,18 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
     helper.child.stdin.end();
     const [helperCode] = await once(helper.child, "exit");
     assert.equal(helperCode, 0, helper.stderr());
-  } finally {
-    if (helper && helper.child.exitCode === null) helper.child.kill();
-    if (fixture.child.exitCode === null) fixture.child.kill();
-    await rm(directory, { recursive: true, force: true });
-  }
+  });
+});
+
+test("hint rule: the field's own hint, or control.hint of the step; white space and zero-width ends don't count", () => {
+  assert.equal(plain.hintText(" \uFEFF\nGrey words\u200b "), "Grey words");
+  assert.equal(plain.hintFor({ hint: "" }, { control: { hint: "Grey words" } }), "Grey words");
+  assert.equal(plain.hintFor({ hint: "\uFEFF \n" }, { control: { hint: "Grey words" } }), "Grey words");
+  assert.equal(plain.hintFor({ hint: "Own hint" }, { control: { hint: "Grey words" } }), "Own hint");
+  assert.equal(plain.hintFor({ hint: "" }, { control: {} }), "");
+  assert.equal(plain.shownValue("Grey words", "\uFEFF\nGrey words\n"), "");
+  assert.equal(plain.shownValue("\uFEFFGrey words\u200b", "Grey words"), "");
+  assert.equal(plain.shownValue("Grey words", "Grey words more"), "Grey words more");
+  assert.equal(plain.shownValue("", "anything"), "anything");
+  assert.equal(plain.shownValue(" \uFEFF ", "\uFEFF\n"), "\uFEFF\n", "ends alone are no hint");
 });
