@@ -1069,6 +1069,7 @@ namespace SkyWake
       public bool OursCame { get { lock (gate) return oursCame; } }
       public bool UserIn { get { lock (gate) return userIn; } }
       public bool UserMoved { get { lock (gate) return userMoved; } }
+      public IntPtr UserWindow { get { lock (gate) return user; } }
       public void KeepFront(bool on) { lock (gate) { keepFront = on; if (on) userMoved = false; } }
       // An Enter, a click or a key went out just now.
       public void Sent() { lock (gate) sentAt = DateTime.UtcNow; }
@@ -1201,7 +1202,8 @@ namespace SkyWake
           lock (gate) { if (theirs) return false; last = user; }
           if (Native.GetForegroundWindow() != IntPtr.Zero && !ours) return true;
           if (!IsThere(last)) return false;
-          if (!ours && i >= 3) Native.Activate(last);
+          // Ours is still in front: put the user's window back. The old path only did that when ours had already left.
+          if (ours || i >= 3) Native.Activate(last);
           Thread.Sleep(35);
         }
         return false;
@@ -3975,6 +3977,11 @@ namespace SkyWake
       }
       guard.WatchQuiet(2000, 8000);
       guard.GiveBack();
+      // If ours is still in front, Activate may have failed. Put it behind the user's window without taking the front.
+      IntPtr back = guard.UserWindow;
+      if (back != IntPtr.Zero && Native.GetForegroundWindow() == found && Native.IsWindow(back))
+        Native.SetWindowPos(found, back, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+      else if (!AlwaysOnTop(found)) PutBehindFront(found);
       uint fpid; Native.GetWindowThreadProcessId(found, out fpid);
       Dictionary<string, object> ok = Ok(id);
       ok["window"] = Token(found, fpid);

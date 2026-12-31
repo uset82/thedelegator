@@ -349,6 +349,8 @@ test("SW20-30 windows: Store apps start by AppsFolder id, no window is window_cl
   assert.match(cs, /Fail\(id, "window_closed", "The program started, but no window of it appeared."\)/);
   assert.doesNotMatch(cs, /Program started but no window appeared in time/);
   assert.match(cs, /guard\.WatchQuiet\(2000, 8000\)/);
+  assert.match(cs, /if \(ours \|\| i >= 3\) Native\.Activate\(last\);/);
+  assert.match(cs, /Native\.SetWindowPos\(found, back, 0, 0, 0, 0, SwpNoMove \| SwpNoSize \| SwpNoActivate\);/);
   assert.doesNotMatch(cs, /AddSeconds\(2\)/);
   assert.match(cs, /if \(came\) \{ oursCame = true; oursCameAt = DateTime\.UtcNow; \}/);
   // No new window, but the program already has one: name it with started false.
