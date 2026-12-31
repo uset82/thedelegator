@@ -828,7 +828,7 @@ describe("waking an IDE", { concurrency: true }, () => {
   });
 
   test("for the front it waits while the user goes on working, and looks again before each try", async () => {
-    const busy = { ok: false, reason: "user_active", detail: "No pause in time.", frontStayed: true };
+    const busy = { ok: false, way: "front", reason: "user_active", detail: "No pause in time.", frontStayed: true };
     const working = async (answers, meanwhile = () => {}) => {
       const world = desktop([chat()], { answer: (job) => (job.do === "type" && job.text && answers.length ? (meanwhile(world), answers.shift()) : null) });
       world.helper.status = { ways: ["front"] };
@@ -1365,8 +1365,36 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
         assert.deepEqual([r.reason, typed, box.value, world.steps("type").length], [end, 1, begun, 1], `${reason}: “${begun}” stays in this chat too`);
         assert.deepEqual(JSON.parse(readFileSync(lineFile(world.ctx, "codex"), "utf8")).rests, [], reason);
       }
-      const { box } = await during(reason, (doc, field) => (field.value = "[TheD"), ["own"]);
-      assert.equal(box.value, "", `${reason}: ours is taken back`);
+    }
+  });
+
+  test("a line that was cut off is ours, also at the next wake. One that the hands refused never was", async () => {
+    const line = buildSafeWakeText("codex");
+    for (const begun of ["[TheD", line.slice(0, 40), line.slice(0, -1)]) {
+      for (const [says, next] of [
+        [{ reason: "user_active", way: "own" }, "sent"], // they came while it was typed
+        [{ reason: "user_active", way: "front", gaveBack: true }, "sent"],
+        [{ reason: "stopped", way: "own" }, "sent"],
+        [{ reason: "user_active" }, "draft_waiting"], // they were there already
+        [{ reason: "user_active", way: "front" }, "draft_waiting"], // no pause, so its window never came to the front
+        [{ reason: "changed" }, "draft_waiting"],
+        [{ reason: "not_in_front", way: "front" }, "draft_waiting"],
+      ]) {
+        const win = codexWith("Repair the shop log");
+        const box = win.controls.at(-1);
+        const about = `${JSON.stringify(says)}: “${begun}”`;
+        let here = true;
+        // While the user is in that window, the hands take nothing back either.
+        const world = desktop([win], { answer: (job) => (here && job.do === "type" ? ((box.value = begun), { ok: false, did: false, frontStayed: true, detail: "The user is there.", ...says }) : null) });
+        world.helper.status = { ways: [says.way ?? "own"] };
+        await flyCodex(world, ["Repair the shop log"]);
+        assert.deepEqual([box.value, world.steps("type").filter((j) => j.text).length], [begun, 1], about);
+        const kept = JSON.parse(readFileSync(lineFile(world.ctx, "codex"), "utf8"));
+        if (next === "draft_waiting") assert.deepEqual([kept.lines, kept.rests, world.steps("type").length], [[], [], 1], `${about}: nothing of it is remembered`);
+        here = false;
+        const r = await skywakeFly(world.ctx, { agent: "codex", ide: "codex" });
+        assert.deepEqual([r.reason ?? "sent", box.value, world.sent], next === "sent" ? ["sent", "", [line]] : [next, begun, []], `${about}: at the next wake`);
+      }
     }
   });
 
