@@ -15,6 +15,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
+import { reassignTask } from "../lib/recovery.mjs";
 import {
   assertIntegrationAuthority,
   previewIntegration,
@@ -128,6 +129,41 @@ test("TD-08: three accepted tasks sharing one commit produce one verified develo
   // Wrong project root is rejected.
   const other = makeProject(t);
   assert.throws(() => pushVerifiedCandidate(ctx, { agent: "linus", repoRoot: other.root, candidateRef: sharedSha }), /Project root mismatch/);
+});
+
+test("TD-08: a task that changed hands does not block a push of its accepted work", (t) => {
+  const manifest = structuredClone(TEAM);
+  manifest.agents.zcode = { role: "builder", branch: "main", owns: ["zcode/**"], title: "Builds zcode stuff" };
+  const { bare, project, mainSha, ctx } = makeRepoWithBareRemote(t, { manifest });
+  changeTeam({ ...ctx, change: { lead: "linus", reviewer: "grace" } });
+  setIntegrationTarget(ctx, { branch: "develop", via: "page" });
+
+  project.write("pages/a.js", "export const a = 2;\n");
+  git(project.root, "add", "pages/a.js");
+  git(project.root, "commit", "-qm", "feat: shared multi-task commit");
+  const sharedSha = git(project.root, "rev-parse", "HEAD");
+
+  // Task assigned to ada, delivered on sharedSha, accepted by grace.
+  assignTask({ ...ctx, manifest: loadTeam(ctx), sender: "linus", receiver: "ada", taskId: "CH2.HANDOFF", reviewer: "grace", content: "Build handoff task" });
+  deliverAssignment({ ...ctx, manifest: loadTeam(ctx), agent: "ada", taskId: "CH2.HANDOFF", sha: sharedSha, cwd: project.root, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, manifest: loadTeam(ctx), sender: "grace", taskId: "CH2.HANDOFF", agent: "ada", verdict: "accepted", checked: { tool: "node --test", source: sharedSha.slice(0, 7), result: "green" } });
+
+  // Task changes hands: ada → zcode. zcode's new assignment has no delivery yet.
+  const reassigned = reassignTask({ ...ctx, manifest: loadTeam(ctx), taskId: "CH2.HANDOFF", fromAgent: "ada", toAgent: "zcode", by: "human", approved: true });
+  assert.equal(reassigned.reassigned, true);
+  assert.equal(reassigned.fromAgent, "ada");
+  assert.equal(reassigned.toAgent, "zcode");
+
+  // Pushing the accepted commit must not be blocked by zcode's unreviewed new assignment.
+  const preview = previewIntegration(ctx, { candidateRef: sharedSha });
+  assert.equal(preview.readyToPush, true);
+  assert.equal(preview.blockers.length, 0, `unexpected blockers: ${JSON.stringify(preview.blockers)}`);
+
+  const pushed = pushVerifiedCandidate(ctx, { agent: "linus", candidateRef: sharedSha, expectedRemoteSha: null });
+  assert.equal(pushed.branch, "develop");
+  assert.equal(pushed.observedRemoteSha, sharedSha);
+  assert.equal(git(bare, "rev-parse", "refs/heads/develop"), sharedSha);
+  assert.equal(git(bare, "rev-parse", "refs/heads/main"), mainSha);
 });
 
 test("TD-08: interrupted push checks remote before retrying, and unexpected remote drift stops safely", (t) => {
