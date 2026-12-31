@@ -1255,6 +1255,106 @@ def _user_active(win, job):
     return {"ok": False, "reason": "user_active", "detail": "You are working in that window. Nothing was touched."}
 
 
+def _in_front():
+    """The window id that has the user's keyboard right now, or None.
+
+    Read from _NET_CLIENT_LIST_STACKING of the root window; walk up from
+    _core_focus_id() through parents until an id is in that list. 0, 1 or
+    the root window: None. Any error: None. Don't use _window_of or
+    list_windows() - they are too slow for 25 times a second.
+    """
+    try:
+        d = dpy()
+        atoms = xatoms()
+        root = d.screen().root
+        st = xprop(root, atoms["_NET_CLIENT_LIST_STACKING"])
+        stack = set(int(x) for x in st) if st is not None else set()
+        root_id = int(root.id)
+        f = _core_focus_id()
+        if f in (0, 1) or f == root_id:
+            return None
+        w = d.create_resource_object("window", f)
+        for _ in range(16):
+            wid = int(w.id)
+            if wid in stack:
+                return wid
+            tree = w.query_tree()
+            parent = tree.parent
+            if parent is None or int(parent.id) == root_id:
+                return None
+            w = d.create_resource_object("window", int(parent.id))
+        return None
+    except Exception:
+        return None
+
+
+class _FrontGuard:
+    """Watch where the user is while a step runs, every 40 ms.
+
+    `user` is the window where the user is. `mine(id)` tells whether a
+    window belongs to the step. Has `jumped`, `came` and `hold`, all False
+    at the start. `end(stay)` stops the thread after `stay` seconds.
+    """
+
+    def __init__(self, job, user, mine):
+        self.job = job
+        self.user = user
+        self.mine = mine
+        self.jumped = False
+        self.came = False
+        self.hold = False
+        self.hand = 0.0
+        self._stop = threading.Event()
+        self._dpy = None
+        self._thread = threading.Thread(target=self._look, daemon=True)
+        self._thread.start()
+
+    def _look(self):
+        try:
+            from Xlib import display as xdisplay
+            self._dpy = xdisplay.Display()
+            root = self._dpy.screen().root
+            while not self._stop.is_set():
+                try:
+                    mask = root.query_pointer().mask
+                    if mask & (0x100 | 0x400 | 0x8 | 0x40):
+                        self.hand = time.monotonic()
+                    front = _in_front()
+                    if front is None or self.came:
+                        self._stop.wait(0.04)
+                        continue
+                    if not self.mine(front):
+                        self.user = front
+                    elif time.monotonic() - self.hand < 0.7:
+                        self.came = True
+                    elif not self.hold:
+                        self.jumped = True
+                        if self.user:
+                            _ask_active(self.user)
+                except Exception:
+                    pass
+                self._stop.wait(0.04)
+        finally:
+            if self._dpy is not None:
+                try:
+                    self._dpy.close()
+                except Exception:
+                    pass
+            conn = getattr(_DPY, "conn", None)
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                _DPY.conn = None
+
+    def end(self, stay):
+        if stay and stay > 0:
+            time.sleep(stay)
+        self._stop.set()
+        self._thread.join(1.0)
+
+
 def _given_up(job=None, win=None):
     """The worker was given up (or its deadline passed): say why, and send nothing more.
     HUNG_SAY only when the program does not answer for its name; otherwise too slow."""
@@ -1796,6 +1896,14 @@ def _title_of(wid):
         return "that window"
 
 
+def _above(stack, a, b):
+    """Does window a stand above window b (more in front) in the stacking list?"""
+    try:
+        return int(a) in stack and int(b) in stack and stack.index(int(a)) > stack.index(int(b))
+    except Exception:
+        return False
+
+
 def _front_detail(post, pre, target):
     """The title-bar marker moved to the target while focus and order stayed."""
     try:
@@ -2034,7 +2142,8 @@ def step_own(job, win, old, obj):
     pre = _snapshot()
     pre["user"] = _window_of(pre["focus"])
     pre["in_target"] = pre["user"] == wid
-    state = {"result": None, "took": False, "clicked": False}
+    state = {"result": None, "clicked": False}
+    guard = job.get("_guard")
 
     def gave_up():
         state["result"] = {"ok": False, "reason": "failed", "did": False, "detail": _took_too_long_say(win)}
@@ -2074,7 +2183,7 @@ def step_own(job, win, old, obj):
                         focused = True
                         break
                     time.sleep(0.06)
-                if focused and not pre["in_target"] and _core_focus_id() != pre["focus"]:
+                if focused and not (guard.came if guard else False) and _core_focus_id() != pre["focus"]:
                     _set_input_focus(pre["focus"] if pre.get("focus") not in (0, 1) else pre["user"])
                     time.sleep(0.12)
                     cur = _resolve(old["id"])
@@ -2099,8 +2208,7 @@ def step_own(job, win, old, obj):
             if clear:
                 # Select all, delete, and see that the field is empty before the
                 # first letter (docs/skywake.md, clear: true).
-                if not pre["in_target"] and _focus_in(wid):
-                    state["took"] = True
+                if guard.came if guard else False:
                     state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": _shown_of(obj, before)}
                     return _own_finish(job, win, pre, state, o)
                 if _abandoned(job):
@@ -2132,8 +2240,7 @@ def step_own(job, win, old, obj):
                     return _own_finish(job, win, pre, state, o)
                 if _abandoned(job):
                     return gave_up()
-                if not pre["in_target"] and _focus_in(wid):
-                    state["took"] = True
+                if guard.came if guard else False:
                     state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": _shown_of(obj, before)}
                     return _own_finish(job, win, pre, state, o)
                 cur = _resolve(old["id"])
@@ -2164,8 +2271,7 @@ def step_own(job, win, old, obj):
             if job.get("enter") and did and not _stop(job):
                 if _abandoned(job):
                     return gave_up()
-                if not pre["in_target"] and _focus_in(wid):
-                    state["took"] = True
+                if guard.came if guard else False:
                     state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": _shown_of(cur, seen)}
                     return _own_finish(job, win, pre, state, o)
                 cur = _resolve(old["id"])
@@ -2206,7 +2312,8 @@ def step_own(job, win, old, obj):
             _may_have_sent(job)
             o.click(sx, sy)
             time.sleep(0.25)
-            if _snapshot()["stack"] != pre["stack"]:
+            now_user = guard.user if guard else pre.get("user")
+            if now_user and now_user != wid and _above(_snapshot()["stack"], wid, now_user) and not _above(pre["stack"], wid, now_user):
                 state["raised"] = True
             cur = _resolve(old["id"])
             if cur is None:
@@ -2247,7 +2354,7 @@ def step_own(job, win, old, obj):
                             focused = True
                             break
                         time.sleep(0.06)
-                    if focused and not pre["in_target"] and _core_focus_id() != pre["focus"]:
+                    if focused and not (guard.came if guard else False) and _core_focus_id() != pre["focus"]:
                         _set_input_focus(pre["focus"] if pre.get("focus") not in (0, 1) else pre["user"])
                         time.sleep(0.12)
                         cur = _resolve(old["id"])
@@ -2266,8 +2373,7 @@ def step_own(job, win, old, obj):
             if _stop(job):
                 state["result"] = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped."}
                 return _own_finish(job, win, pre, state, o)
-            if not pre["in_target"] and _focus_in(wid):
-                state["took"] = True
+            if guard.came if guard else False:
                 state["result"] = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
                 return _own_finish(job, win, pre, state, o)
             if _abandoned(job):
@@ -2318,6 +2424,9 @@ def step_own(job, win, old, obj):
 def _own_finish(job, win, pre, state, o):
     """Remove the master, put the user's focus back if it was lost, measure frontStayed."""
     target = _x_window_id(win["window"])
+    guard = job.get("_guard")
+    user = guard.user if guard else pre.get("user")
+    came = guard.came if guard else False
     only = state.get("_master")
     if only is not None:
         # Only the pair this step made: an abandoned earlier worker that never
@@ -2333,41 +2442,44 @@ def _own_finish(job, win, pre, state, o):
     # target (our master never changes the core focus a normal connection sees).
     # If it is lost (PointerRoot/None) or still on the target after the master
     # is gone, put it back: _NET_ACTIVE_WINDOW first, XSetInputFocus second.
-    if pre.get("user") and not state.get("took") and post_user != pre["user"]:
+    if user and not came and post_user != user:
         if post_user is None or post_user == target:
-            _ask_active(pre["user"])
+            _ask_active(user)
             end = time.monotonic() + 0.35
-            while time.monotonic() < end and _window_of(_core_focus_id()) != pre["user"]:
+            while time.monotonic() < end and _window_of(_core_focus_id()) != user:
                 time.sleep(0.04)
             post = _snapshot()
             post_user = _window_of(post["focus"])
-            if post_user != pre["user"]:
-                _set_input_focus(pre["focus"] if pre.get("focus") not in (0, 1) else pre["user"])
+            if post_user != user:
+                _set_input_focus(pre["focus"] if pre.get("focus") not in (0, 1) else user)
                 time.sleep(0.12)
                 post = _snapshot()
                 post_user = _window_of(post["focus"])
             extra.append("The keyboard focus was put back into the user's window.")
         # else: the user went to another window; touch nothing.
     stack_same = post["stack"] == pre["stack"]
-    raised = bool(state.get("raised")) or not stack_same
-    if not stack_same and pre.get("user") and not state.get("took") and pre["user"] != target:
+    # "Raised" means the step's window now stands above the user's window and
+    # didn't before - not just that the stacking order changed in any way.
+    raised = bool(state.get("raised")) or (user and user != target and _above(post["stack"], target, user) and not _above(pre["stack"], target, user))
+    if raised and user and user != target and not came:
         # A click with the second pointer raised the target: put it below the
         # user's window again (XConfigureWindow, sibling user's frame, Below).
-        if _lower_below(target, pre["user"]):
+        if _lower_below(target, user):
             extra.append("The window was raised during the step; it was put back below the user's window.")
             time.sleep(0.1)
             post = _snapshot()
             stack_same = post["stack"] == pre["stack"]
     if raised and stack_same and not any("was raised during the step" in e for e in extra):
         extra.append("The window was raised during the step; the user's window is in front again.")
-    focus_stayed = (post_user == pre.get("user")) if pre.get("user") else True
-    if state.get("took"):
-        focus_stayed = False
+    # frontStayed: true if the user came. Otherwise false only if the step's
+    # window was raised or is still in front.
+    if came:
+        front_stayed = True
         extra.append("The user came into that window during the step.")
-    # A click that raised the target changed the front during the step; it is
-    # put back at once, but the answer still says frontStayed false (condition 4).
-    front_stayed = bool(focus_stayed and stack_same and not raised)
-    if front_stayed:
+    else:
+        still_front = post_user == target or _in_front() == target
+        front_stayed = bool(not raised and not still_front)
+    if front_stayed and not came:
         marker = _front_detail(post, pre, target)
         if marker:
             extra.append(marker)
@@ -3056,45 +3168,77 @@ def _handle_step(job):
             return base
         _OVERLAY.press()
         time.sleep(0.12)
-    ways = job.get("ways") or (["direct", "own", "front"] if status()["display"] == "x11" else ["direct", "front"])
+    disp = status()["display"]
+    ways = job.get("ways") or (["direct", "own", "front"] if disp == "x11" else ["direct", "front"])
     job["_sent"] = False
     starts = time.monotonic()
-    last = None
-    for way in ways:
-        if _stop(job):
-            base.update({"ok": False, "reason": "stopped", "detail": "It was stopped."})
+    target_wid = _x_window_id(win["window"])
+
+    def mine(w):
+        if w == target_wid:
+            return True
+        if disp != "x11":
+            return False
+        try:
+            d = dpy()
+            wobj = d.create_resource_object("window", w)
+            trans = wobj.get_wm_transient_for()
+            return trans is not None and int(trans.id) == target_wid
+        except Exception:
+            return False
+
+    def _try_ways():
+        last = None
+        for way in ways:
+            if _stop(job):
+                base.update({"ok": False, "reason": "stopped", "detail": "It was stopped."})
+                return base
+            if _abandoned(job):
+                base.update(_given_up(job, win))
+                return base
+            if way == "direct":
+                r = step_direct(job, win, cur, obj)
+            elif way == "own" and status()["display"] == "x11":
+                r = step_own(job, win, cur, obj)
+            elif way == "front":
+                r = step_front(job, win, cur, obj)
+            else:
+                continue
+            last = r
+            r["flew"] = bool(flew)
+            if at is not None:
+                r["at"] = at
+            r["ms"] = int((time.monotonic() - starts) * 1000)
+            if r.get("ok") and r.get("did"):
+                return r
+            if r.get("ok") and mode == "fly":
+                return r
+            if job.get("_sent"):
+                return r
+        if last is None:
+            base.update({"ok": False, "reason": "no_way", "detail": "No way to do that step is available on this Linux PC."})
             return base
-        if _abandoned(job):
-            base.update(_given_up(job, win))
-            return base
-        if way == "direct":
-            r = step_direct(job, win, cur, obj)
-        elif way == "own" and status()["display"] == "x11":
-            r = step_own(job, win, cur, obj)
-        elif way == "front":
-            r = step_front(job, win, cur, obj)
-        else:
-            continue
-        last = r
-        r["flew"] = bool(flew)
-        if at is not None:
-            r["at"] = at
-        r["ms"] = int((time.monotonic() - starts) * 1000)
-        if r.get("ok") and r.get("did"):
-            return r
-        if r.get("ok") and mode == "fly":
-            return r
-        if job.get("_sent"):
-            # A key, a click, some text or a scroll may have reached the
-            # program through this way. A second way could send it twice, so
-            # this answer stands (docs/skywake.md).
-            return r
-    if last is None:
-        base.update({"ok": False, "reason": "no_way", "detail": "No way to do that step is available on this Linux PC."})
-        return base
-    last.setdefault("v", 2)
-    last.setdefault("id", job.get("id"))
-    return last
+        last.setdefault("v", 2)
+        last.setdefault("id", job.get("id"))
+        return last
+
+    user_now = _in_front()
+    if disp != "x11" or (user_now is not None and mine(user_now)):
+        r = _try_ways()
+        guard = None
+    else:
+        guard = _FrontGuard(job, user_now, mine)
+        job["_guard"] = guard
+        try:
+            r = _try_ways()
+        finally:
+            stay = 1.0 if job.get("_sent") and any(w in ("own", "direct") for w in ways) else 0
+            guard.end(stay)
+
+    if guard is not None and r.get("way") != "front":
+        r["frontStayed"] = bool(r.get("frontStayed", True) and not guard.jumped)
+
+    return r
 
 
 def step_front(job, win, old, obj):
@@ -3137,13 +3281,17 @@ def step_front(job, win, old, obj):
         if time.monotonic() >= end_wait:
             return _answer(job, {"ok": False, "reason": "user_active", "detail": "You are working at the keyboard or mouse. Nothing was touched."}, base)
         time.sleep(0.08)
-    previous = _active_window()
+    previous = _in_front()
+    guard = job.get("_guard")
     for round_no in range(3):
         if _abandoned(job):
             return given_up_out()
+        if guard:
+            guard.hold = True
         _set_active(wid)
         time.sleep(0.35)
-        if _active_window() == wid:
+        front = _in_front()
+        if front == wid or (guard and guard.came):
             break
     else:
         return _answer(job, {"ok": False, "reason": "not_in_front", "detail": "The system kept the window in the background."}, base)
@@ -3230,7 +3378,7 @@ def step_front(job, win, old, obj):
                     return given_up_out()
                 elif not grab():
                     ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
-                elif _active_window() != wid:
+                elif not (guard and guard.came) and _in_front() != wid:
                     ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
                 else:
                     ok = True
@@ -3259,7 +3407,7 @@ def step_front(job, win, old, obj):
                             ans = {"ok": False, "reason": "no_way", "did": False, "detail": "The field didn't become empty; nothing was typed.", "value": _shown_of(cur, seen)}
                         elif not text:
                             ans = {"ok": ok, "did": True, "value": _shown_of(cur, seen), "left": None, "detail": ""}
-                    for i in range(0, len(text), 40):
+                    for i in range(0, len(text), 5):
                         if ans is not None:
                             break
                         if _stop(job):
@@ -3267,14 +3415,14 @@ def step_front(job, win, old, obj):
                             break
                         if _abandoned(job):
                             return given_up_out()
-                        if _active_window() != wid:
+                        if not (guard and guard.came) and _in_front() != wid:
                             ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": _shown_of(obj, before)}
                             break
                         if not focused_now():
                             ok = False
                             break
                         _may_have_sent(job)
-                        r = subprocess.run(["xdotool", "type", "--delay", "20", text[i:i + 40]], capture_output=True, text=True, timeout=10)
+                        r = subprocess.run(["xdotool", "type", "--delay", "20", text[i:i + 5]], capture_output=True, text=True, timeout=10)
                         if r.returncode != 0:
                             ok = False
                             break
@@ -3299,7 +3447,7 @@ def step_front(job, win, old, obj):
                         if job.get("enter") and did and not _stop(job):
                             if _abandoned(job):
                                 return given_up_out()
-                            if _active_window() != wid:
+                            if not (guard and guard.came) and _in_front() != wid:
                                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": _shown_of(cur, seen)}
                             elif not focused_now():
                                 ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The field didn't say it had the focus; no Enter was sent."}
@@ -3333,7 +3481,7 @@ def step_front(job, win, old, obj):
                 ans = {"ok": False, "reason": "no_way", "did": False, "detail": "That key isn't known."}
             elif is_field and not grab():
                 ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus"}
-            elif _active_window() != wid:
+            elif not (guard and guard.came) and _in_front() != wid:
                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
             else:
                 before_val = _raw_text_of(obj) if is_field else None
@@ -3396,10 +3544,14 @@ def step_front(job, win, old, obj):
     except Exception as e:
         ans = {"ok": False, "reason": "failed", "did": False, "detail": str(e)[:100]}
     finally:
-        if previous and previous != wid:
-            _set_active(previous)
-            time.sleep(0.1)
-    gave = previous == 0 or _active_window() == previous
+        if guard:
+            guard.hold = False
+        if previous and previous != wid and not (guard and guard.came):
+            front = _in_front()
+            if front is None or front == wid or front == previous:
+                _set_active(previous)
+                time.sleep(0.1)
+    gave = (not previous) or _in_front() != wid or bool(guard and guard.came)
     if job.get("enter") and isinstance(ans, dict) and "entered" not in ans:
         ans = dict(ans)
         ans["entered"] = False
@@ -3664,12 +3816,14 @@ def _front_hyprland(job, win, old, obj):
         ans = {"ok": False, "reason": "failed", "did": False, "detail": str(e)[:100]}
     finally:
         if previous and previous != addr:
-            try:
-                subprocess.run(["hyprctl", "dispatch", "focuswindow", "address:%s" % previous], capture_output=True, text=True, timeout=3)
-            except Exception:
-                pass
-            time.sleep(0.1)
-    gave = (not previous) or str(_hypr_active().get("address") or "") == previous
+            current = str(_hypr_active().get("address") or "")
+            if current == addr or current == "":
+                try:
+                    subprocess.run(["hyprctl", "dispatch", "focuswindow", "address:%s" % previous], capture_output=True, text=True, timeout=3)
+                except Exception:
+                    pass
+                time.sleep(0.1)
+    gave = (not previous) or str(_hypr_active().get("address") or "") != addr
     out = _answer(job, ans, base)
     out["frontStayed"] = False
     out["gaveBack"] = gave
@@ -3914,9 +4068,8 @@ def open_program(job):
         return {"ok": False, "reason": "failed", "detail": "No program was named."}
     before = list_windows()
     before_ids = {w["window"] for w in before}
-    # The user's front is the core focus, not the title-bar marker (the own
-    # way can leave the marker on its target while the user's focus stays).
-    active = (_window_of(_core_focus_id()) or 0) if status()["display"] == "x11" else 0
+    disp = status()["display"]
+    began = _in_front() if disp == "x11" else None
     cmd = _command_for(program)
     if not cmd:
         return {"ok": False, "reason": "failed", "detail": "No program named %s is installed." % program}
@@ -3932,38 +4085,51 @@ def open_program(job):
     wait_ms = max(500, min(int(job.get("waitMs") or 15000), 30000))
     end = time.monotonic() + wait_ms / 1000.0
     name = clean(os.path.basename(program))
-    # The command often has another name than the program: google-chrome runs
-    # chrome, microsoft-edge runs msedge, libreoffice runs soffice.bin.
     names = {name} | set(_OPEN_ALIASES.get(name, ()))
     sid = proc.pid
+
+    mine_cache = {}
+
+    def mine(w):
+        wid = _x_window_id(w["window"]) if isinstance(w, dict) else int(w)
+        if began and wid == began:
+            return False
+        ww = w if isinstance(w, dict) else mine_cache.get(wid)
+        if ww is None:
+            try:
+                ww = next((x for x in list_windows() if _x_window_id(x["window"]) == wid), None)
+            except Exception:
+                ww = None
+            if ww is None:
+                return False
+            mine_cache[wid] = ww
+        return _window_program_matches(ww, names) or _window_in_session(ww, sid)
+
     found = None
-    while time.monotonic() < end:
-        now = list_windows()
-        # A window that wasn't there before counts when it carries the
-        # program's name, or when its process comes from the started one.
-        new = [w for w in now if w["window"] not in before_ids and (_window_program_matches(w, names) or _window_in_session(w, sid))]
-        if new:
-            found = (new[0], True)
-            break
-        time.sleep(0.25)
+    guard = None
+    if disp == "x11" and began is not None:
+        guard = _FrontGuard(job, began, mine)
+        job["_guard"] = guard
+    try:
+        while time.monotonic() < end:
+            now = list_windows()
+            new = [w for w in now if w["window"] not in before_ids and mine(w)]
+            if new:
+                found = (new[0], True)
+                break
+            time.sleep(0.25)
+    finally:
+        if guard:
+            guard.end(1.0)
     if found is None:
         now = list_windows()
         cand = [w for w in now if _window_program_matches(w, names)]
         if cand:
             found = (cand[0], False)
-    front_after = (_window_of(_core_focus_id()) or 0) if status()["display"] == "x11" else 0
-    front_stayed = active == 0 or front_after == active or front_after == 0
-    if active and front_after != active:
-        # The program took the front anyway: give it back to the user.
-        _set_active(active)
-        time.sleep(0.12)
-        if _window_of(_core_focus_id()) != active:
-            _set_input_focus(active)
-            time.sleep(0.08)
-        front_stayed = False
     if found is None:
         return {"ok": False, "reason": "window_closed", "detail": "The program started, but no window of it appeared."}
     w, started = found
+    front_stayed = not (guard.jumped if guard else False)
     return {"ok": True, "window": w["window"], "started": started, "frontStayed": front_stayed}
 
 

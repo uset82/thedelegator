@@ -2977,3 +2977,97 @@ test("live: the pointer's mask has no pixel darker than the darkest colour used,
     try { rmSync(dir, { recursive: true, force: true }); } catch {}
   }
 });
+
+test("linux: front on Hyprland gives the front back only to the user's window", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = `
+import importlib.util, json, sys, types
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+import types
+gi_mod = types.ModuleType('gi')
+gi_mod.require_version = lambda *a: None
+repo_mod = types.ModuleType('gi.repository')
+atspi_mod = types.ModuleType('gi.repository.Atspi')
+class FakeText:
+    @staticmethod
+    def get_text(o, start, end):
+        return "hello"
+atspi_mod.Text = FakeText
+atspi_mod.EditableText = types.ModuleType('EditableText')
+atspi_mod.EditableText.set_text_contents = lambda obj, text: None
+atspi_mod.EditableText.insert_text = lambda obj, pos, text, length: None
+atspi_mod.Component = types.ModuleType('Component')
+atspi_mod.Component.grab_focus = lambda obj: None
+repo_mod.Atspi = atspi_mod
+gi_mod.repository = repo_mod
+sys.modules['gi'] = gi_mod
+sys.modules['gi.repository'] = repo_mod
+sys.modules['gi.repository.Atspi'] = atspi_mod
+
+class Node:
+    def __init__(self, role="entry", name="", states=None, attrs=None, text="", hint=""):
+        self.role = role
+        self.name = name
+        self.states = set(states or {"SHOWING", "VISIBLE", "ENABLED", "EDITABLE"})
+        self.attrs = dict(attrs or {})
+        self.text = text
+        self.hint = hint
+    def get_attributes(self): return self.attrs
+    def get_description(self): return self.hint
+    def get_state_set(self): return self.states
+
+mod._is_hint_field = lambda o: True
+mod._hint_of = lambda o: ""
+mod._attrs = lambda o: {}
+mod._raw_text_of = lambda o: "hello"
+mod._control = lambda obj, pid, path, frame: {"id": "w:1:2:1", "role": "field", "secret": False, "name": "Note", "place": [0, 0, 100, 20]}
+mod._fit = lambda control, cur: True
+mod._resolve = lambda i: Node("field", "Note")
+mod._state = lambda o, s: True
+
+win = {"window": "w:1:2", "program": "pretend", "title": "Pretend", "place": [0, 0, 100, 100], "inFront": True, "minimised": False, "admin": False}
+mod.list_windows = lambda: [win]
+mod.status = lambda: {"display": "hyprland", "ready": True, "missing": [], "ways": []}
+
+# _in_front returns a window other than the step's (user is elsewhere)
+mod._in_front = lambda: 5
+
+hypr_states = [{"address": "0x1"}, {"address": "0x2"}, {"address": "0x2"}, {"address": "0x2"}, {"address": "0x3"}]
+hypr_index = [0]
+def hypr_active():
+    s = hypr_states[min(hypr_index[0], len(hypr_states) - 1)]
+    hypr_index[0] += 1
+    return s
+mod._hypr_active = hypr_active
+
+calls = []
+real_run = mod.subprocess.run
+def fake_run(args, **kw):
+    calls.append(list(args))
+    class R:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+    return R()
+mod.subprocess.run = fake_run
+
+out = mod.handle_step({"mode": "step", "window": "w:1:2", "do": "type",
+    "control": {"id": "w:1:2:1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]},
+    "text": "hello", "clear": False, "enter": False,
+    "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
+    "timeoutMs": 15000, "seeMs": 2500, "ways": ["front"]})
+print(json.dumps({"out": out, "calls": calls}))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `hyprland front: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.out.ok, true, "hyprland front type ok: " + JSON.stringify(got.out) + " calls=" + JSON.stringify(got.calls));
+  assert.equal(got.out.gaveBack, true, "gaveBack is true when user went to another window");
+  const focusCalls = got.calls.filter(c => c[0] === "hyprctl" && c[1] === "dispatch" && c[2] === "focuswindow");
+  const toPrevious = focusCalls.filter(c => c[3] === "address:0x1");
+  assert.equal(toPrevious.length, 0, "no focuswindow to the old window after user left");
+});
