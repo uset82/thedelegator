@@ -211,27 +211,44 @@ test("ZCode: this project's chat is there already: nothing is pressed", async ()
   assert.equal(w.pressed.length, 0);
 });
 
-test("ZCode: when another project is open, thedelegator is pressed first, then its newest chat", async () => {
-  const w = world([
-    zcodeChat("OMAI_Engine"),
-    // after the project's button: the list is there, the open chat is still the other project's
-    [...zcodeChat("OMAI_Engine")],
-    // after the newest chat of this project
-    zcodeChat(PROJECT),
-  ], ZCODE);
+test("ZCode: when another project is open and the list shows this project's chats, its newest chat is pressed, not the project's button", async () => {
+  // Seen for real on 31 December 2026: the project's button closes the list when it is open, so it is never pressed then.
+  const w = world([zcodeChat("OMAI_Engine"), zcodeChat(PROJECT)], ZCODE);
   const out = await w.run();
   assert.ok(out?.box, "the chat box of this project is there");
   assert.equal(headProject(out.seen.controls), PROJECT);
-  assert.deepEqual(w.pressed, [`button:${PROJECT}`, "item:chat of this project 1"], "the project's button, then the first row under it");
-  assert.equal(w.looks, 2, "after the project's button, and after its newest chat");
+  assert.deepEqual(w.pressed, ["item:chat of this project 1"], "the first row under this project, once");
+  assert.equal(w.looks, 1, "once a second until the chat is there");
 });
 
-test("ZCode: another project is open and the project's button opened its newest chat itself: one press", async () => {
-  const w = world([zcodeChat("OMAI_Engine"), zcodeChat(PROJECT)], ZCODE);
+test("ZCode: when another project is open and this project's list is closed, thedelegator's button is pressed first, then its newest chat", async () => {
+  const closed = (project, value = "") => [zcodeBox(value), button(`${project} · main`, [285, 17, 28, 28]), button("Projects", [16, 221, 190, 28]), button(PROJECT, [16, 249, 150, 32]), button("OMAI_Engine", [16, 281, 150, 32]), item("a chat of that project", [16, 318, 238, 32])];
+  const w = world([closed("OMAI_Engine"), zcodeChat("OMAI_Engine"), zcodeChat(PROJECT)], ZCODE);
+  const out = await w.run();
+  assert.ok(out?.box, "the chat box of this project is there");
+  assert.deepEqual(w.pressed, [`button:${PROJECT}`, "item:chat of this project 1"], "the button opens the list, then the first row under it");
+  assert.equal(w.looks, 2);
+});
+
+test("ZCode: the list opens a beat after its button: looked once more after a second, then the newest chat", async () => {
+  // Seen for real: the first look after OMAI_Engine's button showed no rows, the next one did.
+  const closed = (project) => [zcodeBox(), button(`${project} · main`, [285, 17, 28, 28]), button("Projects", [16, 221, 190, 28]), button(PROJECT, [16, 249, 150, 32]), button("OMAI_Engine", [16, 281, 150, 32]), item("a chat of that project", [16, 318, 238, 32])];
+  const w = world([closed("OMAI_Engine"), closed("OMAI_Engine"), zcodeChat("OMAI_Engine"), zcodeChat(PROJECT)], ZCODE);
   const out = await w.run();
   assert.ok(out?.box);
-  assert.deepEqual(w.pressed, [`button:${PROJECT}`], "no second press on a chat that is open already");
-  assert.equal(w.looks, 1);
+  assert.deepEqual(w.pressed, [`button:${PROJECT}`, "item:chat of this project 1"]);
+  assert.equal(w.looks, 3);
+  assert.ok(w.pauses.includes(1000), "it waits a second before the second look");
+});
+
+test("ZCode: the button of a project with unread tasks is still the project's button", async () => {
+  // Seen for real: "OMAI_Engine Project has unread tasks".
+  const unread = (project) => [zcodeBox(), button("OMAI_Engine · main", [285, 17, 28, 28]), button("Projects", [16, 221, 190, 28]), button(`${project} Project has unread tasks`, [16, 249, 150, 32]), ...Array.from({ length: 2 }, (_, i) => item(`chat of this project ${i + 1}`, [16, 286 + 34 * i, 238, 32])), button("OMAI_Engine", [16, 354, 150, 32]), item("a chat of that project", [16, 391, 238, 32])];
+  assert.equal(projectHead(unread(PROJECT), PROJECT)?.name, `${PROJECT} Project has unread tasks`);
+  assert.equal(projectHead(unread("shop"), PROJECT), null, "another project's unread tasks are not this project");
+  const w = world([unread(PROJECT), zcodeChat(PROJECT)], ZCODE);
+  assert.ok(await w.run());
+  assert.deepEqual(w.pressed, ["item:chat of this project 1"]);
 });
 
 test("ZCode: the core's found says nothing about another project, the head line does: that box is not handed back", async () => {
@@ -239,20 +256,20 @@ test("ZCode: the core's found says nothing about another project, the head line 
   const first = seenByTheCore(zcodeChat("OMAI_Engine"), ZCODE);
   assert.ok(first.box, "the core sees a box");
   assert.equal(first.elsewhere, "It doesn't show that the project is open in it.", "and the head line tells it whose chat this is");
-  const w = world([zcodeChat("OMAI_Engine"), [...zcodeChat("OMAI_Engine")], zcodeChat(PROJECT)], ZCODE);
+  const w = world([zcodeChat("OMAI_Engine"), zcodeChat(PROJECT)], ZCODE);
   const out = await w.run();
   assert.equal(headProject(out.seen.controls), PROJECT, "what comes back is this project's chat, not the other one's");
-  assert.equal(w.pressed.length, 2);
+  assert.deepEqual(w.pressed, ["item:chat of this project 1"]);
 });
 
 test("ZCode: the core's found has no word of another project, the head line names one: that box is not handed back either", async () => {
   // show.mjs reads the head line itself, so that it never depends on how the core judged.
   const first = seenByTheCore(zcodeChat("OMAI_Engine"), ZCODE);
   delete first.elsewhere;
-  const w = world([first, [...zcodeChat("OMAI_Engine")], zcodeChat(PROJECT)], ZCODE);
+  const w = world([first, zcodeChat(PROJECT)], ZCODE);
   const out = await w.run();
   assert.equal(headProject(out.seen.controls), PROJECT, "what comes back is this project's chat, not the other one's");
-  assert.deepEqual(w.pressed, [`button:${PROJECT}`, "item:chat of this project 1"]);
+  assert.deepEqual(w.pressed, ["item:chat of this project 1"]);
 });
 
 test("ZCode: half-written text in the chat that is open: nothing is pressed", async () => {
