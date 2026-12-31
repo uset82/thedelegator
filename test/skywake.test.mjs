@@ -336,9 +336,10 @@ describe("waking an IDE", { concurrency: true }, () => {
     const zcode = (...names) => windowWith("ZCode", "ZCode", [control("field", "Ask ZCode anything, @ to add context"), control("button", "Send", { place: [745, 605, 30, 30] }), ...names.map((name) => control("button", name))]);
     const fly = (ctx, more) => skywakeFly(ctx, { agent: "zcode", ide: "zcode", ...more });
     // Our own line of an earlier try names the program, not the project.
-    const world = desktop([zcode(".zcode", "[TheDelegator] Wake up zcode")]);
+    const world = desktop([zcode(".zcode", "[TheDelegator] Wake up zcode", "shop · main")]);
     const ctx = team(world);
     const project = basename(ctx.repoRoot);
+    world.windows[0].controls.push(control("button", `shop · ${project}`), control("button", `${project} notes · main`));
     for (const more of [{}, { mode: "look" }]) {
       const r = await fly(ctx, more);
       assert.deepEqual([r.ok, r.reason, r.windowOpen, r.sent], [false, "no_chat_box", true, false]);
@@ -348,6 +349,11 @@ describe("waking an IDE", { concurrency: true }, () => {
 
     world.windows[0].controls.push(control("text", `~\\PROYECTOS\\${project}`));
     assert.deepEqual([(await fly(ctx)).sent, world.sent.length], [true, 1]);
+    // A narrow window has only a button for it, with the branch behind the name.
+    const narrow = desktop([zcode()]);
+    const there = team(narrow);
+    narrow.windows[0].controls.push(control("button", `${basename(there.repoRoot)} · feature/login`));
+    assert.deepEqual([(await fly(there)).sent, narrow.sent.length], [true, 1]);
 
     // What was left out of the look may have named it. Then it isn't known, and the line goes in.
     const cut = desktop([zcode(".zcode")], { answer: (job) => (job.mode === "look" && !cut.asked ? ((cut.asked = true), cut.helper.ask(job).then((r) => ({ ...r, more: 7 }))) : ((cut.asked = false), null)) });
