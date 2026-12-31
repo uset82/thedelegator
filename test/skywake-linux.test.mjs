@@ -3071,3 +3071,170 @@ print(json.dumps({"out": out, "calls": calls}))
   const toPrevious = focusCalls.filter(c => c[3] === "address:0x1");
   assert.equal(toPrevious.length, 0, "no focuswindow to the old window after user left");
 });
+
+test("linux: X11 front stops with user_active when the user takes the window, and sends nothing after they switch away", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = `
+import importlib.util, json, sys, types
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+gi_mod = types.ModuleType('gi')
+gi_mod.require_version = lambda *a: None
+repo_mod = types.ModuleType('gi.repository')
+atspi_mod = types.ModuleType('gi.repository.Atspi')
+atspi_mod.Text = types.ModuleType('Text')
+atspi_mod.EditableText = types.ModuleType('EditableText')
+atspi_mod.Component = types.ModuleType('Component')
+atspi_mod.Component.grab_focus = lambda obj: None
+repo_mod.Atspi = atspi_mod
+gi_mod.repository = repo_mod
+sys.modules['gi'] = gi_mod
+sys.modules['gi.repository'] = repo_mod
+sys.modules['gi.repository.Atspi'] = atspi_mod
+
+class Node:
+    def __init__(self, role="entry", name="Note"):
+        self.role = role
+        self.name = name
+    def get_attributes(self): return {}
+    def get_description(self): return ""
+    def get_state_set(self): return {"SHOWING", "VISIBLE", "ENABLED", "EDITABLE", "FOCUSED"}
+
+win = {"window": "w:1:2", "program": "pretend", "title": "Pretend", "place": [0, 0, 100, 100], "inFront": False, "minimised": False, "admin": False}
+old = {"id": "w:1:2:1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]}
+obj = Node("field", "Note")
+
+state = {"front": 2, "field": "old", "after_first": None}
+calls = []
+mod._in_front = lambda: state["front"]
+mod._set_active = lambda wid: True
+mod._idle_ms = lambda: 5000
+mod.status = lambda: {"display": "x11", "ready": True, "missing": [], "ways": []}
+mod._raw_text_of = lambda o: state["field"]
+mod._hint_of = lambda o: ""
+mod._is_hint_field = lambda o: True
+mod._shown_of = lambda o, raw=None: state["field"] if raw is None else raw
+mod._resolve = lambda i: Node("field", "Note")
+mod._state = lambda o, s: True
+mod._stop = lambda job: False
+mod._abandoned = lambda job: False
+
+def fake_run(args, **kw):
+    calls.append(list(args))
+    if args[:1] == ["xdotool"]:
+        if "type" in args:
+            state["field"] = state["field"] + args[-1]
+        elif "BackSpace" in args:
+            state["field"] = ""
+        if len(calls) == 1 and state["after_first"]:
+            state["after_first"]()
+            state["after_first"] = None
+    class R:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+    return R()
+mod.subprocess.run = fake_run
+
+class FakeGuard:
+    def __init__(self, came, user=3):
+        self.came = came
+        self.hold = False
+        self.jumped = False
+        self.user = user
+
+def step(do, extra, came, front, after_first=None):
+    calls.clear()
+    state["field"] = "old"
+    state["front"] = front
+    state["after_first"] = after_first
+    guard = FakeGuard(came)
+    job = {**{"mode": "step", "id": 1, "window": "w:1:2", "do": do, "control": old, "text": "", "clear": False, "enter": False, "key": None, "ways": ["front"], "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None, "timeoutMs": 15000, "seeMs": 100}, **extra}
+    job["_guard"] = guard
+    state["guard"] = guard
+    out = mod.step_front(job, win, old, obj)
+    return {"out": out, "calls": [c for c in calls if c[:1] == ["xdotool"]], "came": guard.came}
+
+def take():
+    def f():
+        state["guard"].came = True
+        state["front"] = 3
+    return f
+
+mid_type = step("type", {"text": "abcdefghij", "clear": False, "enter": False}, False, 2, take())
+mid_clear = step("type", {"text": "hello", "clear": True, "enter": True}, False, 2, take())
+mid_enter = step("type", {"text": "hi", "clear": False, "enter": True}, False, 2, take())
+came_enter = step("press", {"key": "enter"}, True, 3)
+not_came = step("press", {"key": "enter"}, False, 3)
+
+print(json.dumps({"mid_type": mid_type, "mid_clear": mid_clear, "mid_enter": mid_enter, "came_enter": came_enter, "not_came": not_came}))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 30000 });
+  assert.equal(r.status, 0, `x11 takeover: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.mid_type.out.reason, "user_active", "mid type: user took the window -> user_active");
+  assert.equal(got.mid_type.calls.length, 1, "mid type: only the first chunk was typed: " + JSON.stringify(got.mid_type.calls));
+  assert.equal(got.mid_type.calls[0][got.mid_type.calls[0].length - 1], "abcdefghij".slice(0, 5), "mid type: no chunk after the user left");
+  assert.ok(!got.mid_type.calls.some((c) => c.includes("Return")), "mid type: no Enter after the user left");
+  assert.equal(got.mid_clear.out.reason, "user_active", "mid clear: user took the window -> user_active");
+  assert.deepEqual(got.mid_clear.calls, [["xdotool", "key", "ctrl+a"]], "mid clear: no BackSpace and no Enter after the user left");
+  assert.equal(got.mid_enter.out.reason, "user_active", "mid enter: user took the window before Enter -> user_active");
+  assert.equal(got.mid_enter.out.entered, false, "mid enter: no Enter was sent");
+  assert.ok(!got.mid_enter.calls.some((c) => c.includes("Return")), "mid enter: Return not sent after the user left");
+  assert.equal(got.came_enter.out.reason, "user_active", "came: the user took the window -> user_active");
+  assert.equal(got.came_enter.calls.length, 0, "came: no input was sent");
+  assert.equal(got.came_enter.out.frontStayed, true, "came: frontStayed stays true");
+  assert.equal(got.came_enter.out.gaveBack, true, "came: gaveBack is true");
+  assert.equal(got.not_came.out.reason, "not_in_front", "not came: no front and no user -> not_in_front");
+  assert.equal(got.not_came.calls.length, 0, "not came: nothing was sent");
+});
+
+test("linux: the front guard keeps following the user after they came, and asks nothing back", () => {
+  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+  assert.ok(py, "python is needed");
+  const script = `
+import importlib.util, json, sys, types, time
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class FakeRoot:
+    def query_pointer(self):
+        return types.SimpleNamespace(mask=0x100)  # the user's left button is held
+class FakeDisplay:
+    def __init__(self): self._screen = types.SimpleNamespace(root=FakeRoot())
+    def screen(self): return self._screen
+    def close(self): pass
+xlib = types.ModuleType('Xlib')
+xlib_display = types.ModuleType('Xlib.display')
+xlib_display.Display = FakeDisplay
+xlib.display = xlib_display
+sys.modules['Xlib'] = xlib
+sys.modules['Xlib.display'] = xlib_display
+
+state = {"front": 2}
+asked = []
+mod._in_front = lambda: state["front"]
+mod._ask_active = lambda w: asked.append(w)
+job = {"mode": "step", "id": 1}
+g = mod._FrontGuard(job, 1, lambda w: w == 2)
+end = time.monotonic() + 1.0
+while not g.came and time.monotonic() < end:
+    time.sleep(0.02)
+came_after_click = g.came
+state["front"] = 3
+time.sleep(0.25)
+g.end(0)
+print(json.dumps({"came": came_after_click, "user": g.user, "jumped": g.jumped, "asked": asked}))
+`;
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, `front guard: ${r.stderr || r.stdout}`);
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.came, true, "the user's click into the target is seen");
+  assert.equal(got.user, 3, "the guard follows the user to the new window after came");
+  assert.equal(got.jumped, false, "the target is not put back after the user clicked it");
+  assert.deepEqual(got.asked, [], "nothing is asked back after the user came");
+});

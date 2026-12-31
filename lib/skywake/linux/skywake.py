@@ -1320,17 +1320,15 @@ class _FrontGuard:
                     if mask & (0x100 | 0x400 | 0x8 | 0x40):
                         self.hand = time.monotonic()
                     front = _in_front()
-                    if front is None or self.came:
-                        self._stop.wait(0.04)
-                        continue
-                    if not self.mine(front):
-                        self.user = front
-                    elif time.monotonic() - self.hand < 0.7:
-                        self.came = True
-                    elif not self.hold:
-                        self.jumped = True
-                        if self.user:
-                            _ask_active(self.user)
+                    if front is not None:
+                        if not self.mine(front):
+                            self.user = front
+                        elif not self.came and time.monotonic() - self.hand < 0.7:
+                            self.came = True
+                        elif not self.came and not self.hold:
+                            self.jumped = True
+                            if self.user:
+                                _ask_active(self.user)
                 except Exception:
                     pass
                 self._stop.wait(0.04)
@@ -3281,17 +3279,28 @@ def step_front(job, win, old, obj):
         if time.monotonic() >= end_wait:
             return _answer(job, {"ok": False, "reason": "user_active", "detail": "You are working at the keyboard or mouse. Nothing was touched."}, base)
         time.sleep(0.08)
+    def took_over(detail):
+        out = _answer(job, {"ok": False, "reason": "user_active", "did": False, "detail": detail}, base)
+        out["frontStayed"] = True
+        out["gaveBack"] = True
+        if job.get("enter"):
+            out["entered"] = False
+        return out
+
     previous = _in_front()
     guard = job.get("_guard")
     for round_no in range(3):
         if _abandoned(job):
             return given_up_out()
+        if guard and guard.came:
+            return took_over("The user came into that window. Nothing was touched.")
         if guard:
             guard.hold = True
         _set_active(wid)
         time.sleep(0.35)
-        front = _in_front()
-        if front == wid or (guard and guard.came):
+        if guard and guard.came:
+            return took_over("The user came into that window. Nothing was touched.")
+        if _in_front() == wid:
             break
     else:
         return _answer(job, {"ok": False, "reason": "not_in_front", "detail": "The system kept the window in the background."}, base)
@@ -3321,7 +3330,9 @@ def step_front(job, win, old, obj):
             return focused_now()
 
         if do == "click":
-            if old.get("role") in ("field", "document"):
+            if (guard and guard.came) or _in_front() != wid:
+                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was pressed."}
+            elif old.get("role") in ("field", "document"):
                 # A click on a field only means: give it the focus.
                 if _abandoned(job):
                     return given_up_out()
@@ -3332,14 +3343,17 @@ def step_front(job, win, old, obj):
                 if idx is not None:
                     if _abandoned(job):
                         return given_up_out()
-                    try:
-                        took = bool(Atspi.Action.do_action(obj, idx))
-                    except Exception:
-                        took = False
-                    if took:
-                        _may_have_sent(job)
-                    time.sleep(0.15)
-                    ans = {"ok": took, "did": took, "detail": "pressed by the accessibility service" if took else "The accessibility service didn't take the press."}
+                    if (guard and guard.came) or _in_front() != wid:
+                        ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was pressed."}
+                    else:
+                        try:
+                            took = bool(Atspi.Action.do_action(obj, idx))
+                        except Exception:
+                            took = False
+                        if took:
+                            _may_have_sent(job)
+                        time.sleep(0.15)
+                        ans = {"ok": took, "did": took, "detail": "pressed by the accessibility service" if took else "The accessibility service didn't take the press."}
                 else:
                     # No accessibility action: second pointer click; never the user's mouse.
                     before_sig = _tree_signature(win)
@@ -3354,17 +3368,21 @@ def step_front(job, win, old, obj):
                     try:
                         if _abandoned(job):
                             return given_up_out()
-                        _may_have_sent(job)
-                        o.click(sx, sy)
-                        time.sleep(0.25)
+                        if (guard and guard.came) or _in_front() != wid:
+                            ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was pressed."}
+                        else:
+                            _may_have_sent(job)
+                            o.click(sx, sy)
+                            time.sleep(0.25)
                     finally:
                         o.end(mine)
-                    cur = _resolve(old["id"])
-                    if old.get("role") in ("check", "radio"):
-                        changed = cur is not None and _tick_of(cur) != before_checked
-                    else:
-                        changed = _tree_signature(win) != before_sig
-                    ans = {"ok": True, "did": bool(changed), "value": _tick_of(cur) if cur is not None else before_checked, "detail": "clicked with the second pointer" if changed else "The click went in; nothing visibly changed."}
+                    if ans is None:
+                        cur = _resolve(old["id"])
+                        if old.get("role") in ("check", "radio"):
+                            changed = cur is not None and _tick_of(cur) != before_checked
+                        else:
+                            changed = _tree_signature(win) != before_sig
+                        ans = {"ok": True, "did": bool(changed), "value": _tick_of(cur) if cur is not None else before_checked, "detail": "clicked with the second pointer" if changed else "The click went in; nothing visibly changed."}
         elif do == "type":
             if old.get("role") != "field":
                 ans = {"ok": False, "reason": "no_way", "did": False, "detail": "That is not a field."}
@@ -3376,37 +3394,44 @@ def step_front(job, win, old, obj):
                     ans = {"ok": False, "reason": "failed", "did": False, "left": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
                 elif _abandoned(job):
                     return given_up_out()
+                elif (guard and guard.came) or _in_front() != wid:
+                    ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
                 elif not grab():
                     ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
-                elif not (guard and guard.came) and _in_front() != wid:
-                    ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
                 else:
                     ok = True
                     if clear:
                         if _abandoned(job):
                             return given_up_out()
-                        _may_have_sent(job)
-                        subprocess.run(["xdotool", "key", "ctrl+a"], capture_output=True, text=True, timeout=5)
-                        time.sleep(0.06)
-                        if _abandoned(job):
-                            return given_up_out()
-                        _may_have_sent(job)
-                        subprocess.run(["xdotool", "key", "BackSpace"], capture_output=True, text=True, timeout=5)
-                        seen = None
-                        end = time.monotonic() + see / 1000.0
-                        while True:
+                        if (guard and guard.came) or _in_front() != wid:
+                            ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
+                        else:
+                            _may_have_sent(job)
+                            subprocess.run(["xdotool", "key", "ctrl+a"], capture_output=True, text=True, timeout=5)
+                            time.sleep(0.06)
                             if _abandoned(job):
                                 return given_up_out()
-                            cur = _resolve(old["id"])
-                            seen = _raw_text_of(cur) if cur is not None else None
-                            empty = _field_empty(cur, seen)
-                            if empty or time.monotonic() >= end:
-                                break
-                            time.sleep(0.08)
-                        if not empty:
-                            ans = {"ok": False, "reason": "no_way", "did": False, "detail": "The field didn't become empty; nothing was typed.", "value": _shown_of(cur, seen)}
-                        elif not text:
-                            ans = {"ok": ok, "did": True, "value": _shown_of(cur, seen), "left": None, "detail": ""}
+                            if (guard and guard.came) or _in_front() != wid:
+                                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
+                            else:
+                                _may_have_sent(job)
+                                subprocess.run(["xdotool", "key", "BackSpace"], capture_output=True, text=True, timeout=5)
+                                seen = None
+                                empty = False
+                                end = time.monotonic() + see / 1000.0
+                                while True:
+                                    if _abandoned(job):
+                                        return given_up_out()
+                                    cur = _resolve(old["id"])
+                                    seen = _raw_text_of(cur) if cur is not None else None
+                                    empty = _field_empty(cur, seen)
+                                    if empty or time.monotonic() >= end:
+                                        break
+                                    time.sleep(0.08)
+                                if not empty:
+                                    ans = {"ok": False, "reason": "no_way", "did": False, "detail": "The field didn't become empty; nothing was typed.", "value": _shown_of(cur, seen)}
+                                elif not text:
+                                    ans = {"ok": ok, "did": True, "value": _shown_of(cur, seen), "left": None, "detail": ""}
                     for i in range(0, len(text), 5):
                         if ans is not None:
                             break
@@ -3415,7 +3440,7 @@ def step_front(job, win, old, obj):
                             break
                         if _abandoned(job):
                             return given_up_out()
-                        if not (guard and guard.came) and _in_front() != wid:
+                        if (guard and guard.came) or _in_front() != wid:
                             ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing more was typed.", "value": _shown_of(obj, before)}
                             break
                         if not focused_now():
@@ -3447,7 +3472,7 @@ def step_front(job, win, old, obj):
                         if job.get("enter") and did and not _stop(job):
                             if _abandoned(job):
                                 return given_up_out()
-                            if not (guard and guard.came) and _in_front() != wid:
+                            if (guard and guard.came) or _in_front() != wid:
                                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No Enter was sent.", "value": _shown_of(cur, seen)}
                             elif not focused_now():
                                 ans = {"ok": ok, "did": did, "value": _shown_of(cur, seen), "left": False, "entered": False, "detail": "The field didn't say it had the focus; no Enter was sent."}
@@ -3479,9 +3504,11 @@ def step_front(job, win, old, obj):
             is_field = obj is not None and old is not None and old.get("role") == "field"
             if not key:
                 ans = {"ok": False, "reason": "no_way", "did": False, "detail": "That key isn't known."}
+            elif (guard and guard.came) or _in_front() != wid:
+                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
             elif is_field and not grab():
                 ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus"}
-            elif not (guard and guard.came) and _in_front() != wid:
+            elif (guard and guard.came) or _in_front() != wid:
                 ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. No key was sent."}
             else:
                 before_val = _raw_text_of(obj) if is_field else None
@@ -3518,27 +3545,33 @@ def step_front(job, win, old, obj):
             before_sig = _control_signature(win)
             if _abandoned(job):
                 return given_up_out()
-            o = own()
-            o.begin()
-            mine = o.ptr
-            try:
-                if _abandoned(job):
-                    return given_up_out()
-                _may_have_sent(job)
-                sent = o.scroll(sx, sy, amount)
-                changed = False
-                if sent:
-                    end = time.monotonic() + see / 1000.0
-                    while True:
-                        if _abandoned(job):
-                            return given_up_out()
-                        time.sleep(0.12)
-                        changed = _control_signature(win) != before_sig
-                        if changed or time.monotonic() >= end:
-                            break
-            finally:
-                o.end(mine)
-            ans = {"ok": bool(sent), "did": bool(sent and changed), "detail": ("scrolled with the second pointer" if changed else "The wheel went in; nothing moved.") if sent else "Nothing to scroll."}
+            if (guard and guard.came) or _in_front() != wid:
+                ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was scrolled."}
+            else:
+                o = own()
+                o.begin()
+                mine = o.ptr
+                try:
+                    if _abandoned(job):
+                        return given_up_out()
+                    if (guard and guard.came) or _in_front() != wid:
+                        ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was scrolled."}
+                    else:
+                        _may_have_sent(job)
+                        sent = o.scroll(sx, sy, amount)
+                        changed = False
+                        if sent:
+                            end = time.monotonic() + see / 1000.0
+                            while True:
+                                if _abandoned(job):
+                                    return given_up_out()
+                                time.sleep(0.12)
+                                changed = _control_signature(win) != before_sig
+                                if changed or time.monotonic() >= end:
+                                    break
+                        ans = {"ok": bool(sent), "did": bool(sent and changed), "detail": ("scrolled with the second pointer" if changed else "The wheel went in; nothing moved.") if sent else "Nothing to scroll."}
+                finally:
+                    o.end(mine)
         else:
             ans = {"ok": False, "reason": "no_way", "did": False, "detail": "This step isn't available with the front way."}
     except Exception as e:
@@ -3551,12 +3584,13 @@ def step_front(job, win, old, obj):
             if front is None or front == wid or front == previous:
                 _set_active(previous)
                 time.sleep(0.1)
-    gave = (not previous) or _in_front() != wid or bool(guard and guard.came)
+    came = bool(guard and guard.came)
+    gave = (not previous) or previous == wid or _in_front() != wid or came
     if job.get("enter") and isinstance(ans, dict) and "entered" not in ans:
         ans = dict(ans)
         ans["entered"] = False
     out = _answer(job, ans, base)
-    out["frontStayed"] = False
+    out["frontStayed"] = came
     out["gaveBack"] = gave
     return out
 
