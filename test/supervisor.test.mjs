@@ -2936,28 +2936,50 @@ test("SW20-45 private: out notice in Everyone names only room questions and neve
   const privWarn = p2.said("warning");
   assert.equal(privWarn.length, 1);
   assert.equal(privWarn[0].metadata?.chat, "ada", "private-chat wake warning stays in the private chat");
+
+  // Private "answered" step (obligations.mjs:438 omits .chat) mentioning a task id must not leak taskId into out notice.
+  const p3 = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+  const t2 = Date.now() + 60_000;
+  noteWindow(p3.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: t2 - 30_000 });
+  noteWindow(p3.ctx, { agent: "linus", session: "cl-1", turn: "working", now: t2 });
+  const qAns = p3.say("ada", "Private question about PRIV-99", { to: ["human"], type: "question", chat: "ada" });
+  const rAns = p3.say("human", "Private reply for PRIV-99", { to: ["ada"], replyTo: qAns.id, chat: "ada" });
+  assert.equal(stepsFor(p3.look(), "ada")[0]?.kind, "answered");
+  assert.equal(stepsFor(p3.look(), "ada")[0]?.chat, undefined, "answered step itself has no chat field");
+  assert.equal(stepsFor(p3.look(), "ada")[0]?.taskId, "PRIV-99");
+  await pulseIdleAgents({ ...p3.now(), now: t2, graceMs: 0, engine });
+  const ansNotices = p3.said("warning").filter((m) => m.metadata?.out === true);
+  assert.equal(ansNotices.length, 1);
+  assert.equal(ansNotices[0].metadata.taskId, null, "private answered step taskId never leaks into Everyone out notice");
+  assert.equal(JSON.stringify(ansNotices[0]).includes("PRIV-99"), false, "no private task id anywhere in out notice");
+  assert.equal(JSON.stringify(ansNotices[0]).includes(rAns.id), false, "no private reply id anywhere in out notice");
 });
 
-test("SW20-45 out: rests until reset day while silent, looks again once on a newer sign of life without re-notifying, and wakes once topped up", async (t) => {
+test("SW20-45 out: rests until reset day while silent, looks again once on a newer sign of life without re-notifying on same-day drift, notifies on a different day, and wakes once topped up", async (t) => {
   const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
   const t0 = Date.now() + 60_000;
   noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: t0 - 30_000 });
   noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working", now: t0 });
   assignTask({ ...p.now(), sender: "linus", receiver: "ada", taskId: "OUT-SIGN-1", content: "Finish the report" });
 
-  const untilIso = new Date(t0 + 3 * 24 * 3_600_000).toISOString();
-  let stillOut = true;
+  // Mid-day UTC reset date 3 days ahead so +1s drift stays on the same UTC day.
+  const d0 = new Date(t0);
+  const untilBase = Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth(), d0.getUTCDate() + 3, 12, 0, 0);
+  const untilIso = new Date(untilBase).toISOString();
+  const nextDayIso = new Date(untilBase + 2 * 24 * 3_600_000).toISOString();
+  let mode = "day1";
   let calls = 0;
   const engine = pretendEngine({
     skywakeFly: async () => {
       calls += 1;
-      if (stillOut) {
+      if (mode === "day1" || mode === "day2") {
+        const until = mode === "day1" ? new Date(Date.parse(untilIso) + (calls - 1) * 1000).toISOString() : nextDayIso;
         return {
           ok: false,
           sent: false,
           reason: "out",
-          detail: "WorkBuddy has reached its limit: “resets in 3 days”.",
-          until: untilIso,
+          detail: mode === "day1" ? "WorkBuddy has reached its limit: “resets in 3 days”." : "WorkBuddy has reached its limit: “resets in 5 days”.",
+          until,
           way: null,
           tier: "skywake",
           system: "windows",
@@ -2988,6 +3010,7 @@ test("SW20-45 out: rests until reset day while silent, looks again once on a new
   await run(t0);
   assert.equal(calls, 1);
   assert.equal(p.said("warning").filter((m) => m.metadata?.out).length, 1, "lead told once");
+  assert.equal(readWakeRecord(p.ctx, "ada").nextTryAt, untilIso, "precise retry time kept");
 
   // No sign of life since t0: stays at rest for hours and days before until.
   await run(t0 + 10 * 60_000);
@@ -2995,24 +3018,35 @@ test("SW20-45 out: rests until reset day while silent, looks again once on a new
   await run(t0 + 24 * 3_600_000);
   assert.equal(calls, 1, "not called while silent before the reset day");
 
-  // Newer sign of life after t0 while still out: looked at again ONCE, not every minute, and lead is NOT told a second time for the same day.
+  // Newer sign of life after t0 while still out (with +1s relative-deadline drift on the same day):
+  // looked at again ONCE, precise nextTryAt updated, and lead is NOT told a second time for the same reset day.
   const sign1 = t0 + 25 * 3_600_000;
   noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: sign1 });
   await run(sign1 + 60_000);
   assert.equal(calls, 2, "looked at again right away after a newer sign of life (same duty included)");
-  assert.equal(p.said("warning").filter((m) => m.metadata?.out).length, 1, "lead is not told a second time for the same reset day");
+  assert.equal(readWakeRecord(p.ctx, "ada").nextTryAt, new Date(Date.parse(untilIso) + 1000).toISOString(), "precise drifted retry time preserved");
+  assert.equal(p.said("warning").filter((m) => m.metadata?.out).length, 1, "lead is not told a second time for same-day drift");
 
   // One minute and one hour later without another sign of life: NOT called again.
   await run(sign1 + 2 * 60_000);
   await run(sign1 + 60 * 60_000);
   assert.equal(calls, 2, "looked at once per sign of life, not every minute");
 
-  // Account topped up and Ada shows a newer sign of life: wakes immediately and clears out state.
-  stillOut = false;
+  // A newer sign of life where the window now names a DIFFERENT reset day: notifies the lead once for the new day.
+  mode = "day2";
   const sign2 = sign1 + 2 * 3_600_000;
   noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: sign2 });
   await run(sign2 + 60_000);
-  assert.equal(calls, 3, "topped-up IDE wakes immediately after a newer sign of life");
+  assert.equal(calls, 3, "looked at once after second sign of life");
+  assert.equal(readWakeRecord(p.ctx, "ada").nextTryAt, nextDayIso, "precise retry time updated to new reset day");
+  assert.equal(p.said("warning").filter((m) => m.metadata?.out).length, 2, "lead is notified once when the reset day changes");
+
+  // Account topped up and Ada shows a newer sign of life: wakes immediately and clears out state.
+  mode = "ok";
+  const sign3 = sign2 + 2 * 3_600_000;
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: sign3 });
+  await run(sign3 + 60_000);
+  assert.equal(calls, 4, "topped-up IDE wakes immediately after a newer sign of life");
   assert.equal(readWakeRecord(p.ctx, "ada").state, "sent");
   assert.equal(readWakeRecord(p.ctx, "ada").until, null);
 });
