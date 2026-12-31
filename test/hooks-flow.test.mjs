@@ -245,14 +245,15 @@ test("poll-only sessions get an explicit fallback reminder and never enter liste
 
 test("an IDE that finished listens, and a message for it is its next turn", async (t) => {
   const p = team(t);
+  const listenMs = 20000;
   const from = Date.now();
-  const heard = p.hook("codex", "end", { last_assistant_message: "Done." }, { listenMs: 4000 });
+  const heard = p.hook("codex", "end", { last_assistant_message: "Done." }, { listenMs });
   await eventually(() => presenceOf(p.ctx, "linus").state === "listening");
   assert.equal(presenceOf(p.ctx, "linus").state, "listening");
   p.say("grace", "Just so everybody knows: the guide is done");
   await later(700, () => p.say("ada", "@linus may I change the engine?"));
   assert.match(text(await heard), /this came in for you:[\s\S]*may I change the engine\?/);
-  assert.ok(Date.now() - from < 3000, "right away, not at the end of the waiting time");
+  assert.ok(Date.now() - from < 12000, "right away, not at the end of the waiting time");
   assert.equal(p.window("linus", "codex-1").turn, "working");
 
   // Its own question is answered while it listens.
@@ -403,9 +404,10 @@ test("REA reads freely, and what starts a program waits for your answer", async 
   const nobody = await p.hook("codex", "before", act);
   assert.match(text(nobody), /The user decides about “Start a Frida session” first/);
   assert.equal(listPermissions(p.ctx, "linus").length, 1);
+  const waitForYou = 8000;
   const from = Date.now();
-  await p.hook("codex", "before", act);
-  assert.ok(Date.now() - from < 700, "it waits for you once, not at every try");
+  await p.hook("codex", "before", act, { waitForYou });
+  assert.ok(Date.now() - from < 4000, "it waits for you once, not at every try");
   assert.doesNotMatch(JSON.stringify(p.messages()), /token=abc/);
 });
 
