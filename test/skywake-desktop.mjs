@@ -22,6 +22,10 @@ export const control = (role, name, more = {}) => ({ n: ++field, id: `c${field}`
  * sends it), "blind" (Enter sends it, but the hands don't see that), "late" (the
  * text is there, but the hands give up before they see it) or "no" (it takes
  * nothing). `says` of a window comes with each answer about a step in it.
+ * With lines in its `queue` it does what ZCode does: it asks before it sends, and
+ * until somebody answers it shows only that question and its own `frame`. `still` is
+ * a window that doesn't draw, as while the monitor is off: the answered question stays
+ * there until the window comes to the front.
  * `limits` says how long the core would have waited for each kind of job.
  */
 export function desktop(windows, { answer = () => null } = {}) {
@@ -29,6 +33,30 @@ export function desktop(windows, { answer = () => null } = {}) {
   const limits = {};
   const sent = [];
   const bad = (reason, detail = reason) => ({ ok: false, reason, detail });
+  /** The text leaves its box, unless the program asks first. */
+  function leave(win, box) {
+    const out = () => (sent.push(box.value), (box.value = ""), true);
+    if (!win.queue?.length) return out();
+    const behind = win.controls;
+    const text = control("text", `You're about to send a message. Clear the ${win.queue.length} previously queued messages?`, { place: [77, 364, 436, 19] });
+    const close = (then) => {
+      win.draw = () => (win.controls = behind);
+      text.name = text.name.replace(/\d+/, "0");
+      if (!win.still) win.draw();
+      then();
+    };
+    const button = (name, place, then = () => {}) => control("button", name, { place, clicked: () => text.name.includes(" 0 ") || close(then) });
+    win.controls = [
+      ...(win.frame ?? []),
+      button("Close", [558, 317, 27, 28]),
+      button("Clear queue", [77, 449, 501, 31], () => ((win.queue.length = 0), out())),
+      button("Send message", [77, 407, 501, 32], out),
+      control("group", "Send message?", { place: [53, 301, 549, 203] }),
+      control("text", "Send message?", { place: [77, 325, 470, 27] }),
+      text,
+    ];
+    return false;
+  }
   function step(job, win) {
     const c = job.control && win.controls.find((x) => x.id === job.control.id && x.name === job.control.name);
     if (job.control && !c) return bad("changed");
@@ -37,6 +65,8 @@ export function desktop(windows, { answer = () => null } = {}) {
     const way = job.ways.find((w) => (win.ways?.[w] ?? "sends") !== "no");
     if (!way) return bad("no_way");
     const did = { ok: true, did: true, flew: true, way, at, frontStayed: way !== "front", value: null, left: null, ...win.says };
+    if (way === "front") win.draw?.();
+    if (job.do === "type" && !c) return bad("no_way", "Text not seen in field");
     if (job.do === "type") {
       c.value = (job.clear ? "" : c.value) + job.text;
       if (job.enter && win.ways?.[way] === "late") return bad("no_way");
@@ -46,13 +76,12 @@ export function desktop(windows, { answer = () => null } = {}) {
         c.value = "";
         return bad("no_way");
       }
-      if (job.enter && (win.ways?.[way] ?? "sends") === "sends") (sent.push(c.value), (c.value = ""), (did.left = true));
-      else if (job.enter) did.left = false;
+      if (job.enter) did.left = (win.ways?.[way] ?? "sends") === "sends" && leave(win, c);
       did.value = c.value;
     }
     if (job.do === "click" && c.name === "Send" && !Object.values(win.ways ?? {}).includes("deaf")) {
       const box = win.controls.find((x) => x.role === "field" && x.value);
-      if (box) (sent.push(box.value), (box.value = ""));
+      if (box) leave(win, box);
     }
     if (job.do === "click" && c.clicked) c.clicked();
     return did;
@@ -67,7 +96,7 @@ export function desktop(windows, { answer = () => null } = {}) {
       const own = await answer(job, jobs);
       if (own) return own;
       const win = windows.find((w) => w.window === job.window);
-      if (job.mode === "windows") return { ok: true, windows: windows.map(({ controls, ways, ...w }) => w) };
+      if (job.mode === "windows") return { ok: true, windows: windows.map(({ controls, ways, queue, frame, draw, ...w }) => w) };
       if (job.mode === "open") return { ok: true, window: windows.at(-1).window, started: true, frontStayed: true };
       if (!win) return bad("window_closed");
       if (job.picture) writeFileSync(job.picture, "a pretend PNG");

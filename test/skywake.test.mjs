@@ -15,7 +15,7 @@ import { REASONS, buildSafeWakeText, openHands, skywakeFlights, skywakeFly, stop
 import { lineFile } from "../lib/skywake/flights.mjs";
 import { COLOURS, colourOf, flightMs, pointAt, pointerFor } from "../lib/skywake/pointer.mjs";
 import { asciiJson, openHelper, runProgram } from "../lib/skywake/run.mjs";
-import { TARGETS, draftIn, findChatBox, isElsewhere, isIde, programIs, targetFor, windowOf } from "../lib/skywake/targets.mjs";
+import { TARGETS, draftIn, findChatBox, isElsewhere, isIde, pausedQueue, programIs, questionIn, targetFor, windowOf } from "../lib/skywake/targets.mjs";
 import { noteWindow } from "../lib/presence.mjs";
 import { fileKey } from "../lib/store.mjs";
 import { IDES } from "../lib/team.mjs";
@@ -246,6 +246,37 @@ describe("which IDE, which chat box", () => {
     const upper = control("field", "Ask anything...", { place: [40, 100, 700, 40] });
     const lower = control("field", "Ask anything...", { place: [40, 640, 700, 40] });
     assert.equal(findChatBox([lower, upper], TARGETS.opencode.box).box.id, lower.id);
+  });
+
+  test("ZCode's question counts only whole, with both buttons in it", () => {
+    // Measured on 31 December: it asks this before it sends, while lines wait in its paused queue.
+    const { asks } = TARGETS.zcode.box;
+    const own = control("button", "Close", { place: [1160, 4, 30, 30] });
+    const close = control("button", "Close", { place: [558, 317, 27, 28] });
+    const clear = control("button", "Clear queue", { place: [77, 449, 501, 31] });
+    const yes = control("button", "Send message", { place: [77, 407, 501, 32] });
+    const frame = control("group", "Send message?", { place: [53, 301, 549, 203] });
+    const text = control("text", "Send message?", { place: [77, 325, 470, 27] });
+    const r = questionIn([own, text, clear, close, yes, frame], asks);
+    assert.deepEqual([r.title, r.send.id, r.close.id, r.over], ["Send message?", yes.id, close.id, false], "the window's own Close would end the program");
+    const says = (n) => questionIn([frame, close, yes, control("text", `You're about to send a message. Clear the ${n} previously queued messages?`)], asks).over;
+    assert.deepEqual([says(5), says(10), says(0)], [false, false, true], "without a line to ask about it is answered, and only its window doesn't draw");
+    assert.equal(questionIn([own, text, close, yes], asks), null, "a text alone is no question");
+    assert.equal(questionIn([own, frame, yes], asks), null, "nobody could take it back");
+    assert.equal(questionIn([frame, close, clear], asks), null);
+    assert.equal(questionIn([frame, close, { ...yes, on: false }], asks), null, "it is being sent already");
+    assert.equal(questionIn([frame, close, yes], TARGETS.opencode.box.asks), null, "only a program that is known for it");
+  });
+
+  test("the lines of a paused queue are only known when each of them can be seen", () => {
+    const { queue } = TARGETS.zcode.box;
+    const go = control("button", "Continue sending queued items in order", { place: [531, 450, 75, 24] });
+    const row = (name, top) => [control("item", name, { place: [36, top, 583, 36] }), control("button", "Edit", { place: [551, top + 4, 28, 28] }), control("button", "Remove queued message", { place: [587, top + 4, 28, 28] })];
+    const other = control("item", "Changed 1 file", { place: [36, 283, 583, 40] });
+    assert.deepEqual(pausedQueue([other, ...row("one", 487), go, ...row("two", 525)], queue), { go, lines: ["one", "two"] });
+    assert.deepEqual(pausedQueue([other, go, ...row("one", 487), row("two", 525)[2]], queue).lines, [], "one row is missing");
+    assert.equal(pausedQueue([other, ...row("one", 487)], queue), null, "it isn't paused");
+    assert.equal(pausedQueue([go, ...row("one", 487)], TARGETS.opencode.box.queue), null);
   });
 
   test("the user's half-written text is a draft, the grey hint isn't", () => {
@@ -505,7 +536,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     await again();
     // On 31 December ZCode worked for an hour without a word, and the user was called twice.
     await look("Ran 3 commands, 41 s", 20); // nobody knows yet whether it moves
-    await look("Ran 7 commands, 58 s", 21); // a clock runs, also in front of a question
+    await look("Ran 7 commands, 58 s... \u2026", 21); // a clock runs and dots come and go, also in front of a question
     await look("Changed 1 file, 60 s", 22);
     await look("Changed 1 file, 90 s", 30);
     assert.deepEqual(reasons, ["not_sent", "not_sent", "busy", "busy"]);
@@ -569,6 +600,142 @@ describe("waking an IDE", { concurrency: true }, () => {
     const world = desktop([chat({ ways: { direct: "stays" } })]);
     const r = await wake(team(world));
     assert.deepEqual([r.ok, r.sent, r.way, world.sent, world.steps("click").length], [true, true, "direct", [LINE], 1]);
+  });
+
+  /** ZCode with two lines in its paused queue. Its window has a button "Close" of its own, which ends the program. */
+  const paused = (more = {}, options = {}) => {
+    const own = control("button", "Close", { place: [1160, 4, 30, 30], clicked: () => (world.ended = true) });
+    const world = desktop([windowWith("ZCode", "ZCode", [control("field", "Ask for follow-up changes"), control("button", "Send", { place: [745, 605, 30, 30] }), own], { queue: ["one", "two"], frame: [own], ...more })], options);
+    const ctx = team(world);
+    const [win] = world.windows;
+    win.controls.push(control("button", `${basename(ctx.repoRoot)} · main`));
+    const line = buildSafeWakeText("zcode");
+    return { world, win, line, box: win.controls[0], pressed: () => world.steps("click").map((j) => j.control.name), fly: (what = {}) => skywakeFly(ctx, { agent: "zcode", ide: "zcode", ...what }) };
+  };
+
+  test("ZCode asks before it sends while lines wait in its queue: only the button that sends is pressed", async () => {
+    // With Enter, and with its Send button. An empty box beside the question is no proof that the line went out.
+    for (const [ways, frame] of [[], [{ direct: "stays" }], [undefined, [control("field", "Ask for follow-up changes")]]]) {
+      const { world, win, line, box, pressed, fly } = paused(frame ? { ways, frame } : { ways });
+      const r = await fly();
+      assert.deepEqual([r.ok, r.sent, world.sent, box.value], [true, true, [line], ""]);
+      assert.deepEqual([win.queue, world.ended], [["one", "two"], undefined], "what waits in its queue is nobody's to throw away");
+      assert.deepEqual(pressed(), ways ? ["Send", "Send message"] : ["Send message"]);
+      assert.match(r.detail, / It asked “Send message\?” first, and SkyWake pressed “Send message”\.$/);
+    }
+  });
+
+  test("a paused queue with only our own lines goes on, and no other line is written", async () => {
+    const end = `Call delegator_next with agent "zcode" and handle your next step.`;
+    const line = (task) => `[TheDelegator] Wake up zcode: resume ${task}. ${end}`;
+    const long = line(`SW20-24 (${"finish the changes ".repeat(6)}now)`);
+    assert.ok(long.length > 200 && long.length <= 260, "the hands give 200 letters of a row");
+    const GO = "Continue sending queued items in order";
+    /** ZCode shows each waiting line twice in its row. */
+    const world = (queue, { value = "", hidden = 0, times = 2, atWork = false, answer } = {}) => {
+      const w = paused({ queue: [...queue] }, { answer });
+      const rows = queue.map((text, i) => [control("item", text.repeat(times).slice(0, 200), { place: [36, 200 + i * 38, 583, 36] }), control("button", "Remove queued message", { place: [587, 204 + i * 38, 28, 28] })]);
+      const go = control("button", GO, { place: [531, 160, 75, 24], clicked: () => {
+        w.world.sent.push(w.win.queue.shift());
+        w.win.controls = w.win.controls.filter((c) => c !== go && !rows.flat().includes(c));
+        w.win.controls.find((c) => c.name === "Send").name = "Stop";
+      } });
+      w.win.controls.push(go, ...rows.flat().slice(hidden));
+      if (atWork) w.win.controls.find((c) => c.name === "Send").name = "Stop";
+      w.box.value = value;
+      return w;
+    };
+    // The box is empty, or a line of ours stands there too, or the line is longer than a row shows.
+    for (const [queue, value, text] of [[[line("SW20-24"), line("SW20-26")], "", null], [[line("SW20-24")], line("SW20-24"), null], [[long], "", long]]) {
+      const { world: w, box, win, pressed, fly } = world(queue, { value });
+      const r = await fly({ text });
+      assert.deepEqual([r.ok, r.sent, w.sent, win.queue, box.value], [true, true, [queue[0]], queue.slice(1), ""]);
+      assert.deepEqual([pressed(), w.steps("type").map((j) => j.text)], [[GO], value ? [""] : []]);
+      assert.match(r.detail, /^Its queue was paused, and only lines of the Delegator's waited in it\. SkyWake let it go on\.$/);
+    }
+    // A line of the user's waits there too, one is only the beginning of ours, a row can't be seen, the IDE is at work,
+    // or the button does nothing: then ours goes on its own, and the queue stays.
+    const deaf = (job) => (job.control?.name === GO ? { ok: false, reason: "no_way", detail: "" } : null);
+    for (const [queue, more, presses] of [[[line("SW20-24"), "please fix the log"], {}, []], [[buildSafeWakeText("zcode").slice(0, 40)], { times: 1 }, []], [[line("SW20-24"), line("SW20-24")], { hidden: 1 }, []], [[line("SW20-24")], { atWork: true }, []], [[line("SW20-24")], { answer: deaf }, [GO]]]) {
+      const { world: w, win, line: ours, pressed, fly } = world(queue, more);
+      const r = await fly({ evenBusy: true });
+      assert.deepEqual([r.ok, w.sent, win.queue, pressed()], [true, [ours], queue, [...presses, "Send message"]]);
+    }
+    const { world: w, box, fly } = world([line("SW20-24")], { value: "half a thought" });
+    assert.deepEqual([(await fly()).reason, box.value, w.steps().length], ["draft_waiting", "half a thought", 0], "the user is writing there");
+  });
+
+  test("while the monitor is off an answered question stays there: it counts as answered, and the next wake lets the window draw", async () => {
+    // Measured on 31 December: without a picture on the monitor ZCode's window ends no animation.
+    const { world, win, line, box, pressed, fly } = paused({ still: true });
+    let r = await fly();
+    assert.deepEqual([r.ok, r.sent, world.sent, pressed(), win.controls.includes(box)], [true, true, [line], ["Send message"], false]);
+    world.jobs.length = 0;
+    world.helper.status = { ways: ["direct", "own"] };
+    r = await fly();
+    assert.deepEqual([r.reason, world.steps().length], ["no_chat_box", 0], "nobody answers it twice");
+    assert.match(r.detail, /^Its window doesn't draw itself, as while the monitor is off\. So “Send message\?” still stands in front of its chat box/);
+    delete world.helper.status;
+    r = await fly();
+    assert.deepEqual([r.ok, world.sent], [true, [line, line]]);
+    const [first, second] = world.steps();
+    assert.deepEqual([first.control, first.text, first.enter, first.ways], [null, "", false, ["front"]], "in front for a moment, and no key");
+    assert.deepEqual([second.do, second.text, second.ways], ["type", line, ["direct"]]);
+    assert.equal(win.queue.length, 2);
+
+    // Our line had opened the question, and it stayed because the user came into the window. It is closed once, and its window doesn't draw that either.
+    let here = true;
+    const left = paused({ still: true }, { answer: (job) => (here && job.do === "click" ? { ok: false, reason: "user_active", detail: "The user is there." } : null) });
+    assert.equal((await left.fly()).reason, "not_sent");
+    here = false;
+    left.world.helper.status = { ways: ["direct", "own"] };
+    for (const presses of [["Close"], []]) {
+      left.world.jobs.length = 0;
+      assert.deepEqual([(await left.fly()).reason, left.pressed(), left.box.value], ["no_chat_box", presses, left.line]);
+    }
+    delete left.world.helper.status;
+    r = await left.fly();
+    assert.deepEqual([r.ok, left.box.value, left.world.sent], [true, "", [left.line]]);
+  });
+
+  test("a question that takes no yes is taken back, and our line with it", async () => {
+    const { world, win, box, pressed, fly } = paused({}, { answer: (job) => (job.control?.name === "Send message" ? { ok: false, reason: "no_way", detail: "" } : null) });
+    const r = await fly();
+    assert.deepEqual([r.ok, r.sent, r.reason], [false, false, "not_sent"]);
+    assert.deepEqual([box.value, win.controls.includes(box), world.sent, win.queue.length, world.ended], ["", true, [], 2, undefined]);
+    assert.deepEqual(pressed(), ["Send message", "Close", "Send message", "Close", "Send message", "Close"], "once for each way");
+  });
+
+  test("a question that our line left there is closed first, and the box says what it is about", async () => {
+    for (const mine of [null, "please fix the log"]) {
+      let here = true;
+      const { world, win, line, box, pressed, fly } = paused({}, { answer: (job) => (here && job.do === "click" ? { ok: false, reason: "user_active", detail: "The user is there." } : null) });
+      let r = await fly();
+      assert.deepEqual([r.reason, win.controls.includes(box), box.value], ["not_sent", false, line], "the user came into the window in the middle of it");
+      r = await fly();
+      assert.deepEqual([r.reason, win.controls.includes(box)], ["user_active", false], "they are still there");
+      here = false;
+      world.jobs.length = 0;
+      if (mine) box.value = mine; // They wrote something else meanwhile, and it asks about that now.
+      r = await fly();
+      if (mine) assert.deepEqual([r.reason, box.value, world.sent, pressed()], ["draft_waiting", mine, [], ["Close"]]);
+      else assert.deepEqual([r.ok, box.value, world.sent, pressed()], [true, "", [line], ["Close", "Send", "Send message"]]);
+      assert.deepEqual([win.controls.includes(box), win.queue.length, world.ended], [true, 2, undefined]);
+    }
+  });
+
+  test("a question that SkyWake didn't open stays the user's", async () => {
+    const { world, win, box, fly } = paused();
+    box.value = "please fix the log";
+    await world.helper.ask({ mode: "step", window: win.window, do: "click", control: win.controls[1], ways: ["direct"] });
+    assert.equal(win.controls.includes(box), false, "the user pressed Send");
+    world.jobs.length = 0;
+    for (const mode of ["wake", "look"]) {
+      const r = await fly({ mode });
+      assert.deepEqual([r.ok, r.reason, r.windowOpen, world.steps().length], [false, "no_chat_box", true, 0]);
+      assert.equal(r.detail, "It asks “Send message?” in front of its chat box, so nothing was typed. Answer it in its window.");
+    }
+    assert.deepEqual([box.value, world.sent], ["please fix the log", []]);
   });
 
   test("the hands gave up, but the line stands there: Send is pressed, unless the user wrote beside it", async () => {
