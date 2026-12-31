@@ -88,25 +88,74 @@ test("StepCode without a window has specific help and a persisted 15-minute cool
   const clock = startClock(t);
   const args = { ...setup(t, "stepcode"), now: clock.now };
   const result = openIde(args);
-  assert.equal((await openIde(args)).reason, "window_closed");
+  const concurrent = await openIde(args);
   assert.deepEqual(await result, { reason: "window_closed", detail: "StepCode runs, but it shows no window. Click its icon beside the clock." });
+  assert.equal(concurrent.reason, "window_closed");
+  assert.equal(concurrent.pending, true);
   assert.equal(clock.elapsed(), 40000);
   assert.equal(args.jobs[0].job.target, null);
-  assert.match((await openIde(args)).detail, /^It was started at \d\d:\d\d and shows no window yet\.$/);
+  const retry = await openIde(args);
+  assert.equal(retry.pending, true);
+  assert.match(retry.detail, /^It was started at \d\d:\d\d and shows no window yet\.$/);
   assert.equal(args.jobs.filter(x => x.job.mode === "open").length, 1);
   clock.advance(860000);
   const later = openIde({ ...args, ask: async job => { assert.equal(job.mode, "open"); throw new Error(); } });
-  assert.match((await later).detail, /manually/);
+  assert.deepEqual(await later, { reason: "window_closed", detail: "StepCode could not be started. Open it manually." });
 });
 
-test("abort stops even an unresponsive adapter and pre-abort never starts", async t => {
+test("another process holding the launch lock means pending, without a second launch", async t => {
+  const args = setup(t, "codex");
+  const dir = join(args.ctx.repoRoot, ".delegator", "supervision", "skywake", "opened");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "codex.json.lock"), JSON.stringify({ at: Date.now() }));
+  assert.deepEqual(await openIde(args), {
+    reason: "window_closed", pending: true, detail: "Another start is in progress. Check the IDE window.",
+  });
+  assert.equal(args.jobs.length, 0);
+});
+
+const stopped = { reason: "stopped", detail: "Opening was stopped. Check the IDE window." };
+
+test("unknown programs and an unwritable start record are closed without pending", async t => {
+  const args = setup(t, "codex");
+  const unknown = await openIde({ ...args, target: { id: "missing" } });
+  assert.equal(unknown.reason, "window_closed");
+  assert.equal("pending" in unknown, false);
+  writeFileSync(args.ctx.repoRoot, "not a directory");
+  assert.deepEqual(await openIde(args), {
+    reason: "window_closed", detail: "The start time could not be saved. Open the IDE manually.",
+  });
+  assert.equal(args.jobs.length, 0);
+});
+
+test("abort interrupts a window query that never answers", async t => {
+  const clock = startClock(t);
+  const controller = new AbortController();
+  const modes = [];
+  const result = await openIde({ ...setup(t, "codex"), now: clock.now, signal: controller.signal, ask(job) {
+    modes.push(job.mode);
+    if (job.mode === "open") return { ok: true, started: true };
+    controller.abort();
+    return new Promise(() => {});
+  } });
+  assert.deepEqual(modes, ["open", "windows"]);
+  assert.deepEqual(result, stopped);
+});
+
+test("abort stops even an unresponsive adapter", async t => {
   const args = setup(t, "cursor");
   const controller = new AbortController();
   const result = openIde({ ...args, signal: controller.signal, ask: () => new Promise(() => {}) });
   controller.abort();
-  assert.match((await result).detail, /stopped/);
-  await openIde({ ...args, signal: controller.signal });
+  assert.deepEqual(await result, stopped);
+});
+
+test("pre-abort never starts or reserves a launch", async t => {
+  const args = setup(t, "codex");
+  assert.deepEqual(await openIde({ ...args, signal: AbortSignal.abort() }), stopped);
   assert.equal(args.jobs.length, 0);
+  assert.deepEqual(await openIde({ ...args, ask: async () => { throw new Error(); } }),
+    { reason: "window_closed", detail: "Codex could not be started. Open it manually." });
 });
 
 test("only the three project-aware IDEs receive the trusted folder", async t => {
@@ -141,6 +190,7 @@ for (const [system, detail] of [
     assert.equal(clock.elapsed(), 0);
     assert.deepEqual(modes, ["open"]);
     assert.equal(result.reason, "window_closed");
+    assert.equal("pending" in result, false);
     assert.match(result.detail, /not found/);
   });
 }
@@ -151,6 +201,6 @@ test("abort during the polling delay prevents any further request", async t => {
   const pending = openIde({ ...args, signal: controller.signal });
   await timers.setImmediate();
   controller.abort();
-  assert.match((await pending).detail, /stopped/);
+  assert.deepEqual(await pending, stopped);
   assert.equal(args.jobs.length, 1);
 });
