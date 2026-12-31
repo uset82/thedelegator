@@ -394,32 +394,89 @@ test("linux: Enter sent and text can't be read afterwards → left is false", ()
   const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
   assert.ok(py, "python is needed for the pretend Atspi");
   const script = `
-import importlib.util, json, sys
+import importlib.util, json, sys, types
 spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
-# Mock _raw_text_of to return "hello" then None (can't read after Enter)
+# Mock gi entirely so imports inside skywake.py succeed
+import types
+gi_mod = types.ModuleType('gi')
+gi_mod.require_version = lambda *a: None
+repo_mod = types.ModuleType('gi.repository')
+atspi_mod = types.ModuleType('gi.repository.Atspi')
+class FakeText:
+    @staticmethod
+    def get_text(o, start, end):
+        return None
+atspi_mod.Text = FakeText
+atspi_mod.EditableText = types.ModuleType('EditableText')
+atspi_mod.EditableText.set_text_contents = lambda obj, text: None
+atspi_mod.EditableText.insert_text = lambda obj, pos, text, length: None
+atspi_mod.Component = types.ModuleType('Component')
+atspi_mod.Component.grab_focus = lambda obj: None
+repo_mod.Atspi = atspi_mod
+gi_mod.repository = repo_mod
+sys.modules['gi'] = gi_mod
+sys.modules['gi.repository'] = repo_mod
+sys.modules['gi.repository.Atspi'] = atspi_mod
+
+class Node:
+    def __init__(self, role="entry", name="", states=None, attrs=None, text="", hint=""):
+        self.role = role
+        self.name = name
+        self.states = set(states or {"SHOWING", "VISIBLE", "ENABLED", "EDITABLE"})
+        self.attrs = dict(attrs or {})
+        self.text = text
+        self.hint = hint
+    def get_attributes(self): return self.attrs
+    def get_description(self): return self.hint
+    def get_state_set(self): return self.states
+
+mod._is_hint_field = lambda o: True
+mod._hint_of = lambda o: ""
+mod._attrs = lambda o: {}
+
 call_count = [0]
 def counting_raw_text_of(o):
     call_count[0] += 1
-    if call_count[0] <= 2:
-        return "hello"
     return None
 mod._raw_text_of = counting_raw_text_of
 
-# Simulate the left computation from step_own after Enter is sent
-left = False
-text = "hello"
-now_text = mod._raw_text_of(object())  # returns None after Enter
-if now_text is not None and text not in now_text:
-    left = True
-print(json.dumps({"left": left}))
+# Pretend program setup: window exists, answers immediately, user is not active
+win = {"window": "w:1:2", "program": "pretend", "title": "Pretend", "place": [0, 0, 100, 100], "inFront": True, "minimised": False, "admin": False}
+mod.list_windows = lambda: [win]
+mod._program_answers = lambda w: "alive"
+mod._user_active = lambda w, j: None
+mod._stop = lambda j: False
+mod._abandoned = lambda j: False
+mod._idle_ms = lambda: 0
+mod._resolve = lambda i: Node("field", "Note", states={"SHOWING", "VISIBLE", "ENABLED"}, text="hello")
+mod._state = lambda o, s: True
+mod._app_for_window = lambda w: (object(), object())
+mod._x_window_id = lambda w: 1
+mod._active_window = lambda: 1
+
+# Mock portal so Enter doesn't actually do anything harmful
+mod._portal_ask = lambda ask: {"ok": True}
+mod.subprocess.run = lambda *a, **k: None
+mod.status = lambda: {"display": "x11", "ways": ["direct", "own", "front"]}
+print("status_check:", mod.status())
+
+bare = Node()
+out = mod.handle_step({"mode": "step", "window": "w:1:2", "do": "type",
+    "control": {"id": "w:1:2:1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]},
+    "text": " world", "clear": True, "enter": True,
+    "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
+    "timeoutMs": 15000, "seeMs": 2500})
+print(json.dumps({"out": out, "call_count": call_count[0]}))
 `;
-  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 8000 });
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 15000 });
   assert.equal(r.status, 0, `Enter then unreadable: ${r.stderr || r.stdout}`);
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
-  assert.equal(got.left, false, "after Enter, text can't be read → left is false");
+  assert.equal(got.out.ok, false, "unreadable field → ok false");
+  assert.equal(got.out.left, false, "after Enter, text can't be read → left is false");
+  assert.ok(got.out.detail.includes("can't be read"), "unreadable field → detail mentions can't read: " + got.out.detail);
 });
 
 test("linux: typing into an unread field → no EditableText call, no key, point-2 sentence", () => {
@@ -466,10 +523,28 @@ class Node:
     def get_state_set(self): return self.states
 
 mod._is_hint_field = lambda o: True
-mod._hint_of = lambda o: o.hint
-mod._attrs = lambda o: o.attrs
+mod._hint_of = lambda o: ""
+mod._attrs = lambda o: {}
 
 mod._raw_text_of = lambda o: None
+mod._control = lambda obj, pid, path, frame: {"role": "field", "secret": False, "name": "Note"}
+mod._fit = lambda control, cur: True
+
+# Pretend program setup: window exists, answers immediately, user is not active
+win = {"window": "w:1:2", "program": "pretend", "title": "Pretend", "place": [0, 0, 100, 100], "inFront": True, "minimised": False, "admin": False}
+mod.list_windows = lambda: [win]
+mod._program_answers = lambda w: "alive"
+mod._user_active = lambda w, j: None
+mod._stop = lambda j: False
+mod._abandoned = lambda j: False
+mod._idle_ms = lambda: 0
+mod._resolve = lambda i: object()
+mod._state = lambda o, s: True
+mod._app_for_window = lambda w: (object(), object())
+mod._x_window_id = lambda w: 1
+mod._active_window = lambda: 1
+mod._set_active = lambda w: None
+mod._hypr_active = lambda: {"address": "0x2"}
 
 editable_calls = []
 class FakeEditableText:
@@ -484,7 +559,7 @@ atspi_mod.EditableText.insert_text = FakeEditableText.insert_text
 
 bare = Node()
 out = mod.handle_step({"mode": "step", "window": "w:1:2", "do": "type",
-    "control": {"id": "f1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]},
+    "control": {"id": "w:1:2:1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]},
     "text": "hello", "clear": True, "enter": False,
     "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
     "timeoutMs": 15000, "seeMs": 2500})
@@ -544,20 +619,36 @@ class Node:
     def get_state_set(self): return self.states
 
 mod._is_hint_field = lambda o: True
-mod._hint_of = lambda o: o.hint
-mod._attrs = lambda o: o.attrs
+mod._hint_of = lambda o: ""
+mod._attrs = lambda o: {}
 
 call_count = [0]
 def counting_raw_text_of(o):
     call_count[0] += 1
-    if call_count[0] == 1:
-        return "hello"
     return None
 mod._raw_text_of = counting_raw_text_of
 
+# Pretend program setup: window exists, answers immediately, user is not active
+win = {"window": "w:1:2", "program": "pretend", "title": "Pretend", "place": [0, 0, 100, 100], "inFront": True, "minimised": False, "admin": False}
+mod.list_windows = lambda: [win]
+mod._program_answers = lambda w: "alive"
+mod._user_active = lambda w, j: None
+mod._stop = lambda j: False
+mod._abandoned = lambda j: False
+mod._idle_ms = lambda: 0
+mod._resolve = lambda i: Node("field", "Note", states={"SHOWING", "VISIBLE", "ENABLED"}, text="hello")
+mod._state = lambda o, s: True
+mod._app_for_window = lambda w: (object(), object())
+mod._x_window_id = lambda w: 1
+mod._active_window = lambda: 1
+mod._set_active = lambda w: None
+mod._hypr_active = lambda: {"address": "0x2"}
+mod._control = lambda obj, pid, path, frame: {"role": "field", "secret": False, "name": "Note"}
+mod._fit = lambda control, cur: True
+
 bare = Node()
 out = mod.handle_step({"mode": "step", "window": "w:1:2", "do": "press",
-    "control": {"id": "f1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]},
+    "control": {"id": "w:1:2:1", "role": "field", "name": "Note", "place": [0, 0, 100, 20]},
     "key": "enter",
     "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
     "timeoutMs": 15000, "seeMs": 2500})

@@ -1346,7 +1346,7 @@ def step_direct(job, win, old, obj):
             return gave_up()
         before = _type_before(obj)
         if before is None:
-            return _answer(job, {"ok": False, "reason": "failed", "did": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}, base)
+            return _answer(job, {"ok": False, "reason": "failed", "did": False, "left": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}, base)
         if _abandoned(job):
             return gave_up()
         text = str(job.get("text") or "")
@@ -2049,7 +2049,7 @@ def step_own(job, win, old, obj):
             clear = bool(job.get("clear"))
             before = _type_before(obj)
             if before is None:
-                return _answer(job, {"ok": False, "reason": "failed", "did": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}, base)
+                return _answer(job, {"ok": False, "reason": "failed", "did": False, "left": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}, base)
             see = _see_ms(job)
             # The field itself must say it has the focus (AT-SPI FOCUSED is the
             # focus inside the program). When it already does, nothing is asked.
@@ -3224,10 +3224,10 @@ def step_front(job, win, old, obj):
                 clear = bool(job.get("clear"))
                 before = _type_before(obj)
                 if before is None:
-                    ans = {"ok": False, "reason": "failed", "did": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
+                    ans = {"ok": False, "reason": "failed", "did": False, "left": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
                 elif _abandoned(job):
                     return given_up_out()
-                if not grab():
+                elif not grab():
                     ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 elif _active_window() != wid:
                     ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
@@ -3530,10 +3530,10 @@ def _front_hyprland(job, win, old, obj):
                 clear = bool(job.get("clear"))
                 before = _type_before(obj)
                 if before is None:
-                    ans = {"ok": False, "reason": "failed", "did": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
+                    ans = {"ok": False, "reason": "failed", "did": False, "left": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
                 elif _abandoned(job):
                     return given_up_out()
-                if not grab():
+                elif not grab():
                     ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 elif not front():
                     ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
@@ -3728,10 +3728,10 @@ def _front_gnome(job, win, old, obj):
                 clear = bool(job.get("clear"))
                 before = _type_before(obj)
                 if before is None:
-                    ans = {"ok": False, "reason": "failed", "did": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
+                    ans = {"ok": False, "reason": "failed", "did": False, "left": False, "value": None, "detail": "The field's text can't be read, so nothing was typed."}
                 elif _abandoned(job):
                     return given_up_out()
-                if not grab():
+                elif not grab():
                     ans = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
                 elif not active():
                     ans = {"ok": False, "reason": "user_active", "did": False, "detail": "The user came into that window. Nothing was typed.", "value": _shown_of(obj, before)}
