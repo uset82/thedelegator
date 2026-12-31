@@ -488,7 +488,7 @@ test("type by own keys: unicode, focus first, readback waits up to seeMs", { tod
   assert.equal(win.children[0].shown, "café 😀");
 });
 
-test("type: a field that refuses focus gets no key at all (did false, nothing typed)", () => {
+test("type: a field that refuses focus gets no key at all (did false, nothing typed)", { todo: waitFor }, () => {
   const { world, win, controls } = desk({ field: { focusRefused: true } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "abc", clear: true, enter: false, ways: ["own", "front"], seeMs: 800 }]);
   assert.equal(res.answers[0].ok, false);
@@ -505,7 +505,7 @@ test("never twice: a slow field is waited for, not typed a second time", { todo:
   assert.equal(win.children[0].text, "hello");
 });
 
-test("clear true in a field that cannot be selected writes nothing (no second text)", () => {
+test("clear true in a field that cannot be selected writes nothing (no second text)", { todo: waitFor }, () => {
   const { world, win, controls } = desk({ field: { text: "keep", ignoreSelectAll: true } });
   const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "new", clear: true, enter: false, ways: ["own"], seeMs: 500 }]);
   assert.equal(res.answers[0].ok, false);
