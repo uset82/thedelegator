@@ -332,7 +332,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     assert.deepEqual([skywakeFlights(ctx).now, world.helper.closed], [[], 1], "nothing stays in the air");
   });
 
-  test("ZCode has another project open: nothing is typed into that chat, and it says what to open", async () => {
+  test("ZCode shows another project or none: nothing is typed into that chat, and it says what to open", async () => {
     const zcode = (...names) => windowWith("ZCode", "ZCode", [control("field", "Ask ZCode anything, @ to add context"), control("button", "Send", { place: [745, 605, 30, 30] }), ...names.map((name) => control("button", name))]);
     const fly = (ctx, more) => skywakeFly(ctx, { agent: "zcode", ide: "zcode", ...more });
     // Our own line of an earlier try names the program, not the project.
@@ -342,7 +342,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     for (const more of [{}, { mode: "look" }]) {
       const r = await fly(ctx, more);
       assert.deepEqual([r.ok, r.reason, r.windowOpen, r.sent], [false, "no_chat_box", true, false]);
-      assert.match(r.detail, new RegExp(`another project .* Open ${project} in it`));
+      assert.match(r.detail, new RegExp(`doesn't show that ${project} is open .* Open a chat of ${project} there`));
     }
     assert.deepEqual([world.steps("type").length, world.sent], [0, []]);
 
@@ -598,9 +598,10 @@ describe("waking an IDE", { concurrency: true }, () => {
   test("no Enter was pressed: its Send button comes at once", async () => {
     const world = desktop([chat({ ways: { direct: "stays" }, says: { entered: false } })]);
     world.helper.patient = { enterMs: 20_000 };
-    const started = Date.now();
     const r = await wake(team(world));
-    assert.deepEqual([r.ok, world.sent, Date.now() - started < 5000], [true, [LINE], true]);
+    // One look, then the button. Whoever waits for an Enter looks again and again.
+    const after = world.jobs.slice(world.jobs.findIndex((j) => j.do === "type") + 1);
+    assert.deepEqual([r.ok, world.sent, after.slice(0, 2).map((j) => j.do ?? j.mode)], [true, [LINE], ["look", "click"]]);
   });
 
   test("a line of an earlier try that still stands there is sent, not written again", async () => {
