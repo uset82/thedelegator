@@ -122,6 +122,25 @@ test("only the three project-aware IDEs receive the trusted folder", async t => 
   }
 });
 
+for (const [system, detail] of [
+  ["Windows", "Program not found: StepCode"],
+  ["Linux", "No program named stepcode is installed."],
+  ["macOS", "The program StepCode was not found."],
+]) {
+  test(system + ": a missing program ends the attempt without polling", async t => {
+    const clock = startClock(t);
+    const modes = [];
+    const result = await openIde({ ...setup(t, "stepcode"), now: clock.now, ask: async job => {
+      modes.push(job.mode);
+      return { ok: false, reason: "failed", detail };
+    } });
+    assert.equal(clock.elapsed(), 0);
+    assert.deepEqual(modes, ["open"]);
+    assert.equal(result.reason, "window_closed");
+    assert.match(result.detail, /not found/);
+  });
+}
+
 test("abort during the polling delay prevents any further request", async t => {
   const args = setup(t, "opencode");
   const controller = new AbortController();
