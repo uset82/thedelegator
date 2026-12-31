@@ -1329,7 +1329,7 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
     const during = async (reason, meanwhile, ways = ["own", "direct", "front"]) => {
       const win = codexWith(mine);
       let tries = 0;
-      const world = desktop([win], { answer: (job) => (job.do === "type" && job.text && tries++ === 0 ? (meanwhile(win.controls[0], win.controls.at(-1)), { ok: false, reason, detail: reason }) : null) });
+      const world = desktop([win], { answer: (job) => (job.do === "type" && job.text && tries++ === 0 ? (meanwhile(win.controls[0], win.controls.at(-1)), { ok: false, did: false, frontStayed: true, reason, detail: reason }) : null) });
       world.helper.status = { ways };
       const r = await flyCodex(world, [mine]);
       return { r, world, box: win.controls.at(-1), typed: world.steps("type").filter((j) => j.text).length };
@@ -1358,6 +1358,15 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
         const kept = JSON.parse(readFileSync(lineFile(world.ctx, "codex"), "utf8"));
         assert.deepEqual(kept.rests, [], `${reason}: and nobody remembers it as ours`);
       }
+      // In this chat a letter or four may be the user's too. Only "[TheD" is written by nobody else.
+      for (const begun of ["[", "[T", "[The"]) {
+        const { r, world, typed, box } = await during(reason, (doc, field) => (field.value = begun));
+        const end = says === "no_chat_box" ? "draft_waiting" : says;
+        assert.deepEqual([r.reason, typed, box.value, world.steps("type").length], [end, 1, begun, 1], `${reason}: “${begun}” stays in this chat too`);
+        assert.deepEqual(JSON.parse(readFileSync(lineFile(world.ctx, "codex"), "utf8")).rests, [], reason);
+      }
+      const { box } = await during(reason, (doc, field) => (field.value = "[TheD"), ["own"]);
+      assert.equal(box.value, "", `${reason}: ours is taken back`);
     }
   });
 
