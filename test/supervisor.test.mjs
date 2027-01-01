@@ -25,7 +25,7 @@ import { markSeen, noteTouched, noteWindow } from "../lib/presence.mjs";
 import { contentKey } from "../lib/store.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
-import { ACTIONABLE_KINDS, pulseIdleAgents, superviseOnce, turnEnd } from "../lib/supervisor.mjs";
+import { ACTIONABLE_KINDS, isSharedChat, publicOpenFor, pulseIdleAgents, stepChatOf, superviseOnce, turnEnd } from "../lib/supervisor.mjs";
 import { grantConsent, setWakeMode, readConsent, readWakeMode } from "../lib/consent.mjs";
 import { CODEX_CONNECTOR } from "../lib/connectors/codex-app-server.mjs";
 import { wakeViaPureCode } from "../lib/connectors/ide-wake.mjs";
@@ -3052,13 +3052,17 @@ test("SW20-45 out: rests until reset day while silent, looks again once on a new
 });
 
 test("UP19-01: chat:'human' messages directed to an IDE remain wake-eligible and share handover/out visibility while private IDE chats stay private", async (t) => {
+  assert.equal(isSharedChat("everyone"), true);
+  assert.equal(isSharedChat("human"), true, "human room is treated as a shared room, not a private 1-on-1 IDE chat");
+  assert.equal(isSharedChat("ada"), false, "private IDE chat remains private");
+
   const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
   const t0 = Date.now() + 60_000;
   noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: t0 - 30_000 });
   noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working", now: t0 });
 
   // A direct question from the human in the human room (`chat: "human"`) directed to Ada.
-  p.bus().publish({
+  const humanMsg = p.bus().publish({
     sender: "human",
     receiver: "ada",
     role: "supervisor",
@@ -3068,6 +3072,19 @@ test("UP19-01: chat:'human' messages directed to an IDE remain wake-eligible and
   });
   // Plus a truly private 1-on-1 question in Ada's private chat that must never leak to Everyone.
   p.say("human", "secret private token discussion", { chat: "ada", to: ["ada"] });
+
+  // Direct supervisor helper assertions (strictly fail on predecessor e4a98a5):
+  const snap = p.look();
+  assert.equal(stepChatOf(snap, { messageId: humanMsg.id, chat: "everyone" }), "human", "stepChatOf preserves chat:'human' from the message");
+  const synthetic = {
+    ...snap,
+    duties: [
+      { who: "ada", kind: "answer", chat: "human", messageId: humanMsg.id, from: "human" },
+      { who: "ada", kind: "answer", chat: "ada", messageId: "priv_1", from: "human" },
+    ],
+  };
+  const shared = publicOpenFor(synthetic, "ada");
+  assert.deepEqual(shared.questionDuties.map((d) => d.messageId), [humanMsg.id], "publicOpenFor includes chat:'human' duties and excludes private IDE chats");
 
   let failMode = "fail";
   const engine = pretendEngine({

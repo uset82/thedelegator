@@ -861,16 +861,31 @@ test("UP19-01: page-only human profile updates via /api/team and /api/team/logo 
   assert.equal(avatar.status, 200, avatar.text);
   assert.match(avatar.headers["content-type"], /image\/svg\+xml/);
 
-  // /api/team/logo accepts human or the configured human name, and clears on empty url.
+  // /api/team/logo accepts human or the configured human name, and persists clear on empty url so GET /api/chat never re-copies it.
   const cleared = await you("/api/team/logo", { name: "human", url: "" });
   assert.equal(cleared.status, 200, cleared.text);
   assert.equal(cleared.json.name, "human");
   assert.equal(cleared.json.logo, null);
+  assert.equal(project.manifest().human.logoSource, undefined, "clearing human avatar persists empty logoSource");
   assert.equal((await get("/logo/human")).status, 404);
+  const afterClearChat = await get("/api/chat");
+  assert.equal(afterClearChat.status, 200);
+  assert.equal(afterClearChat.json.human.logo, null);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal((await get("/logo/human")).status, 404, "GET /logo/human stays 404 after GET /api/chat + 150ms");
 
   const refreshed = await you("/api/team/logo", { name: "Maya", url: "/ui/mark.svg" });
   assert.equal(refreshed.status, 200, refreshed.text);
   assert.equal(refreshed.json.name, "human");
   assert.equal(refreshed.json.logo, "/logo/human");
+  assert.equal(project.manifest().human.logoSource, "/ui/mark.svg");
   assert.equal((await get("/logo/human")).status, 200);
+
+  // Page undo after setting the avatar also clears /logo/human and stays 404 after GET /api/chat.
+  const undone = await you("/api/team", { undo: true });
+  assert.equal(undone.status, 200, undone.text);
+  assert.equal(project.manifest().human.logoSource, undefined);
+  await get("/api/chat");
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal((await get("/logo/human")).status, 404, "page undo clears cached /logo/human persistently");
 });

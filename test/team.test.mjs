@@ -42,7 +42,8 @@ import {
   teamFileNotice,
   undoTeamChange,
 } from "../lib/team.mjs";
-import { parseTeamWords } from "../lib/team-cli.mjs";
+import { createTeamCommands, parseTeamWords } from "../lib/team-cli.mjs";
+import { logoFile, logoUrl } from "../lib/logos.mjs";
 import { buildPrompt } from "../lib/prompts.mjs";
 import { noteWindow } from "../lib/presence.mjs";
 import { childEnv, eventually } from "./helpers.mjs";
@@ -578,4 +579,40 @@ test("UP19-01: manifest.human profile, aliases, collision guards, anti-tamper, C
   assert.deepEqual(parseTeamWords(["human", "Sam"], initial, {}), { human: { name: "Sam" } });
   assert.deepEqual(parseTeamWords(["human"], initial, { clear: true }), { human: null });
   assert.deepEqual(parseTeamWords(["human", "clear"], initial, {}), { human: null });
+});
+
+test("UP19-01 consistency: final team rejects ide/undo collisions with human name and CLI team undo clears cached human avatar", async (t) => {
+  // (1) Setting human name "Codex (ada)" then setting members.ada.ide = "codex" would collide on displayName("ada").
+  const p1 = makeProject(t);
+  const ctx1 = ctxOf(p1);
+  changeTeam({ ...ctx1, change: { human: { name: "Codex (ada)" } } });
+  assert.equal(isHumanAlias("Codex (ada)", loadTeam(ctx1)), true);
+  assert.throws(() => changeTeam({ ...ctx1, change: { members: { ada: { ide: "codex" } } } }), /already used by Codex \(ada\)/);
+  assert.equal(loadTeam(ctx1).agents.ada.ide, undefined, "colliding ide change was rejected");
+  assert.equal(isHumanAlias("Codex (ada)", loadTeam(ctx1)), true, "human alias stays intact");
+
+  // (2) Set human Alex -> rename to Sam -> set ada.label = Alex -> undo rename by id must fail instead of creating collision.
+  const p2 = makeProject(t);
+  const ctx2 = ctxOf(p2);
+  changeTeam({ ...ctx2, change: { human: { name: "Alex" } } });
+  const rename = changeTeam({ ...ctx2, change: { human: { name: "Sam" } } });
+  changeTeam({ ...ctx2, change: { members: { ada: { label: "Alex" } } } });
+  assert.throws(() => undoTeamChange({ ...ctx2, id: rename.id }), /already used by Alex/);
+  assert.equal(humanOf(loadTeam(ctx2)).name, "Sam", "failed undo left manifest untouched");
+  assert.equal(isHumanAlias("Sam", loadTeam(ctx2)), true);
+
+  // (3) CLI `team human --avatar=/ui/mark.svg` then `team undo` clears cached /logo/human.
+  const p3 = makeProject(t);
+  const ctx3 = ctxOf(p3);
+  const cmds = createTeamCommands({
+    loadManifest: () => ({ root: p3.root, manifest: loadTeam(ctx3) }),
+    yours: () => true,
+  });
+  await cmds.team(["human", "--avatar=/ui/mark.svg"]);
+  assert.equal(logoUrl(ctx3, HUMAN), "/logo/human");
+  assert.ok(logoFile(ctx3, HUMAN));
+  await cmds.team(["undo"]);
+  assert.equal(humanOf(loadTeam(ctx3)).logoSource, "");
+  assert.equal(logoUrl(ctx3, HUMAN), null, "team undo clears cached /logo/human when logoSource becomes empty");
+  assert.equal(logoFile(ctx3, HUMAN), null);
 });
