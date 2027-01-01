@@ -62,13 +62,17 @@ jobs:
         run: |
           node -e "
             const fs=require('fs');
-            const m=JSON.parse(fs.readFileSync('agents.manifest.json','utf8'));
+            const m=JSON.parse(fs.readFileSync('.delegator/agents.manifest.json','utf8'));
             m.agents.codex.owns=['docs/**'];
             m.agents.claude.owns=['docs/**'];
-            fs.writeFileSync('agents.manifest.json',JSON.stringify(m,null,2));
+            fs.writeFileSync('.delegator/agents.manifest.json',JSON.stringify(m,null,2));
           "
-          if npx delegator doctor > /dev/null 2>&1; then
-            echo "FAIL: overlapping lanes were accepted"; exit 1
+          code=0
+          out=$(npx delegator doctor 2>&1) || code=$?
+          if [ "$code" -ne 2 ] || ! printf '%s\n' "$out" | grep -q "Lanes must be disjoint"; then
+            echo "FAIL: expected exit code 2 and 'Lanes must be disjoint' (got exit code $code)"
+            printf '%s\n' "$out"
+            exit 1
           fi
           echo "overlap correctly rejected"
 
