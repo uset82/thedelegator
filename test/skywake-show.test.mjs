@@ -542,6 +542,41 @@ test("Kavun Code: half-written text in the box is the user's", () => {
   assert.equal(draftIn(findChatBox(kavunWindow(), KAVUN.box).box, KAVUN.box.words), "", "an empty box is no draft");
 });
 
+// ── SW20-51: Antigravity at work ──────────────────────────────────────────────
+// Seen on Windows on 1 January 2027 while Antigravity worked, 01:36 to 01:41, in a window 501 wide:
+// its box "Message input" [223,549,257,40], and in the place where "Send message" stands when it is
+// idle (seen at 01:41, off while the box is empty) the button "Cancel (Ctrl+D)" [450,591,28,28];
+// its permissions button [386,591,28,28] is off while it works and on when it is idle.
+const ANTIGRAVITY = TARGETS.antigravity;
+const agBox = () => field("Message input", [223, 549, 257, 40]);
+const agPermissions = (on = true) => ({ ...button("Agent permissions preset: Turbo, Permissions cannot be changed while it runs", [386, 591, 28, 28]), on });
+
+test("Antigravity at work: Cancel (Ctrl+D) beside its box is its Stop button", () => {
+  const found = findChatBox([agBox(), agPermissions(false), button("Cancel (Ctrl+D)", [450, 591, 28, 28])], ANTIGRAVITY.box);
+  assert.equal(found.box?.name, "Message input");
+  assert.equal(found.stop?.name, "Cancel (Ctrl+D)", "so the answer is busy while it works");
+  assert.equal(found.send, null, "no Send while it works");
+});
+
+test("Antigravity idle: Send message back in that place, and no Stop", () => {
+  const found = findChatBox([agBox(), agPermissions(), button("Send message", [450, 591, 28, 28])], ANTIGRAVITY.box);
+  assert.equal(found.stop, null);
+  assert.equal(found.send?.name, "Send message");
+});
+
+test("Antigravity: a Cancel far from its box is no sign of work, nor a plain Cancel, nor one that takes no press", () => {
+  assert.equal(findChatBox([agBox(), button("Cancel (Ctrl+D)", [1300, 100, 90, 32])], ANTIGRAVITY.box).stop, null, "a dialog's Cancel elsewhere in the window");
+  assert.equal(findChatBox([agBox(), button("Cancel", [450, 591, 28, 28])], ANTIGRAVITY.box).stop, null, "only the whole name that was seen counts");
+  assert.equal(findChatBox([agBox(), { ...button("Cancel (Ctrl+D)", [450, 591, 28, 28]), on: false }], ANTIGRAVITY.box).stop, null);
+});
+
+test("OpenCode: a Cancel beside its box is no Stop, and Stop still is one everywhere", () => {
+  const oc = field("Ask anything", [100, 500, 400, 40]);
+  assert.equal(findChatBox([oc, button("Cancel (Ctrl+D)", [300, 542, 28, 28])], TARGETS.opencode.box).stop, null);
+  assert.equal(findChatBox([oc, button("Stop", [300, 542, 28, 28])], TARGETS.opencode.box).stop?.name, "Stop", "Stop counts for every program, as before");
+  assert.equal(findChatBox([agBox(), button("Stop", [450, 591, 28, 28])], ANTIGRAVITY.box).stop?.name, "Stop", "also for Antigravity");
+});
+
 test("nothing to show with: an unknown member gives null and presses nothing", async () => {
   const unknown = { label: "Nobody", programs: ["Nobody"], box: { words: ["Ask anything"], send: ["Send"] } };
   const w = world([[field("Ask anything", [0, 0, 300, 20])]], unknown);
