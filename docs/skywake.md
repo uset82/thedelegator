@@ -25,7 +25,7 @@ This page is the agreement between the parts. Every part is built against it, so
 | `lib/skywake/mac/` | StepCode | `osascript` (JavaScript for Automation) |
 | `lib/wake.mjs`, `lib/supervisor.mjs`, `lib/receipts.mjs`, `lib/consent.mjs`, `lib/page.mjs`, `lib/mcp-stdio.mjs`, `lib/supervision-tools.mjs`, `lib/supervision-cli.mjs`, `lib/team.mjs` | DeepSeek | When to wake, what is written down, the switch per IDE, the tools and the command inside the Delegator |
 | `lib/chat-view.mjs`, `templates/ui/chat*` | WorkBuddy | What the user sees |
-| `test/skywake-contract.test.mjs`, `.github/workflows/skywake.yml`, the guides | VSC | Holds every part to this page, and reviews |
+| `test/skywake-contract.test.mjs`, `.github/workflows/skywake.yml`, the guides | Kavun Code | Holds every part to this page, and reviews |
 
 Zero dependencies: Node 18 and what each system brings along. No npm package, no Electron, no Qt.
 
@@ -147,6 +147,7 @@ export function helper({ env = process.env } = {}) {}
 - **A minimised window** shows nothing to others. Open it behind all other windows without giving it the front, do the job, and minimise it again when the helper ends. If the system can only do that by taking the front: `not_allowed`, and `detail` says so.
 - `hidden: true` means: this program shows its controls only when it is asked like a screen reader would. What the helper switches on for that is off again after the look, also after an error.
 - **On Linux a program built on Chromium decides at its start whether it shows its controls**, and most IDEs are one. A running one doesn't change its mind (measured on 1 January with Chrome 156: none of the desktop's switches helped). So `open` starts every program with `ACCESSIBILITY_ENABLED=1`. One that the user started without it: `no_way`, and `detail` says "Try closing the program and letting SkyWake start it again."
+- **On a newer Linux a program that doesn't answer drops off the desktop's list for a while.** at-spi2-core 2.60 (Ubuntu 26.04) takes a hung program off that list, so the helper finds no window of it there. It keeps the root of the last programs it has seen, checks that it is still the same program, and asks it for its children now; so it can still say that the program doesn't answer. It never uses the list of controls that stood there before the hang. The limit: a program that hung before SkyWake's first look was never seen, so it isn't known.
 - `picture`: a path. Then a PNG of this window alone is written there, also when it is covered, and the answer has `{ "path", "width", "height" }`. If the system can't: `null` and the reason in `detail`. An old picture is worse than none. On Windows the page of a covered web window is old, WorkBuddy's too, so the helper lifts that window for about a second, almost invisible and without the focus, and takes the picture then. Afterwards the window stands exactly where it stood, and a window that wasn't always on top isn't one now. A page that can be seen beside the user's window paints by itself: nobody touches its window. While the monitor is off there is no picture.
 
 ### `step`: do one thing
@@ -224,7 +225,7 @@ export function helper({ env = process.env } = {}) {}
 ```
 ```json
 { "v": 2, "id": 5, "ok": true, "reason": null, "detail": "", "ready": true, "display": "mac", "ways": ["direct", "own", "front"], "missing": [],
-  "of": 55, "calls": [ { "name": "AXUIElementCopyAttributeValue (helper axGet)", "ok": true, "say": "read AXRole \"AXApplication\"" } ] }
+  "of": 41, "calls": [ { "name": "AXUIElementCopyAttributeValue (helper axGet)", "ok": true, "say": "read AXRole \"AXApplication\"" } ] }
 ```
 
 Nobody here has a Mac, so GitHub's has to say which system call goes wrong. Waking never sends this job.
@@ -233,6 +234,7 @@ Nobody here has a Mac, so GitHub's has to say which system call goes wrong. Waki
 - Before each line the helper writes `trying <name>` to standard error. If it ends without an answer, that is the call.
 - A line that begins with `compare: ` is another spelling that was measured, and it may be wrong. Every other line is something the helper needs.
 - **It touches nothing but the test program.** `pid` is that program's process number, and only its window whose title begins with "SkyWake Mac test " counts. Without `pid` the title alone decides, also when `window` names one. No such window: nothing is read, written or pressed in any program, and the line says "no test window".
+- **The helper registers its own spelling for every system call, also for the ones macOS offers by itself.** Every object of the system is `id`, and every object that comes back through an argument is `id*` with an empty `Ref()`. A raw pointer is never handed on, and nil goes into an `id` slot as `$()`, never as plain `null` (only where `$()` fails, `null` stays the old guess). On GitHub's Mac a raw pointer that was handed on ended the helper.
 
 ## The reasons
 
