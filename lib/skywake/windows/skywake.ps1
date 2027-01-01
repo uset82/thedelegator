@@ -1,18 +1,22 @@
 # SkyWake 2.0 Windows helper (PowerShell 5.1 loop around skywake.cs).
 # Adaptive sources: opensky/controls/windows-helper.cs (MIT), cua-driver/windows/* (MIT),
 # nimwing/overlay.py (MIT), localdive (Apache-2.0).
-param([Parameter(Position = 0)][string]$CacheDir = '')
+param([Parameter(Position = 0)][string]$CacheDir = '', [switch]$Embedded, [string]$Document = '')
 
 $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $csPath = Join-Path $scriptDir 'skywake.cs'
+$embPath = Join-Path $scriptDir 'embedded.cs'
+$sourcePath = if ($Embedded) { $embPath } else { $csPath }
+$typeName = if ($Embedded) { 'SkyWake.Embedded' } else { 'SkyWake.Helper' }
+$document = $Document
 $loaded = $false
 try {
   Add-Type -AssemblyName Accessibility
   Add-Type -AssemblyName UIAutomationClient
   Add-Type -AssemblyName UIAutomationTypes
   $refs = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','Accessibility','UIAutomationClient','UIAutomationTypes','WindowsBase')
-  $source = [System.IO.File]::ReadAllText($csPath, [System.Text.Encoding]::UTF8)
+  $source = [System.IO.File]::ReadAllText($sourcePath, [System.Text.Encoding]::UTF8)
   if ([string]::IsNullOrWhiteSpace($CacheDir)) {
     $CacheDir = Join-Path ([System.IO.Path]::GetTempPath()) 'thedelegator-skywake'
   }
@@ -47,7 +51,7 @@ try {
         try {
           if ((New-Object System.IO.FileInfo($dll)).Length -gt 0) {
             Add-Type -Path $dll -ErrorAction Stop
-            if ($null -ne ('SkyWake.Helper' -as [type])) { $loaded = $true }
+            if ($null -ne ("$typeName" -as [type])) { $loaded = $true }
             else { throw 'SkyWake type missing' }
           } else {
             throw 'empty cache file'
@@ -78,7 +82,7 @@ try {
         if ([System.IO.File]::Exists($dll)) {
           try {
             Add-Type -Path $dll -ErrorAction Stop
-            if ($null -ne ('SkyWake.Helper' -as [type])) { $loaded = $true }
+            if ($null -ne ("$typeName" -as [type])) { $loaded = $true }
           } catch {
             $loaded = $false
             try { [System.IO.File]::Delete($dll) } catch {}
@@ -98,7 +102,13 @@ try {
 }
 $helper = $null
 try {
-  $helper = New-Object SkyWake.Helper
+  if ($Embedded) {
+    $hwnd = [IntPtr]::Zero
+    if ([string]::IsNullOrWhiteSpace($document) -eq $false) { try { $hwnd = [IntPtr]::Parse($document) } catch {} }
+    $helper = New-Object $typeName $hwnd ""
+  } else {
+    $helper = New-Object $typeName
+  }
   $reader = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), (New-Object System.Text.UTF8Encoding($false)))
   $writer = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), [System.Text.Encoding]::ASCII)
   $writer.AutoFlush = $true
