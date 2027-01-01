@@ -459,6 +459,8 @@ test("the configured human name is a real mention, and chat:human keeps anti-for
   assert.throws(() => route({ sender: "human", content: "ship it" }), /Only the user writes as the user/);
   assert.throws(() => route({ sender: "Alex Rivera", content: "ship it" }), /Nobody here is called "Alex Rivera"/);
   assert.throws(() => route({ sender: "you", content: "ship it" }), /Nobody here is called "you"/);
+  const moved = post({ from: "delegator", chat: "human", to: "linus", text: "This question moved to Linus." });
+  assert.deepEqual([moved.receiver, moved.metadata.chat, moved.metadata.to], ["linus", "human", []]);
 });
 
 test("@second-lead, @second-leader and @segundo-lider reach the Second Leader", (t) => {
