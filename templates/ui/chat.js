@@ -408,10 +408,10 @@ function drawOver() {
     ]);
   }
   if (over.kind === "plugins") {
-    const list = Object.entries(v?.plugins ?? {});
+    const list = Array.isArray(v?.plugins) ? v.plugins : Object.entries(v?.plugins ?? {}).map(([name, caps]) => ({ name, caps }));
     fill(el, [
       h("p", { class: "hint", key: "plugins-note" }, "Connected on this project (read-only). External plugins require your approval in a future update."),
-      ...list.map(([name, caps], n) => h("div", { class: "row plugin-row", key: `plugin-${name}` }, faceOf(name), h("span", { class: "row-name" }, v.people[name]?.show ?? name), h("small", null, caps.join(", ")))),
+      ...list.map((p) => h("div", { class: "row plugin-row", key: `plugin-${p.name}` }, faceOf(p.name), h("span", { class: "row-name" }, p.show ?? v.people[p.name]?.show ?? p.name), h("small", null, (p.caps ?? []).join(", ")))),
     ]);
   }
   if (over.kind === "names") text.setAttribute("aria-activedescendant", `over-${over.at}`);
@@ -436,9 +436,9 @@ let fileTimer = null;
 function lookForFiles(words, kind = "all") {
   clearTimeout(fileTimer);
   fileTimer = setTimeout(async () => {
-    const got = await hub(`/api/chat/files?kind=${kind}&q=${encodeURIComponent(words)}`).catch(() => ({ files: [], hits: [] }));
+    const got = await hub(`/api/chat/files?kind=${kind}&q=${encodeURIComponent(words)}`).catch(() => ({ items: [], files: [] }));
     if (over.kind !== "files" && over.kind !== "images") return;
-    const hits = got.hits ?? got.files ?? [];
+    const hits = Array.isArray(got.items) ? got.items : (got.files ?? []).map((path) => ({ path, name: String(path).split("/").at(-1) ?? path, kind: "file", previewUrl: null }));
     const taken = new Set(ui.attachments.map((a) => a.path));
     Object.assign(over, { hits: hits.filter((f) => !taken.has(f.path ?? f)), asked: true, at: 0 });
     drawOver();

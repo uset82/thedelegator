@@ -1605,10 +1605,10 @@ test("CM-03: the view declares its capabilities and lists only connected plugins
   const { view } = start(t);
   const v = view();
   assert.ok(Array.isArray(v.can) && v.can.includes("attachments") && v.can.includes("askFirst"), "the hub advertises both new capabilities");
-  assert.ok(v.plugins && typeof v.plugins === "object" && !Array.isArray(v.plugins), "plugins are keyed by IDE");
-  for (const [name, caps] of Object.entries(v.plugins)) {
-    assert.ok(v.team.members.some((m) => m.name === name), `${name} is a real IDE member`);
-    assert.ok(Array.isArray(caps) && caps.length > 0, `${name} has no empty plugin entry`);
+  assert.ok(Array.isArray(v.plugins), "plugins are a connected-only list");
+  for (const p of v.plugins) {
+    assert.ok(v.team.members.some((m) => m.name === p.name), `${p.name} is a real IDE member`);
+    assert.ok(Array.isArray(p.caps) && p.caps.length > 0, `${p.name} has no empty plugin entry`);
   }
 });
 
@@ -1656,7 +1656,7 @@ test("CM-03: the ask-first card hangs on the plan, stops with withdraw for tasks
     { label: "Yes, go ahead", act: "approve-ask-first" },
     { label: "Stop here", act: "cancel-ask-first" },
   ], "a message ask stops with cancel");
-  assert.match(card.more, /connected hook stops edits/i, "a connected unpaused hook really stops edits");
+  assert.equal(card.more, "Edits and commits are stopped by its connected hook until you say yes.", "a connected unpaused hook really stops edits and commits");
 
   const taskDuty = { ...duty, taskId: "CM-09" };
   const taskCard = askFirstCardOf(s, teamWithHook, taskDuty);
@@ -1664,10 +1664,9 @@ test("CM-03: the ask-first card hangs on the plan, stops with withdraw for tasks
   assert.equal(taskCard.taskId, "CM-09");
 
   const hookless = askFirstCardOf(s, { paused: false, members: [{ name: "ada", connected: false, paused: false }] }, duty);
-  assert.match(hookless.more, /told to wait/i, "hookless IDEs are only told to wait");
-  assert.match(hookless.more, /check, delivery and wake/i, "and blocked at check, delivery and wake");
+  assert.equal(hookless.more, "No edit hook is active here: it is told to wait and blocked at check, delivery, and wake.", "hookless IDEs are told the truth");
   const paused = askFirstCardOf(s, { paused: true, members: teamWithHook.members }, duty);
-  assert.match(paused.more, /told to wait/i, "paused control does not claim a live hook stop");
+  assert.match(paused.more, /No edit hook is active here/, "paused control does not claim a live hook stop");
 
   const nodes = walk(askCard({ task: null }, view(), [card], 0));
   assert.ok(nodes.some((n) => n.dataset?.act === "choose" && n.dataset?.ask === plan.id && n.dataset?.option === 0), "Yes acts on the plan id");
