@@ -225,7 +225,7 @@ export function helper({ env = process.env } = {}) {}
 ```
 ```json
 { "v": 2, "id": 5, "ok": true, "reason": null, "detail": "", "ready": true, "display": "mac", "ways": ["direct", "own", "front"], "missing": [],
-  "of": 41, "calls": [ { "name": "AXUIElementCopyAttributeValue (helper axGet)", "ok": true, "say": "read AXRole \"AXApplication\"" } ] }
+  "of": 45, "calls": [ { "name": "AXUIElementCopyAttributeValue (helper axGet)", "ok": true, "say": "read AXRole \"AXApplication\"" } ] }
 ```
 
 Nobody here has a Mac, so GitHub's has to say which system call goes wrong. Waking never sends this job.
@@ -234,7 +234,8 @@ Nobody here has a Mac, so GitHub's has to say which system call goes wrong. Waki
 - Before each line the helper writes `trying <name>` to standard error. If it ends without an answer, that is the call.
 - A line that begins with `compare: ` is another spelling that was measured, and it may be wrong. Every other line is something the helper needs.
 - **It touches nothing but the test program.** `pid` is that program's process number, and only its window whose title begins with "SkyWake Mac test " counts. Without `pid` the title alone decides, also when `window` names one. No such window: nothing is read, written or pressed in any program, and the line says "no test window".
-- **The helper registers its own spelling for every system call, also for the ones macOS offers by itself.** Every object of the system is `id`, and every object that comes back through an argument is `id*` with an empty `Ref()`. A raw pointer is never handed on, and nil goes into an `id` slot as `$()`, never as plain `null` (only where `$()` fails, `null` stays the old guess). On GitHub's Mac a raw pointer that was handed on ended the helper.
+- **The helper registers its own spelling for every system call, also for the ones macOS offers by itself.** Every object of the system is `id`, and every object that comes back through an argument is `id*` with an empty `Ref()`. A raw pointer of such an object is never handed on, and nil goes into an `id` slot as `$()`, never as plain `null` (only where `$()` fails, `null` stays the old guess). On GitHub's Mac a raw pointer that was handed on ended the helper. **Plain memory is something else:** the bytes of an NSData or a malloc buffer go as `void *`, and that works — the letters are typed that way. A colour goes the other way: an NSColor's `CGColor` is such a raw pointer, so the pointer's dots and ring are small pictures, not coloured layers.
+- **Only a real string is a text.** Where a control has no title, macOS puts a placeholder object into the list, an `AXValueRef` of the type `kAXValueAXErrorType`. It counts as not there: the name is `""`, a value is `null`. Long numbers come as strings: the length of an empty answer is `"0"`, not `0`. They are turned into numbers before they are compared. `AXValueGetValue` says true on a real Mac, but its `Ref` stays empty. Places and sizes are read from the description of the value. A window without `kCGWindowIsOnscreen` isn't on the screen.
 
 ## The reasons
 
