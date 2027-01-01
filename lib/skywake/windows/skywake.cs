@@ -3769,11 +3769,12 @@ namespace SkyWake
       int[] dest = row != null ? new int[] { row.sx + row.sw / 2, row.sy + row.sh / 2 } : new int[] { wr.Left + (wr.Right - wr.Left) / 2, wr.Top + (wr.Bottom - wr.Top) / 2 };
       bool flew = false;
       int[] flownAt = null;
-      if (pointerSpec != null)
+      if (pointerSpec != null || doWhat == "click")
       {
         PointerFlight pf = pointer.Fly(hwnd, from, dest, pointerSpec);
         flew = pf.flew; flownAt = pf.at;
       }
+      if (doWhat == "click" && !flew) return Fail(id, "failed", "Pointer not visible. No click sent.");
       if (doWhat == "fly")
       {
         Dictionary<string, object> a = Ok(id, "Pointer flown");
@@ -4120,6 +4121,7 @@ namespace SkyWake
     DateTime start;
     int durationMs;
     bool flying, visible;
+    int frames;
     ManualResetEvent done;
     int tailDots = 0, tailSpacingMs = 0, rippleMs = 0, pressMs = 0, restMs = 0, fadeMs = 0;
     float tailWidth = 1f, rippleRadius = 0f, pressScale = 1f;
@@ -4165,7 +4167,7 @@ namespace SkyWake
       Native.MSG msg;
       while (Native.GetMessageW(out msg, IntPtr.Zero, 0, 0))
       {
-        if (msg.message == 0x0113) { try { Tick(); } catch {} continue; } // WM_TIMER
+        if (msg.message == 0x0113) { try { Tick(); } catch { lock (gate) HidePointer(); } continue; } // WM_TIMER
         if (msg.message == 0x0010 || msg.message == 0x0012) break; // WM_CLOSE/WM_QUIT
         Native.TranslateMessage(ref msg);
         Native.DispatchMessageW(ref msg);
@@ -4263,28 +4265,33 @@ namespace SkyWake
         else from = dest;
         int dx = dest[0] - from[0], dy = dest[1] - from[1];
         double dist = Math.Sqrt(dx * dx + dy * dy);
-        double perPx = 0.6;
-        object pp;
-        if (spec.TryGetValue("msPerPx", out pp) && pp != null)
-        {
-          double d; if (double.TryParse(Convert.ToString(pp, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out d)) perPx = d;
-        }
-        int msMin = SpecInt("msMin", 260), msMax = SpecInt("msMax", 900);
+        double perPx = 0.20;
+        int msMin = 300, msMax = 450;
         durationMs = Math.Max(1, Math.Min(msMax, (int)(msMin + dist * perPx)));
         if (!animations) durationMs = 1;
         targetOrigin = haveTr ? new int[] { tr.Left, tr.Top } : new int[] { 0, 0 };
         start = DateTime.UtcNow;
-        flying = true; visible = true; lastPos = from;
+        frames = 0; flying = true; visible = true; lastPos = from;
         if (done != null) done.Close();
         done = new ManualResetEvent(false);
       }
-      done.WaitOne(durationMs + 800);
+      bool completed = done.WaitOne(durationMs + 800);
       lock (gate)
       {
-        res.flew = animations && visible;
+        Native.POINT tip = new Native.POINT(); tip.X = dest[0]; tip.Y = dest[1];
+        res.flew = completed && animations && visible && !flying && frames >= 2
+          && Native.IsWindowVisible(hwnd) && Native.GetAncestor(Native.WindowFromPoint(tip), 2) == target;
+        if (!res.flew) HidePointer();
         res.at = lastPos ?? dest;
       }
       return res;
+    }
+
+    void HidePointer()
+    {
+      flying = visible = false;
+      Native.ShowWindow(hwnd, 0);
+      if (done != null) done.Set();
     }
 
     void Tick()
@@ -4295,9 +4302,7 @@ namespace SkyWake
         if (!visible && !flying) return;
         if (target == IntPtr.Zero || !Native.IsWindow(target) || !Native.IsWindowVisible(target) || Native.IsIconic(target))
         {
-          Native.ShowWindow(hwnd, 0);
-          flying = false;
-          if (done != null) done.Set();
+          HidePointer();
           return;
         }
         Native.RECT tr;
@@ -4324,15 +4329,20 @@ namespace SkyWake
             while (trail.Count > keep) trail.RemoveAt(0);
           }
           lastPos = pos;
+          if (!DrawAt(pos)) { HidePointer(); return; }
+          frames++;
           if (elapsed >= durationMs)
           {
             flying = false;
             lastPos = dest;
             if (done != null) done.Set();
           }
-          DrawAt(pos);
         }
-        else if (visible && lastPos != null) DrawAt(lastPos);
+        else if (visible && lastPos != null)
+        {
+          double since = (DateTime.UtcNow - start).TotalMilliseconds - durationMs;
+          if (since > Math.Max(pressMs, rippleMs) + 400 || !DrawAt(lastPos)) HidePointer();
+        }
       }
     }
 
@@ -4378,12 +4388,12 @@ namespace SkyWake
       return fb;
     }
 
-    void DrawAt(int[] pos)
+    bool DrawAt(int[] pos)
     {
-      if (hwnd == IntPtr.Zero || pos == null) return;
+      if (hwnd == IntPtr.Zero || pos == null) return false;
       try
       {
-        int w = 180, h = 72, tipX = 10, tipY = 10;
+        int w = 440, h = 280, tipX = 140, tipY = 140;
         int ox = pos[0] - tipX, oy = pos[1] - tipY;
         using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb))
         {
@@ -4469,15 +4479,19 @@ namespace SkyWake
               pts.Add(new PointF((float)tx + 14, (float)ty + 18));
               pts.Add(new PointF((float)tx + 23, (float)ty + 17));
             }
+            g.TranslateTransform(tipX, tipY);
+            g.ScaleTransform(1.45f, 1.45f);
+            g.TranslateTransform(-tipX, -tipY);
             using (SolidBrush br = new SolidBrush(fill)) g.FillPolygon(br, pts.ToArray());
             using (Pen pn = new Pen(edge, ew)) { pn.LineJoin = LineJoin.Round; g.DrawPolygon(pn, pts.ToArray()); }
+            g.ResetTransform();
             string label = SpecStr("label", "");
             if (!string.IsNullOrEmpty(label))
             {
-              using (Font f = new Font("Segoe UI", 9f, FontStyle.Bold))
+              using (Font f = new Font("Segoe UI", 12f, FontStyle.Bold))
               {
                 SizeF sz = g.MeasureString(label, f);
-                float lx = (float)tx + 26, ly = (float)ty;
+                float lx = (float)tx + 42, ly = (float)ty;
                 using (SolidBrush bg = new SolidBrush(Color.FromArgb(225, 15, 23, 42))) g.FillRectangle(bg, lx - 3, ly - 2, sz.Width + 6, sz.Height + 4);
                 using (SolidBrush tb = new SolidBrush(Color.White)) g.DrawString(label, f, tb, lx, ly);
               }
@@ -4492,9 +4506,13 @@ namespace SkyWake
             Native.SIZE size = new Native.SIZE(); size.cx = w; size.cy = h;
             Native.POINT src = new Native.POINT(); src.X = 0; src.Y = 0;
             Native.BLENDFUNCTION blend = new Native.BLENDFUNCTION(); blend.BlendOp = 0; blend.BlendFlags = 0; blend.SourceConstantAlpha = 255; blend.AlphaFormat = 1;
-            Native.UpdateLayeredWindow(hwnd, IntPtr.Zero, ref dst, ref size, screenDc, ref src, 0, ref blend, 2);
+            if (!Native.UpdateLayeredWindow(hwnd, IntPtr.Zero, ref dst, ref size, screenDc, ref src, 0, ref blend, 2)) return false;
             IntPtr after = Native.GetWindow(target, 3); // GW_HWNDPREV: directly above our target window only
-            Native.SetWindowPos(hwnd, after, ox, oy, w, h, 0x0010 | 0x0001); // SWP_NOACTIVATE | SWP_NOSIZE? keep size
+            // Show without stealing focus. Never insert the overlay relative to itself.
+            const uint show = 0x0040 | 0x0010 | 0x0001; // SHOWWINDOW | NOACTIVATE | NOSIZE
+            uint flags = after == hwnd ? show | 0x0004u : show;
+            return Native.SetWindowPos(hwnd, after, ox, oy, w, h, flags)
+              && Native.IsWindowVisible(hwnd) && Native.GetWindow(target, 3) == hwnd;
           }
           finally
           {
@@ -4504,7 +4522,7 @@ namespace SkyWake
           }
         }
       }
-      catch {}
+      catch { return false; }
     }
 
     public void Dispose()

@@ -2652,3 +2652,34 @@ public class C { [DllImport("user32.dll")] public static extern bool PostMessage
     assert.equal(passed, 10, "open showed the page 10 of 10");
   });
 }
+
+test("Windows refuses a click after a failed pointer flight", () => {
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8");
+  const step = cs.slice(cs.indexOf("PointerFlight pf = pointer.Fly"), cs.indexOf("StepResult chosen = null, lastAtt"));
+  assert.match(step, /if \(doWhat == "click" && !flew\) return Fail/);
+});
+
+test("Windows pointer is visible above its target without taking focus", {
+  skip: process.platform !== "win32" || process.env.SKYWAKE_LIVE !== "1",
+}, () => {
+  const script = [
+    "Add-Type -AssemblyName Accessibility,UIAutomationClient,UIAutomationTypes,System.Windows.Forms",
+    "Add-Type -Path './lib/skywake/windows/skywake.cs' -ReferencedAssemblies System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll,Accessibility,UIAutomationClient,UIAutomationTypes,WindowsBase",
+    "$form = New-Object Windows.Forms.Form",
+    "$form.Text = 'SkyWake pointer test'",
+    "$form.Show()",
+    "[Windows.Forms.Application]::DoEvents()",
+    "$pointer = New-Object SkyWake.PointerHost",
+    "try {",
+    "$target = $form.Handle",
+    "$flight = $pointer.Fly($target,$null,[int[]]@(($form.Left+150),($form.Top+100)),[SkyWake.Json]::Parse('{\"label\":\"Test\"}'))",
+    "$overlay = $pointer.GetType().GetField('hwnd','Instance,NonPublic').GetValue($pointer)",
+    "$native = $pointer.GetType().Assembly.GetType('SkyWake.Native')",
+    "if (!$flight.flew -or !$native::IsWindowVisible($overlay) -or $native::GetWindow($target,3) -ne $overlay -or $native::GetForegroundWindow() -eq $overlay) { throw 'Invisible or misplaced pointer' }",
+    "$form.Hide()",
+    "if ($pointer.Fly($target,$null,[int[]]@(10,10),$null).flew) { throw 'Hidden target reported success' }",
+    "} finally { $pointer.Dispose(); $form.Dispose() }",
+  ].join("\n");
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-Command", "$ErrorActionPreference='Stop'; " + script], { encoding: "utf8", timeout: 20000 });
+  assert.equal(r.status, 0, r.stderr);
+});
