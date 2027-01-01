@@ -52,27 +52,38 @@ Tomado de la sección *Acceptance* del contrato:
 - **sha** — el commit exacto probado, en hexadecimal (`c4b9719`).
 - **appVersion** — la versión exacta de la aplicación observada.
 - **flightId** — el vuelo; un mismo vuelo no puede probar dos destinos.
-- **events** — el orden de eventos del vuelo: al menos tres tokens, el primero
-  `takeoff` y el último `land`, sin repetir ninguno de los dos en medio, y
-  ninguno puede nombrar un fallo. Un `take-off` con guion vale como `takeoff`.
-- **outcome** — lo medido comparando la escena desechable antes y después, dicho
-  en afirmativo (`ok`, `matched`, `verified`, `unchanged`, `equal`, `same`,
-  `confirmed`, `expected`…). Una palabra de fallo (`failed`, `falló`, `mismatch`,
-  `error`, `no effect`, `nothing happened`, `unclear`…) lo invalida, aunque el
-  resto de campos esté completo y `status` diga `verified`.
-- **interruption** — qué pasó al interrumpir con Stop y si se soltó la entrada
-  retenida, también en afirmativo y con las mismas palabras de fallo prohibidas.
+- **outcome** — objeto `{ expected, observed }`, los dos objetos de datos con
+  hojas de texto, número finito, booleano o `null`. El validador compara los dos
+  por su contenido (el orden de las claves da igual): si no son iguales, la fila
+  no cuenta (`outcome:mismatch`). Un `outcome` que sea una frase, un array o un
+  objeto vacío se rechaza como `outcome:unstructured` o `outcome:empty`. No hay
+  lectura de palabras en inglés: una frase que suene a éxito no es evidencia.
+- **flight** — la lista ordenada de eventos del vuelo que aterrizó, cada uno
+  `{ type, at }` con `type` en `takeoff`, `approach`, `press`, `applied`,
+  `release`, `land` y `at` un número finito en milisegundos, no decreciente.
+  Debe empezar en `takeoff`, terminar en `land` sin repetirlos en medio, tener un
+  `press` con `dispatched: true` seguido de un `applied` con `changed: true`
+  (acción realmente ejecutada y cambio realmente observado en la aplicación) y
+  un `release` con `released: true` antes de aterrizar. Un vuelo con eventos
+  `cancelled` no es un vuelo aterrizado (`flight:malformed`): la cancelación
+  tiene su propio registro.
+- **cancellation** — objeto validado aparte por `validateCancellation`:
+  `cancelled: true`, `stopAt > 0`, `pressesBeforeStop` entero ≥ 0,
+  `pressesAfterStop === 0` (ninguna entrada después de Stop),
+  `released: true` y `releaseEvidence` de 6 o más caracteres. Nunca vale una
+  frase: `cancellation:input_after_stop`, `cancellation:not_released`,
+  `cancellation:no_release_evidence` o `cancellation:malformed` la rechazan.
 - **reviewer** — otro miembro del equipo; revisarse a sí mismo no cuenta.
 - **kind** — obligatorio y exactamente `real`. `mock`, `simulated`, `synthetic`
   o ausente se rechazan (`kind:mock`, `kind:missing`), igual que las marcas
   `simulated: true`, `synthetic: true`, `mock: true` o `fixture: true`.
 
-Además cada campo tiene un mínimo: `sha` hexadecimal de 7 a 40 (`HEAD~1`,
-`develop` o `c4b971` no cuentan), `flightId` de 4 o más sin espacios,
-`appVersion` con algún dígito, `outcome` e `interruption` de 10 o más
-caracteres. Los rellenos que no dicen nada (`n/a`, `none`, `todo`, `done`,
-`placeholder`, `...`) se rechazan como `placeholder:<campo>` y los textos
-demasiado cortos como `thin:<campo>`.
+Además cada identificador tiene un mínimo: `sha` hexadecimal de 7 a 40
+(`HEAD~1`, `develop` o `c4b971` no cuentan), `flightId` de 4 o más sin espacios,
+`appVersion` con algún dígito, `reviewer` de 2 o más. Los rellenos que no dicen
+nada (`n/a`, `none`, `todo`, `placeholder`, `...`) se rechazan como
+`placeholder:<campo>` y los textos demasiado cortos como `thin:<campo>`. El
+resultado y la cancelación nunca se aceptan como texto libre.
 
 Una devolución correcta de la API no prueba visibilidad humana ni el efecto
 esperado. No se guardan capturas, texto privado ni secretos.
@@ -90,19 +101,24 @@ esperado. No se guardan capturas, texto privado ni secretos.
    `kind:mock`, `kind:missing`) o `simulated`/`synthetic`/`mock`/`fixture` en
    `true` se rechazan aunque el resto de los campos estén completos.
 5. Un sha que no es un commit (`HEAD`, `develop`, vacío) se rechaza.
-6. Datos mal formados o contradictorios con `verified` no cuentan: eventos con
-   nulos, textos o menos de tres pasos (`events:malformed`, `events:too_few`),
-   eventos fuera de orden o sin `takeoff` inicial y `land` final
-   (`events:order`), un evento que nombra un fallo, un `outcome` o
-   `interruption` negativo (`*:contradicts_verified`) o sin afirmación medida
-   (`*:not_affirmative`).
-7. La matriz vacía no inventa nada: 44 filas pendientes, sin sha, versión,
-   vuelo, eventos, resultado, interrupción ni revisor.
+6. Datos mal formados o que no prueban una acción real no cuentan: el vuelo
+   (`flight:malformed`, `flight:too_few`, `flight:order`), una acción no enviada
+   (`flight:no_action`), un cambio no observado (`flight:no_observed_change`),
+   una entrada sin soltar (`flight:not_released`), un `outcome` sin datos o que
+   no coincide con lo esperado (`outcome:unstructured`, `outcome:empty`,
+   `outcome:mismatch`) y una cancelación sucia (`cancellation:*`).
+7. La cancelación y el resultado se validan por separado: un registro con
+   `status: verified` necesita las dos cosas buenas, y una cancelación correcta
+   nunca sustituye a un resultado medido.
+8. La matriz vacía no inventa nada: 44 filas sin sha, versión, vuelo, resultado,
+   cancelación ni revisor.
 
 ## Resultados verificados
 
 Ninguno todavía. Cada ronda real se añade aquí como `### miembro/escenario` con
-sus campos `sha`, `appVersion`, `flightId`, `events`, `outcome`, `interruption`
-y `reviewer`, y solo entonces su casilla de la matriz pasa a ✅ verificado. Solo
-Codex coordina las rondas reales; la publicación del SHA revisado y la
-integración a `origin/develop` corresponden a Antigravity con autorización.
+sus campos `sha`, `appVersion`, `flightId`, `flight`, `outcome`, `cancellation`
+y `reviewer`, y solo entonces su casilla de la matriz pasa a ✅ verificado. El
+validador de esta matriz es `test/fixtures/flying/matrix.mjs` y sus pruebas
+`test/skywake-matrix.test.mjs`. Solo Codex coordina las rondas reales; la
+publicación del SHA revisado y la integración a `origin/develop` corresponden a
+Antigravity con autorización.

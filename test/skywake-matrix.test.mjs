@@ -3,8 +3,10 @@
  *
  * 11 members × 4 scenarios = 44 target records (docs/skywake-flying.md).
  * Nothing in this file records a real result: it proves that missing, duplicated,
- * blocked, omitted, failed or simulated evidence never counts toward the 44, and
- * that the results document only claims what the 44 rows actually say.
+ * blocked, omitted, failed, mocked or simulated evidence never counts toward the
+ * 44, that evidence is counted from structured data and never from English
+ * prose, that a cancellation is validated on its own, and that the results
+ * document only claims what the 44 rows actually say.
  */
 
 import test from "node:test";
@@ -12,12 +14,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { colourOf } from "../lib/skywake/pointer.mjs";
 import {
+  EVENT_TYPES,
   MEMBERS,
+  REQUIRED,
   SCENARIOS,
   blankMatrix,
   ideKeyOf,
   realRecord,
   targetIds,
+  validateCancellation,
   validateEvidence,
 } from "./fixtures/flying/matrix.mjs";
 
@@ -53,7 +58,7 @@ test("FS-06: a blank matrix invents nothing", () => {
   assert.equal(rows.length, 44);
   for (const row of rows) {
     assert.equal(row.status, "pending");
-    for (const field of ["sha", "appVersion", "flightId", "events", "outcome", "interruption", "reviewer"]) assert.equal(row[field], undefined, `${row.id} carries no ${field}`);
+    for (const field of REQUIRED) assert.equal(row[field], undefined, `${row.id} carries no ${field}`);
   }
   const out = validateEvidence(rows);
   assert.equal(out.counted, 0);
@@ -74,7 +79,7 @@ test("FS-06: a verified row still needs a real run behind it, not a simulation o
   for (const kind of ["simulated", "mock", "synthetic", "fixture-run", "", undefined]) {
     const out = validateEvidence([{ ...realRecord("codex", "scene"), kind }]);
     assert.equal(out.counted, 0, `kind ${JSON.stringify(kind)} is not real evidence`);
-    assert.deepEqual(out.problems.map((p) => p.reason), [`kind:${kind === undefined ? "missing" : kind === "" ? "missing" : kind}`]);
+    assert.deepEqual(out.problems.map((p) => p.reason), [`kind:${kind === undefined || kind === "" ? "missing" : kind}`]);
   }
   for (const flag of ["simulated", "synthetic", "mock", "fixture"]) {
     const out = validateEvidence([{ ...realRecord("codex", "scene"), [flag]: true }]);
@@ -99,14 +104,14 @@ test("FS-06: the same flight id on two members never counts twice", () => {
 
 test("FS-06: a verified row missing any recorded field does not count", () => {
   const full = realRecord("workbuddy", "blender");
-  for (const field of ["sha", "appVersion", "flightId", "events", "outcome", "interruption", "reviewer"]) {
+  for (const field of REQUIRED) {
     const row = { ...full };
     delete row[field];
     const out = validateEvidence([row]);
     assert.equal(out.counted, 0, `without ${field} it does not count`);
     assert.deepEqual(out.problems.map((p) => p.reason), [`missing:${field}`]);
   }
-  assert.ok(full.events.length >= 3, "the event order is a sequence, not one word");
+  assert.ok(full.flight.length >= 5, "the flight is a sequence of events, not one word");
 });
 
 test("FS-06: the reviewer has to be somebody else", () => {
@@ -176,11 +181,12 @@ test("FS-06: the 11 members resolve to 11 IDE product keys and 11 pointer colour
 });
 
 test("FS-06: the four probes Codex ran (null events, failed outcome, failed interruption, mock kind) all count zero", () => {
+  const base = realRecord("codex", "scene");
   const probes = {
-    "events=[null,null,null]": { ...realRecord("codex", "scene"), events: [null, null, null] },
-    "outcome='failed'": { ...realRecord("codex", "scene"), outcome: "failed" },
-    "interruption='failed'": { ...realRecord("codex", "scene"), interruption: "failed" },
-    "kind='mock'": { ...realRecord("codex", "scene"), kind: "mock" },
+    "flight=[null,null,null]": { ...base, flight: [null, null, null] },
+    "outcome='failed'": { ...base, outcome: "failed" },
+    "cancellation='failed'": { ...base, cancellation: "failed" },
+    "kind='mock'": { ...base, kind: "mock" },
   };
   for (const [name, row] of Object.entries(probes)) {
     const out = validateEvidence([row]);
@@ -191,78 +197,158 @@ test("FS-06: the four probes Codex ran (null events, failed outcome, failed inte
   assert.deepEqual(
     Object.fromEntries(Object.entries(probes).map(([name, row]) => [name, validateEvidence([row]).problems[0].reason])),
     {
-      "events=[null,null,null]": "events:malformed",
-      "outcome='failed'": "outcome:contradicts_verified",
-      "interruption='failed'": "interruption:contradicts_verified",
+      "flight=[null,null,null]": "flight:malformed",
+      "outcome='failed'": "outcome:unstructured",
+      "cancellation='failed'": "cancellation:malformed",
       "kind='mock'": "kind:mock",
     },
   );
 });
 
-test("FS-06: events must be a real flight order, not a shape", () => {
-  const cases = [
-    [[], "missing:events"],
-    [["takeoff", "land"], "events:too_few"],
-    [["takeoff", "", "land"], "events:malformed"],
-    [["takeoff", "  ", "land"], "events:malformed"],
-    [["takeoff", 7, "land"], "events:malformed"],
-    [["takeoff", "n/a", "land"], "events:malformed"],
-    ["takeoff,press,land", "events:malformed"],
-    [["land", "press", "takeoff"], "events:order"],
-    [["approach", "press", "land"], "events:order"],
-    [["takeoff", "press", "settled"], "events:order"],
-    [["takeoff", "land", "press", "land"], "events:order"],
-    [["takeoff", "press", "takeoff", "land"], "events:order"],
-    [["takeoff", "press_failed", "land"], "events:contradicts_verified"],
-    [["takeoff", "press", "no effect observed", "land"], "events:contradicts_verified"],
-  ];
-  for (const [events, reason] of cases) {
-    const out = validateEvidence([{ ...realRecord("claude", "scene"), events }]);
-    assert.equal(out.counted, 0, `events ${JSON.stringify(events)} do not count`);
-    assert.deepEqual(out.problems.map((p) => p.reason), [reason], `events ${JSON.stringify(events)}`);
+test("FS-06: the three prose probes Codex ran on 2010a4b count zero now (no keyword reading)", () => {
+  const base = realRecord("codex", "scene");
+  const probes = {
+    "cancellation says 'button was never released'": { ...base, cancellation: "button was never released" },
+    "outcome says 'object did not match expected position'": { ...base, outcome: "object did not match expected position" },
+    "events are takeoff, cancelled, land": { ...base, flight: ["takeoff", "cancelled", "land"] },
+  };
+  const got = Object.fromEntries(Object.entries(probes).map(([name, row]) => [name, validateEvidence([row])]));
+  for (const [name, out] of Object.entries(got)) {
+    assert.equal(out.counted, 0, `${name} must not count`);
+    assert.equal(out.problems.length, 1, `${name}: ${JSON.stringify(out.problems)}`);
   }
-  // A longer real order still counts, including a hyphenated take-off.
-  for (const events of [["takeoff", "approach", "press", "release", "settled", "land"], ["take-off", "approach", "press", "land"]]) {
-    assert.equal(validateEvidence([{ ...realRecord("claude", "scene"), events }]).counted, 1, `events ${JSON.stringify(events)} count`);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(got).map(([name, out]) => [name, out.problems[0].reason])),
+    {
+      "cancellation says 'button was never released'": "cancellation:malformed",
+      "outcome says 'object did not match expected position'": "outcome:unstructured",
+      "events are takeoff, cancelled, land": "flight:malformed",
+    },
+  );
+
+  // Even a sentence that reads like success is not evidence: only data is.
+  const praise = {
+    ...base,
+    outcome: "ok: everything matched the expected position perfectly",
+    cancellation: "ok: button released, no presses after stop",
+  };
+  assert.equal(validateEvidence([praise]).counted, 0, "prose never counts, however affirmative it reads");
+});
+
+test("FS-06: the outcome is compared as data, so a mismatch never counts", () => {
+  const base = realRecord("zcode", "arm");
+  const cases = [
+    [{ expected: { object: "B" }, observed: { object: "A" } }, "outcome:mismatch"],
+    [{ expected: { object: "B", rested: true }, observed: { object: "B" } }, "outcome:mismatch"],
+    [{ expected: { object: "B", rested: true }, observed: { object: "B", rested: false } }, "outcome:mismatch"],
+    [{ expected: { n: 1 }, observed: { n: "1" } }, "outcome:mismatch"],
+    [{ expected: {}, observed: {} }, "outcome:empty"],
+    [{ expected: { a: 1 } }, "outcome:unstructured"],
+    [{ observed: { a: 1 } }, "outcome:unstructured"],
+    [[{ expected: { a: 1 }, observed: { a: 1 } }], "outcome:unstructured"],
+    [{ expected: "ok", observed: "ok" }, "outcome:unstructured"],
+    [{ expected: { a: Number.NaN }, observed: { a: Number.NaN } }, "outcome:unstructured"],
+    [null, "missing:outcome"],
+  ];
+  for (const [outcome, reason] of cases) {
+    const out = validateEvidence([{ ...base, outcome }]);
+    assert.equal(out.counted, 0, `outcome ${JSON.stringify(outcome)} does not count`);
+    assert.deepEqual(out.problems.map((p) => p.reason), [reason], JSON.stringify(outcome));
+  }
+  // Key order and nesting do not matter, the data does.
+  for (const outcome of [
+    { expected: { a: 1, b: "x" }, observed: { b: "x", a: 1 } },
+    { expected: { cube: { at: [1, 2, 3], rot: 0 } }, observed: { cube: { rot: 0, at: [1, 2, 3] } } },
+  ]) {
+    assert.equal(validateEvidence([{ ...base, outcome }]).counted, 1, `outcome ${JSON.stringify(outcome)} counts`);
   }
 });
 
-test("FS-06: outcome and interruption must state an affirmative measured result", () => {
-  const texts = [
-    ["failed", "contradicts_verified"],
-    ["falló: la caja no se movió", "contradicts_verified"],
-    ["no effect observed after the drag", "contradicts_verified"],
-    ["mismatch between before and after state", "contradicts_verified"],
-    ["error reading the scene back", "contradicts_verified"],
-    ["timeout waiting for the scene to settle", "contradicts_verified"],
-    ["outcome unclear", "contradicts_verified"],
-    ["compared before and after in the scene", "not_affirmative"],
-    ["it happened", "not_affirmative"],
-    ["ok", "thin:outcome"],
-    ["n/a", "placeholder:outcome"],
-    ["done", "placeholder:outcome"],
+test("FS-06: the flight needs a real action, an observed change and an explicit release before land", () => {
+  const base = realRecord("claude", "scene");
+  const ev = (more = {}) => ({ type: "press", at: 400, dispatched: true, ...more });
+  const cases = [
+    [[{ type: "takeoff", at: 0 }], "flight:too_few"],
+    ["takeoff,press,land", "flight:malformed"],
+    [[{ type: "takeoff", at: 0 }, "press", { type: "land", at: 900 }], "flight:malformed"],
+    [[{ type: "takeoff", at: 0 }, { type: "approach", at: 10 }, { type: "press", at: 20, dispatched: true }, { type: "release", at: 30, released: true }, { type: "land", at: 40 }], "flight:no_observed_change"],
+    [[{ type: "takeoff", at: 0 }, { type: "approach", at: 10 }, { type: "press", at: 20, dispatched: false }, { type: "applied", at: 30, changed: true }, { type: "release", at: 40, released: true }, { type: "land", at: 50 }], "flight:no_action"],
+    [[{ type: "takeoff", at: 0 }, { type: "approach", at: 10 }, { type: "applied", at: 30, changed: true }, { type: "release", at: 40, released: true }, { type: "land", at: 50 }], "flight:no_action"],
+    [[{ type: "takeoff", at: 0 }, { type: "approach", at: 10 }, ev({ at: 20 }), { type: "applied", at: 30, changed: false }, { type: "release", at: 40, released: true }, { type: "land", at: 50 }], "flight:no_observed_change"],
+    [[{ type: "takeoff", at: 0 }, { type: "approach", at: 10 }, ev({ at: 20 }), { type: "applied", at: 30, changed: true }, { type: "land", at: 50 }], "flight:not_released"],
+    [[{ type: "takeoff", at: 0 }, { type: "approach", at: 10 }, ev({ at: 20 }), { type: "applied", at: 30, changed: true }, { type: "release", at: 40, released: false }, { type: "land", at: 50 }], "flight:not_released"],
+    // A cancelled flight is not a landed one: that belongs to the cancellation record.
+    [[{ type: "takeoff", at: 0 }, { type: "cancelled", at: 10 }, { type: "land", at: 50 }], "flight:malformed"],
+    // Order and clock.
+    [[{ type: "approach", at: 0 }, { type: "press", at: 10, dispatched: true }, { type: "applied", at: 20, changed: true }, { type: "release", at: 30, released: true }, { type: "land", at: 40 }], "flight:order"],
+    [[{ type: "takeoff", at: 0 }, { type: "press", at: 10, dispatched: true }, { type: "applied", at: 20, changed: true }, { type: "release", at: 30, released: true }, { type: "approach", at: 40 }], "flight:order"],
+    [[{ type: "takeoff", at: 0 }, { type: "press", at: 10, dispatched: true }, { type: "applied", at: 20, changed: true }, { type: "release", at: 30, released: true }, { type: "takeoff", at: 35 }, { type: "land", at: 40 }], "flight:order"],
+    [[{ type: "takeoff", at: 0 }, { type: "press", at: 90, dispatched: true }, { type: "applied", at: 20, changed: true }, { type: "release", at: 30, released: true }, { type: "land", at: 95 }], "flight:order"],
+    [[{ type: "takeoff", at: "0" }, { type: "press", at: 10, dispatched: true }, { type: "applied", at: 20, changed: true }, { type: "release", at: 30, released: true }, { type: "land", at: 40 }], "flight:malformed"],
+    [[{ type: "takeoff", at: 0 }, { type: "press", at: -1, dispatched: true }, { type: "applied", at: 20, changed: true }, { type: "release", at: 30, released: true }, { type: "land", at: 40 }], "flight:malformed"],
   ];
-  for (const [text, kind] of texts) {
-    for (const field of ["outcome", "interruption"]) {
-      const reason = kind.includes(":") ? kind.replace(":outcome", `:${field}`) : `${field}:${kind}`;
-      const out = validateEvidence([{ ...realRecord("zcode", "arm"), [field]: text }]);
-      assert.equal(out.counted, 0, `${field}=${JSON.stringify(text)} does not count`);
-      assert.deepEqual(out.problems.map((p) => p.reason), [reason], `${field}=${JSON.stringify(text)}`);
-    }
+  for (const [flight, reason] of cases) {
+    const out = validateEvidence([{ ...base, flight }]);
+    assert.equal(out.counted, 0, `flight ${JSON.stringify(flight)} does not count`);
+    assert.deepEqual(out.problems.map((p) => p.reason), [reason], JSON.stringify(flight));
   }
-  // The shipped fixture is affirmative in both fields.
-  const good = realRecord("zcode", "arm");
-  assert.equal(validateEvidence([good]).counted, 1);
-  assert.match(good.outcome, /\bok\b/i);
-  assert.match(good.interruption, /\bok\b/i);
+  // A longer, well-formed flight still counts, and every event type is allowed by the record.
+  const longer = [
+    { type: "takeoff", at: 0 },
+    { type: "approach", at: 300 },
+    { type: EVENT_TYPES[2], at: 340, dispatched: true },
+    { type: "applied", at: 400, changed: true },
+    { type: "release", at: 450, released: true },
+    { type: "land", at: 600 },
+  ];
+  assert.equal(validateEvidence([{ ...base, flight: longer }]).counted, 1);
+});
+
+test("FS-06: the cancellation record is validated on its own", () => {
+  const good = realRecord("kavun", "scene").cancellation;
+  assert.deepEqual(validateCancellation(good), []);
+
+  const cases = [
+    [null, ["cancellation:malformed"]],
+    ["button was never released", ["cancellation:malformed"]],
+    [{ ...good, cancelled: false }, ["cancellation:not_cancelled"]],
+    [{ ...good, cancelled: undefined }, ["cancellation:not_cancelled"]],
+    [{ ...good, stopAt: 0 }, ["cancellation:no_stop_time"]],
+    [{ ...good, stopAt: "1200" }, ["cancellation:no_stop_time"]],
+    [{ ...good, pressesBeforeStop: -1 }, ["cancellation:bad_presses_before"]],
+    [{ ...good, pressesBeforeStop: 1.5 }, ["cancellation:bad_presses_before"]],
+    [{ ...good, pressesAfterStop: 1 }, ["cancellation:input_after_stop"]],
+    [{ ...good, pressesAfterStop: "0" }, ["cancellation:input_after_stop"]],
+    [{ ...good, released: false }, ["cancellation:not_released"]],
+    [{ ...good, released: "yes" }, ["cancellation:not_released"]],
+    [{ ...good, releaseEvidence: "" }, ["cancellation:no_release_evidence"]],
+    [{ ...good, releaseEvidence: "up" }, ["cancellation:no_release_evidence"]],
+    [{ ...good, releaseEvidence: { ack: true } }, ["cancellation:no_release_evidence"]],
+  ];
+  for (const [cancellation, problems] of cases) {
+    assert.deepEqual(validateCancellation(cancellation), problems, JSON.stringify(cancellation));
+  }
+
+  // A cancellation never stands in for the outcome: a verified row needs both.
+  const base = realRecord("kavun", "scene");
+  for (const [patch, reason] of [
+    [{ pressesAfterStop: 2 }, "cancellation:input_after_stop"],
+    [{ released: false }, "cancellation:not_released"],
+    [{ releaseEvidence: "" }, "cancellation:no_release_evidence"],
+    [{ cancelled: false }, "cancellation:not_cancelled"],
+  ]) {
+    const out = validateEvidence([{ ...base, cancellation: { ...base.cancellation, ...patch } }]);
+    assert.equal(out.counted, 0, `cancellation ${JSON.stringify(patch)} does not count`);
+    assert.deepEqual(out.problems.map((p) => p.reason), [reason], JSON.stringify(patch));
+  }
 });
 
 test("FS-06: malformed identifiers and placeholders never count, even verified", () => {
   const cases = [
-    [{ sha: "c4b971" }, "bad_sha"],
+    [{ sha: "c4b971" }, "thin:sha"],
     [{ sha: "not a sha" }, "bad_sha"],
-    [{ sha: "HEAD~1" }, "bad_sha"],
-    [{ flightId: "a" }, "bad_flightId"],
+    [{ sha: "HEAD~1" }, "thin:sha"],
+    [{ flightId: "a" }, "thin:flightId"],
     [{ flightId: "flight with spaces" }, "bad_flightId"],
     [{ flightId: "n/a" }, "placeholder:flightId"],
     [{ appVersion: "unknown" }, "bad_appVersion"],
@@ -271,7 +357,8 @@ test("FS-06: malformed identifiers and placeholders never count, even verified",
     [{ reviewer: "" }, "missing:reviewer"],
     [{ reviewer: "cursor" }, "reviewer_not_a_member"],
     [{ outcome: null }, "missing:outcome"],
-    [{ interruption: undefined }, "missing:interruption"],
+    [{ cancellation: undefined }, "missing:cancellation"],
+    [{ flight: undefined }, "missing:flight"],
     [{ member: "codex", scenario: "scene", reviewer: "codex" }, "reviewer_is_the_member"],
   ];
   for (const [patch, reason] of cases) {
@@ -309,9 +396,8 @@ test("FS-06: the results document lists the 44 rows and claims only what they sa
   assert.deepEqual(records.sort(), verifiedCells.map((c) => c.id).sort(), "every verified cell has its record and nothing else");
   for (const id of records) {
     const member = id.split("/")[0];
-    const fields = ["sha", "appVersion", "flightId", "events", "outcome", "interruption", "reviewer"];
     const block = listed.split(`### ${id}`)[1].split(/^###\s/m)[0];
-    for (const field of fields) assert.ok(new RegExp(`^\\s*-\\s*${field}:\\s*\\S`, "m").test(block), `${id} lists ${field}`);
+    for (const field of REQUIRED) assert.ok(new RegExp(`^\\s*-\\s*${field}:\\s*\\S`, "m").test(block), `${id} lists ${field}`);
     const reviewer = block.match(/^\s*-\s*reviewer:\s*(\S+)/m)[1];
     assert.notEqual(reviewer, member, `${id} was reviewed by somebody else`);
   }
