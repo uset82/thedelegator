@@ -19,6 +19,7 @@ import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { extractTaskIdFromMessage, loadPersistedTasks, upsertTask } from "../lib/tasks.mjs";
 import { situation, stillOwed } from "../lib/obligations.mjs";
 import { askFirstFor, askFirstWaits, requestsIn } from "../lib/threads.mjs";
+import { signer } from "../lib/shell.mjs";
 import { verifyAgentWork } from "../lib/verifier.mjs";
 import { childEnv } from "./helpers.mjs";
 import { CLI, TEAM, atEnd, cli, git, makeProject, removeDir, startHub, stop } from "./team-helpers.mjs";
@@ -270,13 +271,24 @@ test("you mark your own messages as read, never your delegator's", async (t) => 
   const project = makeProject(t, { manifest: led() });
   const hub = await startHub(t, project);
   project.bus().publish({ sender: "ada", receiver: "linus", content: "please review" });
+  project.bus().publish({ sender: "ada", receiver: "human", content: "for you" });
   const unread = async () => (await tools(project).callTool("delegator_inbox", { agent: "linus", peek: true })).count;
+  const board = async () => (await hub.call("GET", "/api/board", undefined, { as: "page" })).json;
   assert.equal(await unread(), 1);
+  assert.equal((await board()).humanInbox.unreadCount, 1);
   assert.equal((await hub.call("POST", "/api/cursors/read", {}, { as: "page" })).json.agent, "human");
   await hub.call("POST", "/api/cursors/read", { agent: "linus" }, { as: "page" });
   assert.equal(await unread(), 1, "the delegator still has it unread");
+  const after = await board();
+  assert.equal(after.humanInbox.unreadCount, 0, "the page marked yours read");
+  assert.equal(after.agents.linus.inbox.unreadCount, 1, "the delegator still has it unread");
   const inbox = cli(project.root, ["inbox"]);
-  assert.match(inbox.out, /no unread messages for you/, "`delegator inbox` without a name is yours, not the delegator's");
+  assert.equal(inbox.code, 2, `${inbox.out}\n${inbox.err}`);
+  assert.match(inbox.err, /Say who you are: --for=<name>/, "an unmarked pipe cannot read the human inbox");
+  assert.equal(
+    signer(undefined, { manifest: project.manifest(), root: project.root, storageDir: project.storageDir }, "for", { env: {}, cwd: project.root, yours: true }),
+    "human",
+  );
   assert.equal(await unread(), 1);
   const agent = cli(project.root, ["inbox"], { env: { CLAUDECODE: "1" } });
   assert.equal(agent.code, 2);
