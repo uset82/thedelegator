@@ -220,6 +220,19 @@ small {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.chip.with.attach {
+  height: 24px;
+}
+.chip .thumb {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  object-fit: cover;
+  border-radius: var(--r-chip);
+}
+.plugin-row {
+  pointer-events: none;
+}
 .badge {
   display: inline-flex;
   align-items: center;

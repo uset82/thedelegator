@@ -32,7 +32,8 @@ const ui = {
   review: null,
   mode: null,
   replyTo: null,
-  files: [],
+  askFirst: false,
+  attachments: [],
   drafts: new Map(),
   editing: null,
   sure: null,
@@ -338,7 +339,7 @@ function goWhere() {
   // In a narrow window the tasks are in the menu, so it stays until you pick one.
   if (ui.section !== "tasks" || ui.task) document.body.classList.remove("menu");
   if (before !== `${ui.section}/${ui.section === "tasks" ? ui.task : ui.chat}`) {
-    Object.assign(ui, { from: null, older: false, fresh: true, ask: 0, review: null, mode: null, replyTo: null, files: [], side: null, wrong: null, editing: null, sure: null });
+    Object.assign(ui, { from: null, older: false, fresh: true, ask: 0, review: null, mode: null, replyTo: null, askFirst: false, attachments: [], side: null, wrong: null, editing: null, sure: null });
     following = true;
     shownLast = null;
     text.value = ui.drafts.get(draftKey()) ?? "";
@@ -364,16 +365,55 @@ function closeOver() {
   text.removeAttribute("aria-activedescendant");
 }
 
+const canAttach = () => Boolean(v?.can?.includes("attachments"));
+const canAskFirst = () => Boolean(v?.can?.includes("askFirst"));
+
 function drawOver() {
   const el = $("over");
   el.hidden = !over.kind;
   if (!over.kind) return;
   const option = (n, act, data, ...inside) => h("button", { type: "button", class: "row", id: `over-${n}`, role: over.kind === "plus" ? "menuitem" : "option", "aria-selected": over.kind === "plus" ? null : String(n === over.at), tabindex: over.kind === "plus" ? null : "-1", act, data, key: `${over.kind}-${data?.name ?? data?.file ?? n}` }, inside);
   el.setAttribute("role", over.kind === "plus" ? "menu" : "listbox");
-  el.setAttribute("aria-label", { plus: "Add to the message", names: "Who", files: "Files" }[over.kind]);
+  el.setAttribute("aria-label", { plus: "Add to the message", names: "Who", files: "Files", images: "Project images", plugins: "Plugins and tools" }[over.kind]);
   if (over.kind === "names") fill(el, over.hits.map((p, n) => option(n, "take-name", { name: p.show }, faceOf(p.name), h("span", { class: "row-name" }, p.name === "all" ? "Everyone" : p.show), h("small", null, p.name === "all" ? "each one answers" : p.name === "human" ? (v.human?.role || "You") : (v.team.members.find((m) => m.name === p.name)?.role ?? "")))));
-  if (over.kind === "plus") fill(el, [option(0, "make-task", null, icon("list-check"), h("span", { class: "row-name" }, "Make it a task", h("small", null, "One IDE gets it, with a review at the end"))), option(1, "name-file", null, icon("file"), h("span", { class: "row-name" }, "Name a file", h("small", null, "The IDE sees which one you mean")))]);
-  if (over.kind === "files") fill(el, [h("label", { class: "search", key: "file-search" }, icon("search"), h("input", { type: "search", id: "file-words", placeholder: "Search a project file", "aria-label": "Search a project file", autocomplete: "off", spellcheck: "false" })), ...over.hits.map((f, n) => option(n, "take-file", { file: f }, icon("file"), h("span", { class: "row-name" }, f))), over.asked && !over.hits.length && h("p", { class: "hint", key: "no-file" }, "No file is called that.")]);
+  if (over.kind === "plus") {
+    const task = option(0, "make-task", null, icon("list-check"), h("span", { class: "row-name" }, "Make it a task", h("small", null, "One IDE gets it, with a review at the end")));
+    if (!canAttach() || !canAskFirst()) {
+      fill(el, [task, option(1, "name-file", null, icon("file"), h("span", { class: "row-name" }, "Name a file", h("small", null, "The IDE sees which one you mean")))]);
+      return;
+    }
+    fill(el, [
+      task,
+      option(1, "toggle-ask-first", null, icon("player-pause"), h("span", { class: "row-name" }, "Ask me first", h("small", null, ui.askFirst ? "On: the IDE plans, then waits for your yes" : "The IDE plans first and waits for your yes"))),
+      option(2, "pick-files", null, icon("folder"), h("span", { class: "row-name" }, "Files & folders", h("small", null, "Pick paths from this project"))),
+      option(3, "pick-images", null, icon("photo"), h("span", { class: "row-name" }, "Project images", h("small", null, "Attach a picture from this project"))),
+      option(4, "show-plugins", null, icon("tool"), h("span", { class: "row-name" }, "Plugins & tools", h("small", null, "What is connected on this project"))),
+    ]);
+  }
+  if (over.kind === "files" || over.kind === "images") {
+    const pictures = over.kind === "images";
+    fill(el, [
+      h("label", { class: "search", key: "file-search" }, icon("search"), h("input", { type: "search", id: "file-words", placeholder: pictures ? "Search a project image" : "Search a project file or folder", "aria-label": pictures ? "Search a project image" : "Search a project file or folder", autocomplete: "off", spellcheck: "false" })),
+      ...over.hits.map((hit, n) => {
+        const path = hit.path ?? hit;
+        const folder = hit.kind === "folder";
+        const count = Number(hit.fileCount);
+        const label = folder ? `${path}/ (${count > 0 ? `${count} ${count === 1 ? "file" : "files"}` : "folder"})` : path;
+        const pic = typeof hit.previewUrl === "string" && hit.previewUrl.startsWith("/api/chat/preview?") && /\.(?:png|jpe?g|webp|gif)$/i.test(path) && Number(hit.size) <= 5 * 1024 * 1024
+          ? h("img", { class: "thumb", src: hit.previewUrl, alt: "" })
+          : icon(folder ? "folder" : "file");
+        return option(n, "take-attachment", { file: path, at: n }, pic, h("span", { class: "row-name" }, label));
+      }),
+      over.asked && !over.hits.length && h("p", { class: "hint", key: "no-file" }, pictures ? "No image is called that." : "No file or folder is called that."),
+    ]);
+  }
+  if (over.kind === "plugins") {
+    const list = Object.entries(v?.plugins ?? {});
+    fill(el, [
+      h("p", { class: "hint", key: "plugins-note" }, "Connected on this project (read-only). External plugins require your approval in a future update."),
+      ...list.map(([name, caps], n) => h("div", { class: "row plugin-row", key: `plugin-${name}` }, faceOf(name), h("span", { class: "row-name" }, v.people[name]?.show ?? name), h("small", null, caps.join(", ")))),
+    ]);
+  }
   if (over.kind === "names") text.setAttribute("aria-activedescendant", `over-${over.at}`);
 }
 
@@ -393,12 +433,14 @@ function lookForName() {
 }
 
 let fileTimer = null;
-function lookForFiles(words) {
+function lookForFiles(words, kind = "all") {
   clearTimeout(fileTimer);
   fileTimer = setTimeout(async () => {
-    const got = await hub(`/api/chat/files?q=${encodeURIComponent(words)}`).catch(() => ({ files: [] }));
-    if (over.kind !== "files") return;
-    Object.assign(over, { hits: got.files.filter((f) => !ui.files.includes(f)), asked: true, at: 0 });
+    const got = await hub(`/api/chat/files?kind=${kind}&q=${encodeURIComponent(words)}`).catch(() => ({ files: [], hits: [] }));
+    if (over.kind !== "files" && over.kind !== "images") return;
+    const hits = got.hits ?? got.files ?? [];
+    const taken = new Set(ui.attachments.map((a) => a.path));
+    Object.assign(over, { hits: hits.filter((f) => !taken.has(f.path ?? f)), asked: true, at: 0 });
     drawOver();
   }, 120);
 }
@@ -418,20 +460,21 @@ async function send() {
   if (!v || !words || busy) return;
   const plan = planFor(words);
   if (plan.problem) return;
-  const { files } = ui;
+  const files = ui.attachments.map((a) => a.path);
+  const askFirst = Boolean(ui.askFirst);
   const chat = ui.section === "chats" ? ui.chat : "everyone";
   const ways = {
-    say: () => ["/api/chat", { text: words, chat, files, ...(ui.replyTo ? { replyTo: ui.replyTo.id } : {}), ...(plan.task ? { taskId: plan.task.id, to: plan.names } : {}) }],
+    say: () => ["/api/chat", { text: words, chat, files, askFirst, ...(ui.replyTo ? { replyTo: ui.replyTo.id } : {}), ...(plan.task ? { taskId: plan.task.id, to: plan.names } : {}) }],
     answer: () => ["/api/chat", { text: words, chat, files, replyTo: plan.ask.id }],
-    task: () => ["/api/chat/task", { text: words, to: plan.names[0], files }],
+    task: () => ["/api/chat/task", { text: words, to: plan.names[0], files, askFirst }],
     changes: () => ["/api/chat/decide", { id: ui.mode.id, accept: false, text: words }],
     case: () => ["/api/chat/case", { case: plan.ask.case, text: words }],
   };
   const [path, body] = ways[plan.how]();
-  const before = { mode: ui.mode, replyTo: ui.replyTo, files, review: ui.review };
+  const before = { mode: ui.mode, replyTo: ui.replyTo, askFirst, attachments: ui.attachments, review: ui.review };
   // The box is empty at once, and full again if it didn't work.
   text.value = "";
-  Object.assign(ui, { mode: null, replyTo: null, files: [], review: null, newFrom: null });
+  Object.assign(ui, { mode: null, replyTo: null, askFirst: false, attachments: [], review: null, newFrom: null });
   following = true;
   const done = await act(path, body, { at: "box", done: plan.how === "task" ? (said) => `${said.taskId} is with ${v.people[plan.names[0]]?.show ?? plan.names[0]}` : null });
   if (!done) {
@@ -482,6 +525,9 @@ const ACTS = {
     const words = text.value.trim();
     if (o.act === "answer") act("/api/chat", { text: o.label, chat: a.chat, replyTo: a.id }, { at: "box" });
     if (o.act === "open") act("/api/chat/allow", { id: a.id }, { at: "box" });
+    if (o.act === "approve-ask-first") ACTS["approve-ask-first"](a);
+    if (o.act === "withdraw-ask-first") ACTS["withdraw-ask-first"](a);
+    if (o.act === "cancel-ask-first") ACTS["cancel-ask-first"](a);
     if (o.act === "accept" || o.act === "decline") act("/api/team", { proposal: a.proposal, accept: o.act === "accept" }, { at: "box" });
     if (o.act === "keep") act("/api/chat/cancel", { id: a.id }, { at: "box" });
     if (o.act === "go-on") act("/api/chat/release", { case: a.case, text: words }, { at: "box" }).then((ok) => ok && words && ((text.value = ""), again()));
@@ -494,6 +540,9 @@ const ACTS = {
   },
   cancel: ({ id }) => act("/api/chat/cancel", { id }),
   withdraw: ({ task, agent }) => act("/api/chat/withdraw", { task, agent }, { done: `${v.people[agent]?.show ?? "It"} no longer has ${task}` }),
+  "approve-ask-first": (a) => act("/api/chat/allow", { id: a.id, askFirstId: a.askFirstId }, { at: "box" }),
+  "withdraw-ask-first": (a) => act("/api/chat/withdraw", { task: a.taskId, agent: a.from }, { done: `${v.people[a.from]?.show ?? "It"} no longer has ${a.taskId}` }),
+  "cancel-ask-first": (a) => act("/api/chat/cancel", { id: a.askFirstId }, { at: "box" }),
   wake: ({ agent }) => flyWake(agent, { agent }),
   demo: ({ agent }) => flyWake(agent, { agent, demo: true }),
   "stop-flight": ({ flight }) => act("/api/chat/skywake", { stop: flight }, { done: "Flight stopped" }),
@@ -564,16 +613,57 @@ const ACTS = {
     Object.assign(over, { kind: "files", hits: [], asked: false, at: 0 });
     drawOver();
     $("file-words").focus();
-    lookForFiles("");
+    lookForFiles("", "all");
   },
-  "take-name": ({ name }) => takeName(name),
-  "take-file"({ file }) {
-    ui.files = [...ui.files, file].slice(0, 20);
+  "toggle-ask-first"() {
+    ui.askFirst = !ui.askFirst;
     closeOver();
     drawBox();
     text.focus();
   },
-  "drop-file": ({ file }) => ((ui.files = ui.files.filter((f) => f !== file)), drawBox()),
+  "pick-files"() {
+    Object.assign(over, { kind: "files", hits: [], asked: false, at: 0 });
+    drawOver();
+    $("file-words").focus();
+    lookForFiles("", "all");
+  },
+  "pick-images"() {
+    Object.assign(over, { kind: "images", hits: [], asked: false, at: 0 });
+    drawOver();
+    $("file-words").focus();
+    lookForFiles("", "image");
+  },
+  "show-plugins"() {
+    over.kind = "plugins";
+    drawOver();
+    $("over").querySelector("button")?.focus();
+  },
+  "take-name": ({ name }) => takeName(name),
+  "take-file"({ file }) {
+    ui.attachments = [...ui.attachments, { path: file, name: file.split("/").at(-1) ?? file, kind: "file", previewUrl: null }].slice(0, 20);
+    closeOver();
+    drawBox();
+    text.focus();
+  },
+  "take-attachment"({ at }) {
+    const hit = over.hits[Number(at)];
+    const path = hit?.path ?? hit;
+    if (!path) return;
+    const name = hit.name ?? String(path).split("/").at(-1) ?? String(path);
+    ui.attachments = [...ui.attachments.filter((a) => a.path !== path), {
+      path,
+      name,
+      kind: hit.kind ?? "file",
+      size: hit.size ?? null,
+      fileCount: hit.fileCount ?? null,
+      previewUrl: typeof hit.previewUrl === "string" && hit.previewUrl.startsWith("/api/chat/preview?") && /\.(?:png|jpe?g|webp|gif)$/i.test(path) && Number(hit.size) <= 5 * 1024 * 1024 ? hit.previewUrl : null,
+    }].slice(0, 20);
+    closeOver();
+    drawBox();
+    text.focus();
+  },
+  "drop-file": ({ file }) => ((ui.attachments = ui.attachments.filter((a) => a.path !== file)), drawBox()),
+  "drop-ask-first": () => ((ui.askFirst = false), drawBox()),
   "drop-mode": () => ((ui.mode = null), again(), text.focus()),
   "drop-reply": () => ((ui.replyTo = null), again(), text.focus()),
 
@@ -708,7 +798,7 @@ document.addEventListener("input", (e) => {
   if (e.target === text) {
     lookForName();
     drawBox();
-  } else if (e.target.id === "file-words") lookForFiles(e.target.value);
+  } else if (e.target.id === "file-words") lookForFiles(e.target.value, over.kind === "images" ? "image" : "all");
   else if (e.target.id === "find") {
     const words = e.target.value.trim();
     clearTimeout(findTimer);
@@ -740,13 +830,13 @@ document.addEventListener("keydown", (e) => {
     else return;
     return e.preventDefault();
   }
-  const picking = (over.kind === "names" && e.target === text) || (over.kind === "files" && e.target.id === "file-words");
+  const picking = (over.kind === "names" && e.target === text) || ((over.kind === "files" || over.kind === "images") && e.target.id === "file-words");
   if (picking && over.hits.length) {
     if (key === "ArrowDown") return step(1), e.preventDefault();
     if (key === "ArrowUp") return step(-1), e.preventDefault();
     if ((key === "Enter" && !e.shiftKey) || (key === "Tab" && !e.shiftKey)) {
       e.preventDefault();
-      return over.kind === "names" ? takeName(over.hits[over.at].show) : ACTS["take-file"]({ file: over.hits[over.at] });
+      return over.kind === "names" ? takeName(over.hits[over.at].show) : ACTS["take-attachment"]({ at: over.at });
     }
   }
   if (over.kind === "plus" && ["ArrowDown", "ArrowUp"].includes(key)) {

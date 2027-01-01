@@ -631,6 +631,23 @@ function delivery(ui, item) {
 }
 
 const files = (list) => list?.length > 0 && h("p", { class: "files" }, list.map((f) => h("span", { class: "chip" }, icon("file"), h("span", null, f))));
+
+const SAFE_PREVIEW = /^\/api\/chat\/preview\?/;
+const RASTER = /\.(?:png|jpe?g|webp|gif)$/i;
+const safePreviewOf = (a) => typeof a?.previewUrl === "string" && SAFE_PREVIEW.test(a.previewUrl) && RASTER.test(a.path ?? "") && Number(a.size) <= 5 * 1024 * 1024;
+
+/** A path, a folder with its file count, or a safe same-origin raster thumbnail. Never an <img> for SVG or HTML. */
+const attachmentChip = (a, removable = false) => {
+  const path = String(a.path ?? "");
+  const folder = a.kind === "folder";
+  const count = Number(a.fileCount);
+  const label = folder ? `${path}/${count > 0 ? ` (${count} ${count === 1 ? "file" : "files"})` : ""}` : (a.name || path);
+  return h("span", { class: "chip with attach", key: `attach:${path}:${a.kind ?? ""}` },
+    safePreviewOf(a) ? h("img", { class: "thumb", src: a.previewUrl, alt: "" }) : icon(folder ? "folder" : a.kind === "image" ? "photo" : "file"),
+    h("span", null, label),
+    removable && h("button", { type: "button", act: "drop-file", data: { file: path }, "aria-label": `Take away: ${label}` }, icon("x")));
+};
+const attachments = (list) => list?.length > 0 && h("p", { class: "files" }, list.map((a) => attachmentChip(a)));
 const quote = (q) => q && h("a", { class: "quote", href: "#", act: "show", data: { id: q.id } }, h("b", null, q.by), " ", q.text);
 
 function yours(ui, v, item) {
@@ -642,7 +659,7 @@ function yours(ui, v, item) {
     item.label && h("p", { class: "over" }, `${item.label}${item.to.length ? ` for ${item.to.join(" and ")}` : ""}`),
     quote(item.quote),
     h("div", { class: "you-head" }, face(person, "small"), h("b", null, person.show), h("small", null, clock(item.at))),
-    h("div", { class: "bubble", title: full.format(new Date(item.at)) }, item.text ? words(ui, item.id, item.text) : verdict?.say, files(item.files)),
+    h("div", { class: "bubble", title: full.format(new Date(item.at)) }, item.text ? words(ui, item.id, item.text) : verdict?.say, files(item.files), attachments(item.attachments)),
     verdict && item.text && h("p", { class: "under" }, state(verdict.accepted ? "done" : "needs-you"), verdict.say),
     states(ui, v, item),
   );
@@ -664,6 +681,7 @@ function theirs(ui, v, item, joined) {
       item.verdict && h("p", { class: "fact" }, state(item.verdict.accepted ? "done" : "needs-you"), h("span", null, item.verdict.say)),
       checked(ui, item),
       files(item.files),
+      attachments(item.attachments),
       delivery(ui, item),
       states(ui, v, item),
       h("button", { type: "button", class: "icon-button reply", act: "reply", data: { id: item.id }, title: `Reply to ${show}`, "aria-label": `Reply to ${show}` }, icon("arrow-back-up")),
@@ -783,7 +801,7 @@ export function askCard(ui, v, asks, n) {
   const [before, after] = at < 0 ? [a.title.slice(by.length), null] : [a.title.slice(by.length, at), a.title.slice(at + a.taskId.length)];
   const task = a.taskId && (ui.task === a.taskId ? (after === null ? null : a.taskId) : h("a", { href: `#tasks/${a.taskId}` }, a.taskId));
   const choose = (o, i) => ({ act: "choose", data: { ask: a.id, option: i }, say: o.label });
-  const extra = [a.kind === "review" && quiet("changes", "See what changed", { id: a.id }), a.long && quiet("show", "Read all of it", { id: a.id }), (a.kind === "question" || a.kind === "case") && !a.options.length && button("reply-ask", "Reply", { ask: a.id })].filter(Boolean);
+  const extra = [a.kind === "review" && quiet("changes", "See what changed", { id: a.id }), a.long && quiet("show", "Read all of it", { id: a.id }), (a.kind === "ask-first" || (a.kind === "question" || a.kind === "case") && !a.options.length) && button("reply-ask", "Reply", { ask: a.id })].filter(Boolean);
   return h(
     "section",
     { class: "ask", key: a.id, "aria-label": a.title, tabindex: "-1" },
@@ -829,8 +847,9 @@ export const chips = (ui, v) => {
     ui.mode?.how === "task" && chip("list-check", "A task", "drop-mode"),
     ui.mode?.how === "case" && chip("alert-circle", "Your call", "drop-mode"),
     ui.mode?.how === "changes" && chip("alert-circle", `Changes in ${ui.mode.taskId ?? "the work"}`, "drop-mode"),
+    ui.askFirst && chip("player-pause", "Ask me first", "drop-ask-first"),
     ui.replyTo && chip("arrow-back-up", `${v.people[ui.replyTo.by]?.show ?? "Message"}: ${ui.replyTo.text}`, "drop-reply"),
-    ui.files.map((f) => chip("file", f, "drop-file", { file: f })),
+    (ui.attachments ?? []).map((a) => attachmentChip(a, true)),
   ];
 };
 

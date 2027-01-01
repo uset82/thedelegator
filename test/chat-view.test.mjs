@@ -9,7 +9,7 @@ import { writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { markPhase } from "../lib/plans.mjs";
 import { acknowledgeAssignment, assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
-import { REASON_HELP, REASON_SAY, chatView, findMessages, forYou, reasonHelpOf, taskStateFor, wakeAnswerOf } from "../lib/chat-view.mjs";
+import { REASON_HELP, REASON_SAY, askFirstCardOf, chatView, findMessages, forYou, reasonHelpOf, taskStateFor, wakeAnswerOf } from "../lib/chat-view.mjs";
 import { cancelRequest, markChatRead, postMessage } from "../lib/chat.mjs";
 import { reportTask } from "../lib/guidance.mjs";
 import { situation } from "../lib/obligations.mjs";
@@ -1599,4 +1599,95 @@ test("UE-02: an open question or case card with no ready options offers an expli
   assert.ok(active.some((n) => n.textContent === "Your call"));
   assert.ok(active.some((n) => n.dataset?.act === "drop-mode"), "cancel a case without answering it");
   assert.ok(!walk(chips({ mode: null, files: [] }, v)).some((n) => n.dataset?.act === "drop-mode"));
+});
+
+test("CM-03: the view declares its capabilities and lists only connected plugins", (t) => {
+  const { view } = start(t);
+  const v = view();
+  assert.ok(Array.isArray(v.can) && v.can.includes("attachments") && v.can.includes("askFirst"), "the hub advertises both new capabilities");
+  assert.ok(v.plugins && typeof v.plugins === "object" && !Array.isArray(v.plugins), "plugins are keyed by IDE");
+  for (const [name, caps] of Object.entries(v.plugins)) {
+    assert.ok(v.team.members.some((m) => m.name === name), `${name} is a real IDE member`);
+    assert.ok(Array.isArray(caps) && caps.length > 0, `${name} has no empty plugin entry`);
+  }
+});
+
+test("CM-03: structured attachments keep safe previews and drop SVG, HTML, oversized and foreign previews", (t) => {
+  domStub();
+  const { say, view } = start(t);
+  const attachments = [
+    { id: "repo_a", name: "cat.png", path: "docs/cat.png", kind: "image", source: "repo", size: 1024, hash: "aa", previewUrl: "/api/chat/preview?path=docs%2Fcat.png" },
+    { id: "repo_b", name: "logo.svg", path: "docs/logo.svg", kind: "image", source: "repo", size: 512, hash: "bb", previewUrl: "/api/chat/preview?path=docs%2Flogo.svg" },
+    { id: "repo_c", name: "page.html", path: "docs/page.html", kind: "file", source: "repo", size: 512, hash: "cc", previewUrl: "/api/chat/preview?path=docs%2Fpage.html" },
+    { id: "repo_d", name: "big.png", path: "docs/big.png", kind: "image", source: "repo", size: 5 * 1024 * 1024 + 1, hash: "dd", previewUrl: "/api/chat/preview?path=docs%2Fbig.png" },
+    { id: "repo_e", name: "forged.png", path: "docs/forged.png", kind: "image", source: "repo", size: 100, hash: "ee", previewUrl: "https://example.test/docs/forged.png" },
+    { id: "repo_f", name: "docs", path: "docs", kind: "folder", source: "repo", size: 4096, fileCount: 7, hash: "ff", previewUrl: null },
+  ];
+  const sent = say("human", "Look at these", { metadata: { attachments } });
+  const got = item(view(), sent.id).attachments;
+  assert.deepEqual(got.map((a) => [a.id, a.name, a.path, a.kind, a.size, a.fileCount ?? null, a.previewUrl]), [
+    ["repo_a", "cat.png", "docs/cat.png", "image", 1024, null, "/api/chat/preview?path=docs%2Fcat.png"],
+    ["repo_b", "logo.svg", "docs/logo.svg", "image", 512, null, null],
+    ["repo_c", "page.html", "docs/page.html", "file", 512, null, null],
+    ["repo_d", "big.png", "docs/big.png", "image", 5 * 1024 * 1024 + 1, null, null],
+    ["repo_e", "forged.png", "docs/forged.png", "image", 100, null, null],
+    ["repo_f", "docs", "docs", "folder", 4096, 7, null],
+  ], "only safe same-origin raster previews up to 5 MB survive");
+
+  const legacy = say("human", "Old way", { metadata: { files: ["lib/chat-view.mjs"] } });
+  assert.deepEqual(item(view(), legacy.id).files, ["lib/chat-view.mjs"], "legacy metadata.files still works");
+});
+
+test("CM-03: the ask-first card hangs on the plan, stops with withdraw for tasks and cancel for messages, and tells the truth about hooks", (t) => {
+  domStub();
+  const { say, view, snap } = start(t);
+  const ask = say("human", "@ada read the router before editing it", { metadata: { askFirst: true } });
+  const plan = say("ada", "Plan: I'll read lib/router.mjs first and report back.", { replyTo: ask.id });
+  const s = snap();
+  const teamWithHook = { paused: false, members: [{ name: "ada", connected: true, paused: false }] };
+  const duty = { kind: "ask-first", messageId: plan.id, askFirstId: ask.id, taskId: null, chat: "ada", from: "ada", askedAt: plan.timestamp };
+  const card = askFirstCardOf(s, teamWithHook, duty);
+  assert.equal(card.id, plan.id, "the card id is the IDE's plan message");
+  assert.equal(card.askFirstId, ask.id, "approval still points at the original ask");
+  assert.equal(card.taskId, null);
+  assert.equal(card.title, "Ada waits for your go-ahead");
+  assert.equal(card.text, plan.content);
+  assert.deepEqual(card.options, [
+    { label: "Yes, go ahead", act: "approve-ask-first" },
+    { label: "Stop here", act: "cancel-ask-first" },
+  ], "a message ask stops with cancel");
+  assert.match(card.more, /connected hook stops edits/i, "a connected unpaused hook really stops edits");
+
+  const taskDuty = { ...duty, taskId: "CM-09" };
+  const taskCard = askFirstCardOf(s, teamWithHook, taskDuty);
+  assert.equal(taskCard.options[1].act, "withdraw-ask-first", "a task ask stops with withdraw");
+  assert.equal(taskCard.taskId, "CM-09");
+
+  const hookless = askFirstCardOf(s, { paused: false, members: [{ name: "ada", connected: false, paused: false }] }, duty);
+  assert.match(hookless.more, /told to wait/i, "hookless IDEs are only told to wait");
+  assert.match(hookless.more, /check, delivery and wake/i, "and blocked at check, delivery and wake");
+  const paused = askFirstCardOf(s, { paused: true, members: teamWithHook.members }, duty);
+  assert.match(paused.more, /told to wait/i, "paused control does not claim a live hook stop");
+
+  const nodes = walk(askCard({ task: null }, view(), [card], 0));
+  assert.ok(nodes.some((n) => n.dataset?.act === "choose" && n.dataset?.ask === plan.id && n.dataset?.option === 0), "Yes acts on the plan id");
+  assert.ok(nodes.some((n) => n.dataset?.act === "choose" && n.dataset?.ask === plan.id && n.dataset?.option === 1), "Stop here is on the same card");
+  assert.ok(nodes.some((n) => n.dataset?.act === "reply-ask" && n.dataset?.ask === plan.id), "Reply goes to the plan, not the original ask");
+});
+
+test("CM-03: a real ask-first plan appears as the approval card in the view", (t) => {
+  domStub();
+  const { say, view } = start(t);
+  const ask = say("human", "@ada read the router before editing it", { askFirst: true });
+  const plan = say("ada", "Plan: I'll read lib/router.mjs and report back.", { replyTo: ask.id });
+  const v = view();
+  const card = v.asks.find((a) => a.kind === "ask-first");
+  assert.ok(card, "the view turns the ask-first duty into a card");
+  assert.equal(card.id, plan.id, "the card hangs on the plan message");
+  assert.equal(card.askFirstId, ask.id, "approval still names the original ask");
+  assert.equal(card.text, plan.content);
+  assert.deepEqual(card.options.map((o) => o.act), ["approve-ask-first", "cancel-ask-first"]);
+  const nodes = walk(askCard({ task: null }, v, [card], 0));
+  assert.match(nodes.map((n) => n.textContent ?? "").join(" "), /Ada waits for your go-ahead/);
+  assert.ok(nodes.some((n) => n.dataset?.act === "choose" && n.dataset?.ask === plan.id));
 });

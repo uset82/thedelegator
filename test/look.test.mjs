@@ -276,3 +276,25 @@ test("on a narrow window the role badge and the availability badge do not overla
   assert.match(media, /\.member \.badge:has\(\+ \.availability-badge\) \{\s*align-self: start;/);
   assert.match(media, /\.member \.badge \+ \.availability-badge \{\s*align-self: end;/);
 });
+
+test("CM-03: the + menu guards on v.can, sends paths only, and never previews SVG or large images", () => {
+  const src = text("chat.js");
+  assert.match(src, /v\?\.can\?\.includes\("attachments"\)/, "the 5-item menu needs the hub's attachments capability");
+  assert.match(src, /v\?\.can\?\.includes\("askFirst"\)/, "the 5-item menu needs the hub's askFirst capability");
+  for (const label of ["Make it a task", "Ask me first", "Files & folders", "Project images", "Plugins & tools"]) {
+    assert.ok(src.includes(label), `the + menu has ${label}`);
+  }
+  assert.match(src, /\/api\/chat\/files\?kind=\$\{kind\}&q=/, "file search passes the kind to the hub");
+  assert.match(src, /lookForFiles\("", "all"\)/, "folder and file search asks for all kinds");
+  assert.match(src, /lookForFiles\("", "image"\)/, "image search asks for images");
+  assert.match(src, /const files = ui\.attachments\.map\(\(a\) => a\.path\)/, "the page sends only paths, never built attachment metadata");
+  assert.match(src, /const askFirst = Boolean\(ui\.askFirst\)/, "askFirst is sent on chat and task posts");
+  assert.match(src, /"approve-ask-first":/, "approve-ask-first is wired");
+  assert.match(src, /"withdraw-ask-first":/, "withdraw-ask-first is wired");
+  assert.match(src, /"cancel-ask-first":/, "cancel-ask-first is wired");
+  assert.match(src, /\/api\/chat\/allow/, "yes goes to /api/chat/allow");
+  assert.match(src, /\/api\/chat\/withdraw/, "stop on a task withdraws");
+  assert.match(src, /\/api\/chat\/cancel/, "stop on a message cancels");
+  assert.match(src, /previewUrl/, "safe previews come from the hub's own previewUrl");
+  assert.doesNotMatch(src, /blob:|data:image/, "no blob or data URLs");
+});
