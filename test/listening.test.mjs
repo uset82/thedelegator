@@ -33,6 +33,26 @@ function setup(t, { mode = "guide", lead = "linus", supervision = {} } = {}) {
   return { ...project, ctx, server, call: one.callTool, handler: one, say: (from, text, more = {}) => postMessage({ ...ctx, manifest: project.manifest(), bus: project.bus() }, { from, text, ...more }) };
 }
 
+test("CM-07: a proposal replaces only the answer for that request", (t) => {
+  const p = setup(t);
+  const ask = p.say("human", "Update the label", { chat: "ada", askFirst: true });
+  const peer = p.say("grace", "@ada Which page?");
+  const steps = stepsFor(situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() }), "ada");
+  assert.deepEqual(steps.filter(step => step.messageId === ask.id).map(step => step.kind), ["propose"]);
+  assert.ok(steps.some(step => step.kind === "answer" && step.messageId === peer.id));
+});
+
+test("CM-07: the approval step tells a fresh IDE which plan to execute", (t) => {
+  const p = setup(t);
+  const ask = p.say("human", "Update the label", { chat: "ada", askFirst: true });
+  const plan = p.say("ada", "Rename the checkout button", { replyTo: ask.id });
+  const yes = p.say("human", "Yes, go ahead.", { to: ["ada"], replyTo: plan.id, metadata: { approvedAskFirst: ask.id } });
+  const s = situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+  const step = stepsFor(s, "ada").find(step => step.kind === "answer" && step.messageId === yes.id);
+  assert.match(step.text, /The user said yes to your plan: .*Rename the checkout button.*Do it now, and answer when it is done\./);
+  assert.match(stepText(s, step), /Rename the checkout button/);
+});
+
 test("CM-02: propose before editing, keep peer questions, and wait on the latest plan", (t) => {
   const p = setup(t);
   const ctx = { ...p.ctx, manifest: p.manifest() };
