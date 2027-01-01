@@ -331,10 +331,12 @@ namespace SkyWake
         cr.Add(AutomationElement.IsOffscreenProperty);
         cr.Add(AutomationElement.IsEnabledProperty);
         cr.Add(AutomationElement.ProcessIdProperty);
+        cr.Add(AutomationElement.IsPasswordProperty);
         using (cr.Activate())
         {
           AutomationElementCollection found = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
           int idx = 0;
+          bool rowFailed = false;
           foreach (AutomationElement el in found)
           {
             try
@@ -356,8 +358,9 @@ namespace SkyWake
               ctrls.Add(c);
               idx++;
             }
-            catch { }
+            catch { rowFailed = true; }
           }
+          if (rowFailed) return Fail(id, "failed", "A control in the document could not be read.");
         }
       }
       catch { return Fail(id, "failed", "The document could not be read."); }
@@ -401,41 +404,12 @@ namespace SkyWake
       if (DocumentGone(document)) return Fail(id, "window_closed", "The approved document is closed.");
       string doWhat = Str(job, "do");
       if (doWhat == "fly") { Dictionary<string, object> f = Ok(id); f["did"] = false; return f; }
-      if (doWhat != "click") return Fail(id, "no_way", "Only a click is supported in an embedded view.");
-      int on = Int(job, "on", -1);
-      // The look numbers are over the document's controls only; press only that control, inside the document.
-      AutomationElement el = ControlElement(on);
-      if (el == null) return Fail(id, "failed", "There is no control " + on + " in this document.");
-      string role = RoleOf(el.Current.ControlType, false);
-      if (!new string[] { "button", "check", "radio", "link", "tab", "menu", "item" }.Contains(role)) return Fail(id, "no_way", "That control cannot be pressed.");
-      var br = el.Current.BoundingRectangle;
-      if (double.IsNaN(br.Width) || double.IsNaN(br.Height) || br.Width < 1 || br.Height < 1) return Fail(id, "failed", "The control has no place.");
-      Native.RECT wr = rect;
-      int cx = (int)Math.Round(br.Left + br.Width / 2.0);
-      int cy = (int)Math.Round(br.Top + br.Height / 2.0);
-      if (cx < wr.Left || cx > wr.Right || cy < wr.Top || cy > wr.Bottom) return Fail(id, "failed", "That control lies outside the document.");
-      // Real activation inside the approved document element; measure whether the press succeeded from UIA/OS state.
-      bool dispatched = false;
-      bool pressed = false;
-      try
-      {
-        object pat;
-        if (el.TryGetCurrentPattern(InvokePattern.Pattern, out pat))
-        {
-          dispatched = true;
-          try { ((InvokePattern)pat).Invoke(); pressed = true; }
-          catch { pressed = false; }
-        }
-      }
-      catch { pressed = false; }
-      Dictionary<string, object> res = Base(id, pressed, null, pressed ? "" : "The control did not answer a press.");
-      res["did"] = pressed;      // measured, not fixed
-      res["flew"] = false;       // an embedded click is not a flight
-      res["dispatched"] = dispatched;
-      res["released"] = true;    // a click completes; the button comes back up
-      res["at"] = null;
-      res["left"] = null;
-      return res;
+      // Until skywake.cs wires PageView with a visible pointer (FS-03A), pressing from
+      // embedded.cs breaks the contract: no visible pointer, no press. Every refusal
+      // reports dispatched: false so the engine treats it as "not pressed", never "maybe pressed".
+      Dictionary<string, object> refused = Fail(id, "no_way", "There is no visible pointer yet; nothing is pressed.");
+      refused["dispatched"] = false;
+      return refused;
     }
 
     // The on-th visible control whose centre lies inside the approved document, in the same order as the look.
@@ -452,6 +426,7 @@ namespace SkyWake
         cr.Add(AutomationElement.BoundingRectangleProperty);
         cr.Add(AutomationElement.IsOffscreenProperty);
         cr.Add(AutomationElement.ProcessIdProperty);
+        cr.Add(AutomationElement.IsPasswordProperty);
         using (cr.Activate())
         {
           AutomationElementCollection found = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
