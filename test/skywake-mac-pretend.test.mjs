@@ -2108,7 +2108,7 @@ test("the bridge's own typing gives raw pointers; handing one on ends the helper
     "$.AXUIElementCopyAttributeValue(raw, 'AXRole', out);",
   ].join("\n");
   assert.throws(() => runScript(world, source, []), /SIGSEGV|raw pointer|handing/);
-  assert.equal(world.state.crash, "AXUIElementCopyAttributeValue");
+  assert.equal(world.state.crash, "handing a raw pointer to AXUIElementCopyAttributeValue");
   // Plain memory is fine to hand on: a malloc buffer goes to poll unchanged.
   const memory = createMac();
   assert.doesNotThrow(() => runScript(memory, [
@@ -2121,6 +2121,33 @@ test("the bridge's own typing gives raw pointers; handing one on ends the helper
     "$.free(fds);",
   ].join("\n"), []));
   assert.equal(memory.state.crash, null);
+});
+
+test("null is no id: a bound function given null/undefined in an id slot ends the helper, and $() is the nil the helper hands over", () => {
+  for (const [label, literal] of [["null", "null"], ["undefined", "undefined"]]) {
+    const world = createMac();
+    const source = [
+      "ObjC.bindFunction('CGEventCreateKeyboardEvent', ['id', ['id', 'unsigned short', 'bool']]);",
+      "const event = $.CGEventCreateKeyboardEvent(" + literal + ", 0, true);",
+    ].join("\n");
+    assert.throws(() => runScript(world, source, []), /SIGSEGV|id slot/, label);
+    assert.equal(world.state.crash, "CGEventCreateKeyboardEvent with " + label + " in its id slot");
+  }
+  const nilWorld = createMac();
+  assert.doesNotThrow(() => runScript(nilWorld, [
+    "const nil = $();",
+    "if (!nil.isNil()) throw new Error('$() is not nil');",
+    "ObjC.bindFunction('CGEventCreateKeyboardEvent', ['id', ['id', 'unsigned short', 'bool']]);",
+    "const event = $.CGEventCreateKeyboardEvent(nil, 0, true);",
+    "if (event.isNil()) throw new Error('no event was made');",
+  ].join("\n"), []));
+  assert.equal(nilWorld.state.crash, null);
+  // The helper's own letters: every key event is made with $() as its source.
+  const { world, id, controls } = desk();
+  const typed = run(world, [{ mode: "step", window: id, do: "type", control: controls.field, text: "hi", clear: true, enter: false, ways: ["own"], seeMs: 2500 }]).answers[0];
+  assert.equal(typed.ok, true, JSON.stringify(typed) + " " + world.stderr);
+  assert.ok(world.state.keyEventSources.length >= 4, "key events were made: " + world.state.keyEventSources.join(", "));
+  assert.deepEqual([...new Set(world.state.keyEventSources)], ["Nil"], "every key event source is $(), never a plain null: " + world.state.keyEventSources.join(", "));
 });
 
 test("calls: 0 answers only of; calls: n tries only line n and writes 'trying <name>' to stderr", () => {

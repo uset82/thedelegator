@@ -80,9 +80,9 @@ const NATIVE_MAC_NAMES = new Set([
   "AXUIElementSetMessagingTimeout", "AXValueGetValue", "AXValueCreate",
 ]);
 
-function crash(world, name) {
-  world.state.crash = name;
-  throw new PretendError(`the helper ended with SIGSEGV after handing a raw pointer to ${name} (pretend)`);
+function crash(world, reason) {
+  world.state.crash = reason;
+  throw new PretendError(`the helper ended with SIGSEGV (${reason}) (pretend)`);
 }
 
 // A raw pointer that is plain memory may be handed to a function (the bytes of
@@ -92,7 +92,7 @@ function rawObjectHandedOn(world, name, args) {
     if (!isHandle(arg) || arg[BRIDGED]) continue;
     const target = targetOf(arg);
     if (target && (target.t === "Malloc" || target.t === "CFDataPtr")) continue;
-    crash(world, name);
+    crash(world, `handing a raw pointer to ${name}`);
   }
 }
 
@@ -144,7 +144,7 @@ function makeHandle(world, target, bridged = true) {
       if (prop === "isNil") {
         return () => {
           if (object.released) throw new PretendError("isNil on an object after it was released");
-          return false;
+          return object[RAW]?.t === "Nil"; // $() is the one nil object
         };
       }
       if (prop === "release") {
@@ -306,6 +306,9 @@ export function createMac(options = {}) {
     // one "compare: CFRelease on an id object" line.
     cfReleases: [],
     cfRetains: [],
+    // SW20-60: what each CGEventCreateKeyboardEvent got as its source (the helper
+    // must hand $(), the nil object, never a plain null).
+    keyEventSources: [],
     // Functions bound with ObjC.bindFunction; real JXA hangs them on $ and returns undefined.
     bound: new Map(),
     // SW20-60: the signatures registered with ObjC.bindFunction, so a test can see
@@ -1846,6 +1849,8 @@ const C_FUNCTIONS = {
   // The keys that are held right now: 1 << 20 is Cmd.
   CGEventSourceFlagsState(world) { return world.state.modifiers; },
   CGEventCreateKeyboardEvent(world, args) {
+    const source = targetOf(args[0]);
+    world.state.keyEventSources.push(source && source.t ? source.t : String(args[0]));
     return { t: "CGEvent", keyCode: Number(args[1]) || 0, down: Boolean(args[2]), flags: 0, unicode: null };
   },
   CGEventSetFlags(world, args) {
@@ -3091,9 +3096,15 @@ function makeDollar(world) {
       }));
     },
   };
-  return new Proxy(dollar, {
+  // SW20-60: $() with no arguments is the bridge's nil object (the open JXA
+  // examples pass $() into an "id" slot); a plain null there ends the helper.
+  const dollarCall = function (...args) {
+    if (args.length) throw new PretendError("$() takes no arguments (pretend)");
+    return makeHandle(world, { t: "Nil" }, true);
+  };
+  return new Proxy(dollarCall, {
     get(object, prop) {
-      if (typeof prop === "symbol") return object[prop];
+      if (typeof prop === "symbol") return dollar[prop];
       // malloc and free come with the stdlib import; before it (or when the Mac
       // refuses it) they are undefined, as in a helper that did not import stdlib.
       if ((prop === "malloc" || prop === "free") && !world.state.imported.has("stdlib")) return undefined;
@@ -3102,7 +3113,7 @@ function makeDollar(world) {
       // SW20-60: the bridge already offers these names with its own typing before
       // anything is bound; a missing function is not offered.
       if (NATIVE_MAC_NAMES.has(prop) && !world.state.missing.has(prop)) return nativeMacFunction(world, prop);
-      if (Object.prototype.hasOwnProperty.call(object, prop) || prop in object) return object[prop];
+      if (Object.prototype.hasOwnProperty.call(dollar, prop) || prop in dollar) return dollar[prop];
       throw new PretendError(`Unknown pretend macOS symbol: $.${String(prop)}`);
     },
   });
@@ -3128,6 +3139,7 @@ function makeObjC(world) {
       s.boundSpecs.set(String(name), [String(spec[0]), Array.isArray(spec[1]) ? Array.from(spec[1], (item) => String(item)) : []]);
       const impl = C_FUNCTIONS[name];
       const retType = String(Array.isArray(spec) ? spec[0] : "").trim().toLowerCase();
+      const argTypes = Array.isArray(spec) && Array.isArray(spec[1]) ? spec[1] : [];
       let fn;
       if (!impl) {
         fn = function unknownBoundFunction() {
@@ -3141,6 +3153,14 @@ function makeObjC(world) {
           // SW20-60: a raw object pointer from the bridge's own typing may not be
           // handed on, whatever the binding says; plain memory may.
           rawObjectHandedOn(world, name, args);
+          // SW20-60: a plain null/undefined is no ObjC object. Handing it into an
+          // "id" slot of a bound function ends the helper; $() is the documented nil.
+          for (let index = 0; index < argTypes.length; index += 1) {
+            const type = String(argTypes[index] ?? "").replace(/\s+/g, "");
+            if ((type === "id" || type === "id*") && (args[index] === null || args[index] === undefined)) {
+              crash(world, `${name} with ${args[index] === null ? "null" : "undefined"} in its id slot`);
+            }
+          }
           if (retType === "id" && s.idNothing.has(name)) return null;
           if (retType.includes("*") && s.voidNothing.has(name)) return null;
           if (ms && ORDERS.has(name)) world._internal.advance(ms);
@@ -3255,7 +3275,7 @@ export function runScript(world, source, jobs = [], options = {}) {
   }
   // A real helper that handed a raw pointer on died there, even if JavaScript
   // caught the error: the process was already gone.
-  if (s.crash) throw new PretendError(`the helper ended: SIGSEGV after handing a raw pointer to ${s.crash} (pretend)`);
+  if (s.crash) throw new PretendError(`the helper ended: SIGSEGV (${s.crash}) (pretend)`);
   const elapsedMs = s.now - startedAt;
   const raw = s.stdout.split(/\r?\n/).filter((line) => line.length > 0);
   const answers = raw.map((line) => { try { return JSON.parse(line); } catch (_) { return null; } });
