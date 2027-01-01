@@ -548,6 +548,12 @@ test("live Mac: every system call the helper relies on is tried once and named",
     assert.deepEqual(needsWrong.map((line) => `${line.name} — ${line.say}`), [], "every call the helper needs is right");
     const comparesWrong = lines.filter((line) => !line.ok && String(line.name).startsWith("compare: "));
     if (comparesWrong.length) console.log("live Mac compare lines that came out wrong: " + comparesWrong.map((line) => line.name).join(" | "));
+    // The adapter's own osascript status probe (index.mjs) on the real Mac too: both
+    // probes answer in this one run, and its answer is printed in full.
+    const indexProbe = await mac.status();
+    console.log("live Mac index status probe: " + JSON.stringify(indexProbe));
+    assert.equal(indexProbe.display, "mac", "index.mjs's status probe sees the Mac session: " + JSON.stringify(indexProbe));
+    assert.equal(indexProbe.ready, true, "index.mjs's status probe says the Mac hands are ready: " + JSON.stringify(indexProbe));
   });
 });
 
