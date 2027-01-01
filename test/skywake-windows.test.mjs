@@ -782,11 +782,21 @@ public class SW20Stage {
   public static void Go(IntPtr h) { for (int i = 0; i < 60 && GetForegroundWindow() != h; i++) { if (i > 0) System.Threading.Thread.Sleep(1); mouse_event(1, 0, 0, 0, UIntPtr.Zero); SetForegroundWindow(h); } }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
   static Hook refuse; static IntPtr hook = IntPtr.Zero;
-  // The windows of this thread don't come to the front the next time (HCBT_ACTIVATE), and the file says so.
+  // T switches directly. A file for B's timer could still be waiting when the helper retries.
+  public static bool GoB() {
+    IntPtr b = FindWindowW(null, "SW20 Front B");
+    if (b == IntPtr.Zero) return false;
+    Go(b);
+    return GetForegroundWindow() == b;
+  }
+  // Record the actual foreground at the refusal, even if A's sampler misses the transition.
   public static bool Refuse(string file) {
     refuse = delegate(int code, IntPtr w, IntPtr l) {
       if (code != 5) return CallNextHookEx(hook, code, w, l);
-      UnhookWindowsHookEx(hook); System.IO.File.WriteAllText(file, "x"); return new IntPtr(1);
+      UnhookWindowsHookEx(hook);
+      bool switched = GoB();
+      System.IO.File.WriteAllText(file, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + " B=" + switched);
+      return new IntPtr(1);
     };
     hook = SetWindowsHookExW(5, refuse, IntPtr.Zero, GetCurrentThreadId());
     return hook != IntPtr.Zero;
@@ -837,12 +847,12 @@ if ($me -eq 'T') {
     $_.SuppressKeyPress = $true; $said = $box.Text
     if ($said -like '*come in*') { $script:click = 0; return }
     $box.Text = ''
-    if ($said -like '*go to B*') { Set-Content -LiteralPath (Join-Path $dir 'go-B') -Value 'x' }
+    if ($said -like '*go to B*') { [void][SW20Stage]::GoB() }
     if ($said -like '*jump now*') { [SW20Stage]::Take($form.Handle) }
     if ($said -like '*jump late*') { $script:late = (Now) + 700 }
   } })
   # On a letter, not on the timer: that one waits until every letter has been worked off.
-  $box.Add_TextChanged({ if ($script:mid -and $box.TextLength -gt 40) { $script:mid = $false; Set-Content -LiteralPath (Join-Path $dir 'go-B') -Value 'x' }
+  $box.Add_TextChanged({ if ($script:mid -and $box.TextLength -gt 40) { $script:mid = $false; [void][SW20Stage]::GoB() }
     if ($script:stopAt -gt 0 -and $box.TextLength -ge $script:stopAt) { $script:stopAt = 0; Set-Content -LiteralPath (Join-Path $dir 'stop') -Value 'x' } })
   $drawn = New-Object SW20Drawn
   $drawn.Name = 'drawn'; $drawn.AccessibleName = 'Front drawn'; $drawn.Width = 340; $drawn.Height = 24
@@ -873,10 +883,10 @@ $timer.Add_Tick({
   if ($me -eq 'T') {
     if (Told 'mid-B') { $script:mid = $true }
     if (Told 'first-B') { $script:first = $true }
-    if (Told 'refuse') { Set-Content -LiteralPath (Join-Path $dir 'refuses') -Value ([string][SW20Stage]::Refuse((Join-Path $dir 'go-B'))) }
+    if (Told 'refuse') { Set-Content -LiteralPath (Join-Path $dir 'refuses') -Value ([string][SW20Stage]::Refuse((Join-Path $dir 'refused'))) }
     if (Test-Path -LiteralPath (Join-Path $dir 'stop-at')) { $script:stopAt = [int](Get-Content -LiteralPath (Join-Path $dir 'stop-at')); [void](Told 'stop-at') }
     if (Told 'count') { Set-Content -LiteralPath (Join-Path $dir 'counted') -Value ([string]$box.TextLength) }
-    if ($box.SelectionLength -gt 0 -and (Told 'marked-B')) { Set-Content -LiteralPath (Join-Path $dir 'go-B') -Value 'x' }
+    if ($box.SelectionLength -gt 0 -and (Told 'marked-B')) { [void][SW20Stage]::GoB() }
     if ($script:late -gt 0 -and (Now) -ge $script:late) { $script:late = 0; [SW20Stage]::Take($form.Handle) }
     if (Told 'under') { Set-Content -LiteralPath (Join-Path $dir 'idle') -Value ([string][SW20Stage]::Idle()); [SW20Stage]::Under($form.Handle) }
     if (Told 'home') { [SW20Stage]::Home($form.Handle, $x, $y) }
@@ -926,12 +936,13 @@ $timer.Start()
     };
     const toA = () => to("A");
     const words = (r) => JSON.stringify(r).slice(0, 300);
+    const trace = (at, r) => `${words(r)}; start=${at}; front.log (ms): ${JSON.stringify(since(at))}`;
 
     // They go to another window while the text is on its way. They stay there, also in the next step.
-    await toA();
+    const goAt = await toA();
     let r = await step({ text: "go to B" });
-    assert.deepEqual([r.ok, r.did, r.left, r.frontStayed], [true, true, true, true], words(r));
-    assert.equal(await front(), "B");
+    assert.deepEqual([r.ok, r.did, r.left, r.frontStayed], [true, true, true, true], trace(goAt, r));
+    assert.equal(await front(), "B", trace(goAt, r));
     r = await step({ text: "write on" });
     assert.equal(r.frontStayed, true, words(r));
     assert.equal(await front(), "B");
@@ -951,10 +962,14 @@ $timer.Start()
     assert.equal(said("refuses"), "True", "T won't come at the first try");
     const began = Date.now();
     r = await step({ ways: ["front"], text: "a second try" });
-    assert.deepEqual([r.ok, r.reason, r.did, r.frontStayed], [false, "user_active", false, true], words(r));
-    assert.equal(await front(), "B");
+    const actual = await front();
+    const refused = said("refused");
+    const report = `refused=${refused}; front=${actual}; ${trace(began, r)}`;
+    assert.match(refused, /^\d+ B=True$/, report);
+    assert.deepEqual([r.ok, r.reason, r.did, r.frontStayed], [false, "user_active", false, true], report);
+    assert.equal(actual, "B", report);
     const order = since(began).map(([, who]) => who);
-    assert.ok(order.includes("B") && !order.includes("T"), `B came to the front, T never did: ${order}`);
+    assert.ok(order.includes("B") && !order.includes("T"), report);
 
     // In the middle of a long text, and while the old one is marked but still there: no Backspace
     // and no Enter lands in the window where they are now, and of the letters at most the one that
@@ -965,11 +980,16 @@ $timer.Start()
       const held = await draft();
       assert.match(held, /^their own words/, when);
       tell(when);
+      if (when === "mid-B") {
+        for (let i = 0; i < 80 && existsSync(join(dir, when)); i++) await sleep(25);
+        assert.ok(!existsSync(join(dir, when)), "T armed the mid-text switch");
+      }
+      const start = Date.now();
       r = await step({ ways: ["front"], text });
-      assert.deepEqual([r.ok, r.reason, r.did, r.gaveBack], [false, "user_active", false, true], `${when}: ${words(r)}`);
-      assert.equal(await front(), "B", when);
+      assert.deepEqual([r.ok, r.reason, r.did, r.gaveBack], [false, "user_active", false, true], `${when}: ${trace(start, r)}`);
+      assert.equal(await front(), "B", `${when}: ${trace(start, r)}`);
       const now = await draft();
-      assert.ok(now === held || (when === "mid-B" && now === `${held}x`), `${when}: B holds ${now.slice(0, 60)} (${now.length - held.length} letters more), ${words(r)}`);
+      assert.ok(now === held || (when === "mid-B" && now === `${held}x`), `${when}: B holds ${now.slice(0, 60)} (${now.length - held.length} letters more), ${trace(start, r)}`);
       if (now !== held) t.diagnostic("one letter was on its way when the user changed windows");
     }
 
@@ -1023,8 +1043,8 @@ $timer.Start()
     setTimeout(() => tell("go-B"), 900);
     r = await h.call({ mode: "open", program: "charmap", args: [], target: "", waitMs: 8000 }, 20000);
     try { process.kill(Number(String(r.window).split(":")[2])); } catch {}
-    assert.equal(r.ok, true, words(r));
-    assert.equal(await front(), "B");
+    assert.equal(r.ok, true, trace(at, r));
+    assert.equal(await front(), "B", trace(at, r));
     if (since(at).some(([, who]) => who !== "A" && who !== "B" && who !== "")) assert.equal(r.frontStayed, false, "charmap came to the front, and the answer says so");
 
     // A program that comes forward by itself goes back within 0.3 seconds: at once on Enter while
