@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { assignTask, buildAttention, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { deriveAgentLifecycle, extractTaskId } from "../lib/board.mjs";
 import { cancelRequest, postMessage, routeMessage } from "../lib/chat.mjs";
+import { mentionsIn, partName } from "../lib/mentions.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { extractTaskIdFromMessage, loadPersistedTasks, upsertTask } from "../lib/tasks.mjs";
 import { situation, stillOwed } from "../lib/obligations.mjs";
@@ -461,6 +462,20 @@ test("the configured human name is a real mention, and chat:human keeps anti-for
   assert.throws(() => route({ sender: "you", content: "ship it" }), /Nobody here is called "you"/);
   const moved = post({ from: "delegator", chat: "human", to: "linus", text: "This question moved to Linus." });
   assert.deepEqual([moved.receiver, moved.metadata.chat, moved.metadata.to], ["linus", "human", []]);
+  const people = [
+    { name: "ada", show: "Ada" },
+    { name: "human", show: "Alex Rivera", kind: "human", aliases: ["alex rivera", "alexrivera"] },
+  ];
+  const partial = partName("@Al", people);
+  assert.equal(partial.hits.filter((h) => h.name === "human").length, 1, "one human autocomplete row");
+  assert.equal(partial.hits.find((h) => h.name === "human").show, "Alex Rivera");
+  assert.equal(partName("@Alex Rivera", people), null, "a finished human name closes the popup");
+  const cjk = [
+    { name: "ada", show: "张三" },
+    { name: "human", show: "You", kind: "human", aliases: ["李四"] },
+  ];
+  assert.deepEqual(mentionsIn("@李四 please", cjk).names, ["human"], "a non-Latin human alias is not treated as taken");
+  assert.deepEqual(mentionsIn("@张三 please", cjk).names, ["ada"]);
 });
 
 test("@second-lead, @second-leader and @segundo-lider reach the Second Leader", (t) => {
