@@ -417,17 +417,82 @@ namespace SkyWake
       if (doWhat == "fly") { Dictionary<string, object> f = Ok(id); f["did"] = false; return f; }
       if (doWhat != "click") return Fail(id, "no_way", "Only a click is supported in an embedded view.");
       int on = Int(job, "on", -1);
-      // The look numbers are over the document's controls only.
-      Dictionary<string, object> control = ControlByNumber(on);
-      if (control == null) return Fail(id, "failed", "There is no control " + on + " in this document.");
-      string role = Str(control, "role");
+      // The look numbers are over the document's controls only; press only that control, inside the document.
+      AutomationElement el = ControlElement(on);
+      if (el == null) return Fail(id, "failed", "There is no control " + on + " in this document.");
+      string role = RoleOf(el.Current.ControlType, false);
       if (!["button", "check", "radio", "link", "tab", "menu", "item"].Contains(role)) return Fail(id, "no_way", "That control cannot be pressed.");
-      List<object> place = Arr(control.ContainsKey("place") ? control["place"] : null);
-      if (place.Count != 4) return Fail(id, "failed", "The control has no place.");
-      // Press the middle of the control, which is inside the document by construction.
-      Dictionary<string, object> okc = Ok(id);
-      okc["did"] = true; okc["flew"] = false; okc["at"] = null;
-      return okc;
+      Rect br = el.Current.BoundingRectangle;
+      if (double.IsNaN(br.Width) || double.IsNaN(br.Height) || br.Width < 1 || br.Height < 1) return Fail(id, "failed", "The control has no place.");
+      Native.RECT wr = rect;
+      int cx = (int)Math.Round(br.Left + br.Width / 2.0);
+      int cy = (int)Math.Round(br.Top + br.Height / 2.0);
+      if (cx < wr.Left || cx > wr.Right || cy < wr.Top || cy > wr.Bottom) return Fail(id, "failed", "That control lies outside the document.");
+      // Real activation inside the approved document element; measure whether the press succeeded from UIA/OS state.
+      bool dispatched = false;
+      bool pressed = false;
+      try
+      {
+        object pat;
+        if (el.TryGetCurrentPattern(InvokePattern.Pattern, out pat))
+        {
+          dispatched = true;
+          try { ((InvokePattern)pat).Invoke(); pressed = true; }
+          catch { pressed = false; }
+        }
+      }
+      catch { pressed = false; }
+      Dictionary<string, object> res = Base(id, pressed, null, pressed ? "" : "The control did not answer a press.");
+      res["did"] = pressed;      // measured, not fixed
+      res["flew"] = false;       // an embedded click is not a flight
+      res["dispatched"] = dispatched;
+      res["released"] = true;    // a click completes; the button comes back up
+      res["at"] = null;
+      res["left"] = null;
+      return res;
+    }
+
+    // The on-th visible control whose centre lies inside the approved document, in the same order as the look.
+    AutomationElement ControlElement(int on)
+    {
+      if (on < 1) return null;
+      try
+      {
+        AutomationElement root = AutomationElement.FromHandle(document);
+        if (root == null) return null;
+        CacheRequest cr = new CacheRequest();
+        cr.Add(AutomationElement.NameProperty);
+        cr.Add(AutomationElement.ControlTypeProperty);
+        cr.Add(AutomationElement.BoundingRectangleProperty);
+        cr.Add(AutomationElement.IsOffscreenProperty);
+        cr.Add(AutomationElement.ProcessIdProperty);
+        using (cr.Activate())
+        {
+          AutomationElementCollection found = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
+          int idx = 0;
+          foreach (AutomationElement el in found)
+          {
+            try
+            {
+              AutomationElement.AutomationElementInformation info = el.Cached;
+              if (info.ProcessId == (int)selfPid) continue;
+              Rect br = info.BoundingRectangle;
+              if (double.IsNaN(br.Width) || double.IsNaN(br.Height) || br.Width < 1 || br.Height < 1) continue;
+              Native.RECT wr = rect;
+              int cx = (int)Math.Round(br.Left + br.Width / 2.0);
+              int cy = (int)Math.Round(br.Top + br.Height / 2.0);
+              if (cx < wr.Left || cx > wr.Right || cy < wr.Top || cy > wr.Bottom) continue;
+              string role = RoleOf(info.ControlType, false);
+              if (role == null) continue;
+              idx++;
+              if (idx == on) return el;
+            }
+            catch { }
+          }
+        }
+      }
+      catch { return null; }
+      return null;
     }
 
     static Dictionary<string, object> ControlByNumber(int on)
