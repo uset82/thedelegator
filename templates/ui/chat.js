@@ -148,6 +148,8 @@ function askNow() {
   return { asks, ask: asks[ui.ask] ?? null };
 }
 
+const isPrivateChat = () => ui.section === "chats" && ui.chat !== "everyone" && ui.chat !== "human";
+
 /** What Send does right now, and who gets it. */
 function planFor(words) {
   const people = v.team.members.map(({ name, show }) => ({ name, show }));
@@ -157,8 +159,9 @@ function planFor(words) {
   // Not while you are still typing the name.
   const unknown = over.kind === "names" ? null : (said.unknown[0] ?? null);
   const { ask } = askNow();
-  const privateChat = ui.section === "chats" && ui.chat !== "everyone" && ui.chat !== "human";
+  const privateChat = isPrivateChat();
   if (ui.mode?.how === "changes") return { how: "changes", names: [ui.mode.who] };
+  if (ui.mode?.how === "case") return { how: "case", names: ui.mode.names ?? [], ask: ui.mode.ask };
   if (ui.mode?.how === "task") {
     const who = ui.mode.who ?? (named.length === 1 ? named[0] : ui.chat !== "everyone" && ui.chat !== "human" && ui.section === "chats" ? ui.chat : null);
     return { how: "task", names: who ? [who] : [], problem: who ? null : "Pick who gets the task" };
@@ -173,14 +176,18 @@ function planFor(words) {
 
 function drawBox() {
   if (!v) return;
+  const privateChat = isPrivateChat();
   const { ask } = askNow();
   const plan = planFor(text.value);
   const lead = v.people[v.team.leads]?.show;
   text.placeholder =
     ui.mode?.how === "changes" ? "Write what should change"
     : ui.mode?.how === "task" ? "Describe the task: what should be true when it's done"
+    : ui.mode?.how === "case" ? "Write your call"
     : ui.replyTo ? "Write your reply"
-    : (ask?.hint ?? (ui.section === "tasks" && plan.task ? `Write to ${plan.task.show} about ${plan.task.id}` : ui.section === "chats" && ui.chat !== "everyone" && ui.chat !== "human" ? `Write to ${v.chat.show}` : lead ? "Write to the team, or @ to pick one" : "Write to the team, or @ to pick one of them"));
+    : privateChat ? ask?.hint ?? `Write to ${v.chat.show}`
+    : ui.section === "tasks" && plan.task ? `Write to ${plan.task.show} about ${plan.task.id}`
+    : lead ? "Write to the team, or @ to pick one" : "Write to the team, or @ to pick one of them";
   fill($("to"), [toLine(v, plan)].flat());
   fill($("chips"), chips(ui, v));
   $("send").disabled = !text.value.trim() || Boolean(plan.problem);
@@ -504,9 +511,14 @@ const ACTS = {
   "reply-ask": ({ ask: id }) => {
     const a = asksHere().find((x) => x.id === id);
     if (!a) return;
-    const line = String(a.text ?? "").replace(/\s+/g, " ").trim();
-    ui.replyTo = { id: a.id, by: a.from, text: line.length > 60 ? `${line.slice(0, 60)}…` : line };
-    ui.mode = null;
+    if (a.kind === "case") {
+      ui.mode = { how: "case", ask: a, names: a.about ?? [] };
+      ui.replyTo = null;
+    } else {
+      const line = String(a.text ?? "").replace(/\s+/g, " ").trim();
+      ui.replyTo = { id: a.id, by: a.from, text: line.length > 60 ? `${line.slice(0, 60)}…` : line };
+      ui.mode = null;
+    }
     ui.ask = 0;
     again();
     text.focus();

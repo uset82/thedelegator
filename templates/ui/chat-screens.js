@@ -827,6 +827,7 @@ export const chips = (ui, v) => {
   const chip = (pic, say, act, data) => h("span", { class: "chip with", key: say }, icon(pic), h("span", null, say), h("button", { type: "button", act, data, "aria-label": `Take away: ${say}` }, icon("x")));
   return [
     ui.mode?.how === "task" && chip("list-check", "A task", "drop-mode"),
+    ui.mode?.how === "case" && chip("alert-circle", "Your call", "drop-mode"),
     ui.mode?.how === "changes" && chip("alert-circle", `Changes in ${ui.mode.taskId ?? "the work"}`, "drop-mode"),
     ui.replyTo && chip("arrow-back-up", `${v.people[ui.replyTo.by]?.show ?? "Message"}: ${ui.replyTo.text}`, "drop-reply"),
     ui.files.map((f) => chip("file", f, "drop-file", { file: f })),

@@ -245,6 +245,11 @@ test("Make it a task in the human room requires picking an IDE, and an empty rol
 
 test("UE-02: one Everyone room, #chat/human alias, no card hijack, and explicit Reply", () => {
   const chat = text("chat.js");
+  const draw = chat.match(/function drawBox\(\) \{[\s\S]*?\n\}/)?.[0] ?? "";
+  assert.match(draw, /const privateChat = isPrivateChat\(\);/, "drawBox resolves its own chat scope");
+  assert.match(draw, /privateChat \? ask\?\.hint \?\?/, "only private chats show the pending question hint");
+  assert.match(chat, /if \(a\.kind === "case"\) \{\s*ui\.mode = \{ how: "case", ask: a,/);
+  assert.match(chat, /case: \(\) => \["\/api\/chat\/case", \{ case: plan\.ask\.case, text: words \}\]/);
   assert.match(chat, /what === "human" \? "everyone"/, "#chat/human redirects to Everyone");
   assert.match(chat, /ui\.chat !== "everyone" && ui\.chat !== "human" && ui\.section === "chats"/, "auto-assigned tasks never pick the human room");
   assert.match(chat, /"reply-ask": \(\{ ask: id \}\)/, "the explicit Reply button on an ask card is wired");
