@@ -500,6 +500,38 @@ test("SW20-52 windows: quiet focus avoids the notification and leaves covered fi
   ]);
 });
 
+/** Keep a wanted window inside a screen. GitHub's Windows screen is 1024 x 768. */
+function placeOnScreen(area, want) {
+  const w = Math.min(want.w, area.w);
+  const h = Math.min(want.h, area.h);
+  const x = Math.max(area.x, Math.min(want.x, area.x + area.w - w));
+  const y = Math.max(area.y, Math.min(want.y, area.y + area.h - h));
+  return { x, y, w, h };
+}
+function windowFits(area, box) {
+  return box.x >= area.x && box.y >= area.y && box.x + box.w <= area.x + area.w && box.y + box.h <= area.y + area.h;
+}
+
+test("SW20-55: a 1024 x 768 screen keeps the Windows test windows and the Send button on the screen", () => {
+  const screen = { x: 0, y: 0, w: 1024, h: 768 };
+  const oldForm = { x: 640, y: 120, w: 520, h: 420 };
+  const oldSend = { x: 640 + 410, y: 120 + 28, w: 70, h: 23 };
+  const oldFields = { x: 620, y: 140, w: 480, h: 160 };
+  assert.equal(windowFits(screen, oldForm), false, "old form at 640 x 520 hangs off a 1024-wide screen");
+  assert.equal(windowFits(screen, oldSend), false, "old Send button hangs off a 1024-wide screen");
+  assert.equal(windowFits(screen, oldFields), false, "old fields form at 620 x 480 hangs off a 1024-wide screen");
+  const form = placeOnScreen(screen, oldForm);
+  const send = { x: form.x + 410, y: form.y + 28, w: 70, h: 23 };
+  const fields = placeOnScreen(screen, oldFields);
+  const slow = placeOnScreen(screen, { x: 80, y: 80, w: 600, h: 400 });
+  const stageB = placeOnScreen(screen, { x: 500, y: 60, w: 420, h: 150 });
+  assert.equal(windowFits(screen, form), true, `placed form ${JSON.stringify(form)}`);
+  assert.equal(windowFits(screen, send), true, `placed Send ${JSON.stringify(send)}`);
+  assert.equal(windowFits(screen, fields), true, `placed fields ${JSON.stringify(fields)}`);
+  assert.equal(windowFits(screen, slow), true, `placed slow form ${JSON.stringify(slow)}`);
+  assert.equal(windowFits(screen, stageB), true, `placed stage B ${JSON.stringify(stageB)}`);
+});
+
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";
 
 if (!LIVE) {
@@ -573,6 +605,12 @@ Write-Output ([SW20Bring]::GetForegroundWindow().ToInt64())
 `], { encoding: "utf8", timeout: 8000 });
   // The windows list goes from front to back: the cover must stand above the window under test
   // and that window must not be the front one.
+  const screenSay = () => spawnSync("powershell.exe", ["-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; $a = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; '{0}x{1} at {2},{3}' -f $a.Width, $a.Height, $a.Left, $a.Top"], { encoding: "utf8", timeout: 8000 }).stdout.trim();
+  const lookSay = (look) => (look?.controls ?? []).map((c) => `${c.role} ${c.name ?? ""} @ ${(c.place ?? []).join(",")}`).join("; ");
+  const coverForm = (wincmd, win) => {
+    const [x, y, w, h] = win.place;
+    return wincmd("moveguard", String(Math.max(0, x - 20)), String(Math.max(0, y - 20)), String(w + 40), String(h + 40));
+  };
   const coverCheck = async (h, coverToken, underToken) => {
     const ws = await h.call({ mode: "windows" });
     const list = ws.windows ?? [];
@@ -624,15 +662,26 @@ elseif ($cmd -eq 'moveguard') {
 elseif ($cmd -eq 'min') { [void][SW20Win]::ShowWindow([IntPtr][long]$a, 6); 'ok' }
 elseif ($cmd -eq 'restore') { [void][SW20Win]::ShowWindow([IntPtr][long]$a, 9); 'ok' }
 `;
+  const placeOnScreenPs = `
+function Place-OnScreen($form, [int]$wantX, [int]$wantY) {
+  $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  if ($form.Width -gt $area.Width) { $form.Width = $area.Width }
+  if ($form.Height -gt $area.Height) { $form.Height = $area.Height }
+  $x = [Math]::Max($area.Left, [Math]::Min($wantX, $area.Right - $form.Width))
+  $y = [Math]::Max($area.Top, [Math]::Min($wantY, $area.Bottom - $form.Height))
+  $form.StartPosition = 'Manual'
+  $form.Location = New-Object System.Drawing.Point($x, $y)
+}
+`;
   const formScript = `
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+${placeOnScreenPs}
 $out = $env:SW20_OUT
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'SW20 Test Form'
 $form.Width = 520; $form.Height = 420
-$form.StartPosition = 'Manual'
-$form.Location = New-Object System.Drawing.Point(640, 120)
+Place-OnScreen $form 640 120
 $form.AutoScroll = $true
 $tb = New-Object System.Windows.Forms.TextBox
 $tb.Name = 'email'; $tb.AccessibleName = 'Ask anything'
@@ -694,6 +743,8 @@ $form.TopMost = $true
   const stageScript = String.raw`
 param([string]$name, [int]$x, [int]$y, [string]$dir)
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+${placeOnScreenPs}
 Add-Type @"
 using System; using System.Text; using System.Runtime.InteropServices;
 public class SW20Stage {
@@ -776,7 +827,7 @@ function Told([string]$file) { $f = Join-Path $dir $file; if (Test-Path -Literal
 $me = $name.Substring($name.Length - 1)
 $form = New-Object System.Windows.Forms.Form
 $form.Text = $name; $form.Width = 420; $form.Height = 150; $form.StartPosition = 'Manual'
-$form.Location = New-Object System.Drawing.Point($x, $y); $form.ShowInTaskbar = $false
+Place-OnScreen $form $x $y; $form.ShowInTaskbar = $false
 $script:late = 0; $script:click = -1; $script:since = 0; $script:last = ''; $script:tick = 0; $script:mid = $false; $script:stopAt = 0; $script:first = $false
 if ($me -eq 'T') {
   $box = New-Object System.Windows.Forms.TextBox
@@ -1065,8 +1116,9 @@ $timer.Start()
       if ((field && send && pass) || Date.now() >= lookUntil) break;
       await sleep(600);
     }
-    assert.ok(field, "Ask anything field found");
-    assert.ok(send, "Send button found");
+    const seen = `screen ${screenSay()}; window ${JSON.stringify(win.place)}; look: ${lookSay(look)}`;
+    assert.ok(field, `Ask anything field found. ${seen}`);
+    assert.ok(send, `Send button found. ${seen}`);
     assert.ok(pass, "password field found");
     assert.equal(pass.secret, true);
     assert.equal(pass.value, null);
@@ -1085,7 +1137,7 @@ $timer.Start()
 
     // Picture of the window (covered by guard too).
     const picPath = join(root, "pic.png");
-    wincmd("moveguard", "600", "80", "700", "400");
+    coverForm(wincmd, win);
     const picLook = await h.call({ mode: "look", window: win.window, most: 50, hidden: false, picture: picPath });
     assert.equal(picLook.ok, true);
     assert.ok(picLook.picture && existsSync(picPath), "picture file written");
@@ -1117,7 +1169,7 @@ $timer.Start()
     assert.equal(typeof cursorBefore, "string");
 
     // Own way into a covered window (messages only), accents and emoji.
-    wincmd("moveguard", "600", "80", "700", "400");
+    coverForm(wincmd, win);
     const ownText = "Ñandú ✅ own 7";
     const own = await h.call({
       mode: "step", window: win.window, do: "type",
@@ -1221,7 +1273,7 @@ $form.Text = 'SW20 Args Form'
       if (!win) await sleep(250);
     }
     assert.ok(win, "test form window listed");
-    wincmd("moveguard", "600", "80", "700", "400");
+    coverForm(wincmd, win);
     const look = await h.call({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
     assert.equal(look.ok, true);
     const controls = look.controls ?? [];
@@ -1550,9 +1602,12 @@ $form.Controls.Add($tb)
     t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
     const slowFile = put(join(root, "slow.ps1"), `
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+${placeOnScreenPs}
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'SW20 Slow Form'
 $form.Width = 600; $form.Height = 400
+Place-OnScreen $form 80 80
 $panel = New-Object System.Windows.Forms.Panel
 $panel.Dock = 'Fill'
 $form.Controls.Add($panel)
@@ -1725,11 +1780,12 @@ for ($i = 0; $i -lt 2000; $i++) {
     t.after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch {} });
     const formFile = put(join(root, "fields.ps1"), `
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+${placeOnScreenPs}
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'SW20 Fields Form'
 $form.Width = 480; $form.Height = 160
-$form.StartPosition = 'Manual'
-$form.Location = New-Object System.Drawing.Point(620, 140)
+Place-OnScreen $form 620 140
 $tb = New-Object System.Windows.Forms.TextBox
 $tb.Name = 'draft'; $tb.AccessibleName = 'Draft field'
 $tb.Text = 'half written text'
