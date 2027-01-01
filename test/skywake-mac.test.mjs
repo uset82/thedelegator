@@ -298,6 +298,18 @@ test("Mac status: the osascript probe reads the login session and the lock with 
   const locked = await statusFor({ trusted: true, locked: true });
   assert.equal(locked.ready, false);
   assert.equal(locked.missing[0].id, "screen_locked");
+  // index.mjs tries both spellings of the session call, like the helper: a Mac where
+  // only "id" works and one where only "void *" works must both give a ready Mac.
+  for (const [label, options] of [
+    ["id only", { trusted: true, locked: false, voidNothing: ["CGSessionCopyCurrentDictionary"] }],
+    ["void * only", { trusted: true, locked: false, idNothing: ["CGSessionCopyCurrentDictionary"] }],
+  ]) {
+    const ready = await statusFor(options);
+    assert.deepEqual(ready, { ready: true, display: "mac", ways: ["direct", "own", "front"], missing: [] }, label);
+  }
+  const lockedVoid = await statusFor({ trusted: true, locked: true, idNothing: ["CGSessionCopyCurrentDictionary"] });
+  assert.equal(lockedVoid.ready, false);
+  assert.equal(lockedVoid.missing[0].id, "screen_locked");
 });
 
 // Two programs with one window each: SkyWake lists only ordinary programs (policy 0), and behind
@@ -528,33 +540,77 @@ test("answerLines: a helper that closes before answering names its exit code, it
   }
 });
 
-// SW20-53: the first live test. The helper tries every system call it relies on, on
-// its own, and prints one line for each: name, what came back, right or wrong. A
-// failure on one call does not stop the others, so one run names every wrong call.
-// "compare: " lines measure the alternatives (both spellings of a binding, other Ref
-// types, the bridge's own typing) and never fail the test; the helper's own lines do.
-test("live Mac: every system call the helper relies on is tried once and named", { ...LIVE, timeout: 120000 }, async () => {
-  await liveDesk(async ({ helper, call }) => {
-    const status = await call({ v: 2, id: 1, mode: "status", calls: true });
-    console.log("live Mac calls: " + (Array.isArray(status.calls) ? status.calls.length : 0) + " lines; stderr: " + helper.stderr().slice(-300));
-    assert.equal(status.ok, true, "status with calls answered: " + JSON.stringify(status).slice(0, 400) + " " + helper.stderr());
-    assert.equal(status.display, "mac", "the helper sees its session: " + JSON.stringify(status).slice(0, 300));
-    const lines = Array.isArray(status.calls) ? status.calls : [];
-    assert.ok(lines.length >= 40, "the probe tried every call: " + lines.length + " " + helper.stderr());
-    for (const line of lines) {
-      console.log(`live Mac call ${line.ok ? "right" : "WRONG"} ${line.name}: ${line.say}`);
+// SW20-53: the first live test. It does not go through liveDesk: the two test
+// programs and a helper are started here, and the list is asked for at once, so a
+// wrong window list cannot stop a single line from being printed. Each line runs in
+// a fresh helper (calls: n), so a crash in one call cannot take the others along;
+// when a helper ends without an answer, its last "trying <name>" on stderr names the
+// call. Everything is printed as it comes; the checks come last. "compare: " lines
+// measure alternatives and never fail the test; the helper's own lines do. The
+// adapter's own status probe (index.mjs) is printed too.
+test("live Mac: every system call the helper relies on is tried once and named", { ...LIVE, timeout: 300000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), "skywake-mac-"));
+  const fixturePath = join(directory, "fixture.js");
+  await writeFile(fixturePath, LIVE_FIXTURE);
+  const fixtures = [];
+  const helperPath = new URL("../lib/skywake/mac/skywake.js", import.meta.url).pathname;
+  const attempt = async (calls, pid) => {
+    const helper = startJxa(helperPath);
+    const next = answerLines(helper.child, helper.stderr);
+    try {
+      helper.child.stdin.write(JSON.stringify({ v: 2, id: 1, mode: "status", calls, pid }) + "\n");
+      const answer = await next();
+      helper.child.stdin.end();
+      return { answer, stderr: helper.stderr() };
+    } catch (error) {
+      const ended = /helper closed before answering/.test(error.message);
+      return { error, ended, stderr: helper.stderr(), gone: helperGone(helper.child, helper.stderr) };
+    } finally {
+      if (helper.child.exitCode === null) helper.child.kill();
     }
-    const needsWrong = lines.filter((line) => !line.ok && !String(line.name).startsWith("compare: "));
-    assert.deepEqual(needsWrong.map((line) => `${line.name} — ${line.say}`), [], "every call the helper needs is right");
-    const comparesWrong = lines.filter((line) => !line.ok && String(line.name).startsWith("compare: "));
-    if (comparesWrong.length) console.log("live Mac compare lines that came out wrong: " + comparesWrong.map((line) => line.name).join(" | "));
-    // The adapter's own osascript status probe (index.mjs) on the real Mac too: both
-    // probes answer in this one run, and its answer is printed in full.
-    const indexProbe = await mac.status();
+  };
+  try {
+    for (const which of ["target", "cover"]) {
+      const fixture = startJxa(fixturePath, [which, directory]);
+      fixtures.push(fixture);
+      await waitForReady(fixture.child).catch((error) => { throw new Error(`${which}: ${error.message} ${fixture.stderr()}`); });
+    }
+    const pid = fixtures[0].child.pid;
+    const meta = await attempt(0, pid);
+    const of = meta.answer ? Number(meta.answer.of) || 0 : 0;
+    console.log("live Mac calls: of = " + of + (meta.answer ? "" : "; no answer: " + String(meta.error?.message || "").slice(0, 300)));
+    const lines = [];
+    for (let n = 1; n <= of; n += 1) {
+      const one = await attempt(n, pid);
+      if (one.answer && one.answer.ok === true && Array.isArray(one.answer.calls) && one.answer.calls.length === 1) {
+        const line = one.answer.calls[0];
+        lines.push(line);
+        console.log(`live Mac call ${line.ok ? "right" : "WRONG"} ${line.name}: ${line.say}`);
+      } else {
+        const trying = /^trying (.+)$/m.exec(one.stderr || "");
+        const name = trying ? trying[1] : `call #${n}`;
+        const say = one.ended ? `the helper ended, ${one.gone}` : `no line: ${String(one.error?.message || JSON.stringify(one.answer)).slice(0, 400)}`;
+        lines.push({ name, ok: false, say });
+        console.log(`live Mac call WRONG ${name}: ${say}`);
+      }
+    }
+    const neededWrong = lines.filter((line) => !line.ok && !String(line.name).startsWith("compare: "));
+    const compareWrong = lines.filter((line) => !line.ok && String(line.name).startsWith("compare: "));
+    console.log(`live Mac calls: ${lines.length} of ${of} lines, ${neededWrong.length} needed wrong, ${compareWrong.length} compare wrong`
+      + (compareWrong.length ? " (" + compareWrong.map((line) => line.name).join(" | ") + ")" : ""));
+    for (const line of compareWrong) console.log(`live Mac compare WRONG ${line.name}: ${line.say}`);
+    let indexProbe = null;
+    try { indexProbe = await mac.status(); } catch (error) { indexProbe = { error: String((error && error.message) || error) }; }
     console.log("live Mac index status probe: " + JSON.stringify(indexProbe));
-    assert.equal(indexProbe.display, "mac", "index.mjs's status probe sees the Mac session: " + JSON.stringify(indexProbe));
-    assert.equal(indexProbe.ready, true, "index.mjs's status probe says the Mac hands are ready: " + JSON.stringify(indexProbe));
-  });
+    assert.ok(of > 0, "the helper knows how many lines there are: " + JSON.stringify(meta.answer ?? String(meta.error?.message || "")));
+    assert.equal(lines.length, of, "every line answered or was named: " + lines.length + " of " + of);
+    assert.deepEqual(neededWrong.map((line) => `${line.name} — ${line.say}`), [], "every call the helper needs is right");
+    assert.equal(indexProbe && indexProbe.display, "mac", "index.mjs's status probe sees the Mac session: " + JSON.stringify(indexProbe));
+    assert.equal(indexProbe && indexProbe.ready, true, "index.mjs's status probe says the Mac hands are ready: " + JSON.stringify(indexProbe));
+  } finally {
+    for (const fixture of fixtures) if (fixture.child.exitCode === null) fixture.child.kill();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 // The next live test is the helper alone, without any test program. It says

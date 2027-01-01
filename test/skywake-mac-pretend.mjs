@@ -80,11 +80,14 @@ const BRIDGED = Symbol("pretend.bridged");
 function makeHandle(world, target, bridged = true) {
   if (target === null || target === undefined) return null;
   if (isHandle(target)) return target;
-  const cell = { [HANDLE]: true, [RAW]: target, [WORLD]: world, [BRIDGED]: bridged };
+  const cell = { [HANDLE]: true, [RAW]: target, [WORLD]: world, [BRIDGED]: bridged, released: false };
   return new Proxy(cell, {
     get(object, prop) {
       if (prop === HANDLE) return true;
-      if (prop === RAW) return object[RAW];
+      if (prop === RAW) {
+        if (object.released) throw new PretendError("use of an object after it was released");
+        return object[RAW];
+      }
       if (prop === WORLD) return object[WORLD];
       if (prop === BRIDGED) return object[BRIDGED];
       if (!object[BRIDGED]) {
@@ -100,6 +103,22 @@ function makeHandle(world, target, bridged = true) {
       }
       if (prop === Symbol.toPrimitive || prop === "then" || prop === "toJSON" || prop === "inspect") return undefined;
       if (typeof prop === "symbol") return undefined;
+      // SW20-53: a bridged object lets go of itself once. A second release, or a use
+      // after release, is what a real Mac may do to a helper that lets go too early.
+      if (prop === "isNil") {
+        return () => {
+          if (object.released) throw new PretendError("isNil on an object after it was released");
+          return false;
+        };
+      }
+      if (prop === "release") {
+        if (object.released) {
+          object[WORLD].state.doubleReleases.push(object[RAW] && object[RAW].t ? object[RAW].t : "object");
+          throw new PretendError("release called twice on the same object");
+        }
+        object.released = true;
+        return undefined;
+      }
       return memberGet(object[WORLD], object[RAW], prop);
     },
     set(object, prop, value) {
@@ -238,8 +257,16 @@ export function createMac(options = {}) {
     fronts: [],
     // Functions this Mac doesn't have, such as GetFrontProcess one day.
     missing: new Set(options.missing ?? []),
+    // SW20-53 switches for the self-check's tests: a bound spelling that gives nothing
+    // ("id" or "void *"), a function that throws when called, and a cast that refuses.
+    idNothing: new Set(options.idNothing ?? []),
+    voidNothing: new Set(options.voidNothing ?? []),
+    throws: new Set(options.throws ?? []),
+    castFails: Boolean(options.castFails),
     // Functions bound with ObjC.bindFunction; real JXA hangs them on $ and returns undefined.
     bound: new Map(),
+    // SW20-53: a bridged object let go of twice; counted, so a caught error still shows.
+    doubleReleases: [],
     // Frameworks this Mac's ObjC.import refuses, such as a name macOS 26 dropped.
     failImports: options.failImports ?? [],
     // Frameworks ObjC.import loaded here; $.malloc and $.free arrive with "stdlib".
@@ -2960,6 +2987,9 @@ function makeObjC(world) {
         fn = function bound(...args) {
           // An order takes effect at the end of its time, and an answer is as old as the time it took.
           const ms = Number(s.costs[name]) || 0;
+          if (s.throws.has(name)) throw new PretendError(`${name} threw (pretend)`);
+          if (retType === "id" && s.idNothing.has(name)) return null;
+          if (retType.includes("*") && s.voidNothing.has(name)) return null;
           if (ms && ORDERS.has(name)) world._internal.advance(ms);
           if (s.calls) {
             const what = /^AXUIElement(CopyAttributeValue|SetAttributeValue|PerformAction)$/.test(name) ? targetOf(args[1])?.value
@@ -2984,6 +3014,7 @@ function makeObjC(world) {
     unwrap(value) { return unwrapBridge(world, value, false); },
     deepUnwrap(value) { return unwrapBridge(world, value, true); },
     castRefToObject(value) {
+      if (world.state.castFails) throw new PretendError("ObjC.castRefToObject refused (pretend)");
       if (!isHandle(value)) throw new PretendError("ObjC.castRefToObject: expected a pointer");
       const target = targetOf(value);
       if (!target) return null;
@@ -3045,6 +3076,9 @@ export function runScript(world, source, jobs = [], options = {}) {
   s.stdin.readyAt = s.now + (gaps[0] ?? 0);
   s.stdin.currentJob = null;
   s.currentJob = null;
+  // Each run is a fresh osascript process: nothing is bound or imported yet.
+  s.bound = new Map();
+  s.imported = new Set();
   s.stdout = "";
   s.stderr = "";
   s.turns = 0;
