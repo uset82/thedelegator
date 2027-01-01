@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assignTask, buildAttention, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
+import { assignTask, assignmentStates, buildAttention, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { deriveAgentLifecycle, extractTaskId } from "../lib/board.mjs";
 import { cancelRequest, chatOf, postMessage, routeMessage } from "../lib/chat.mjs";
 import { mentionsIn, partName, whoGets } from "../lib/mentions.mjs";
@@ -355,6 +355,28 @@ test("CM-02: Ask me first needs one explicit IDE or a private chat", (t) => {
     assert.equal(ask(extra).metadata.askFirst, true);
   }
   assert.throws(() => post({ from: "human", text: "Plan", metadata: { askFirst: true } }), /one IDE/);
+});
+
+test("CM-02: private approval requests cannot target another IDE or everyone", (t) => {
+  const { post } = door(makeProject(t, { manifest: led(LED) }));
+  for (const text of ["@grace plan", "@all plan"]) {
+    assert.throws(() => post({ from: "human", chat: "ada", text, askFirst: true }),
+      { message: "Ask me first works with one IDE. Name one." });
+  }
+});
+
+test("CM-02: a pending plan blocks delivery and delegation through both message paths", (t) => {
+  const { route, post, ctx, bus } = door(makeProject(t, { manifest: led(LED), repo: true }));
+  route({ type: "task_assign", to: "ada", taskId: "T9", text: "Plan first", askFirst: true }, "page");
+  const review = { type: "review_request", from: "ada", to: "linus", taskId: "T9", commit: "abc1234", text: "Ready for review" };
+  const delegate = { type: "task_assign", from: "ada", to: "all", taskId: "T10", text: "Take this task" };
+  for (const send of [route, post]) {
+    assert.throws(() => send(review), { message: "Ask me first is still waiting for the user's yes." });
+    assert.throws(() => send(delegate), { message: "You are waiting for the user's yes on Ask me first, so you cannot assign tasks yet." });
+  }
+  const work = assignmentStates({ ...ctx, messages: bus.messages });
+  assert.equal(work.find(a => a.taskId === "T9").state, "assigned");
+  assert.equal(bus.messages.length, 1);
 });
 
 test("CM-02: only human posts can carry trusted approval and attachment metadata", (t) => {
