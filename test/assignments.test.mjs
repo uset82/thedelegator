@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MessageBus } from "../lib/bus.mjs";
@@ -646,6 +646,130 @@ test("UP61-02/SW20-04: a running tool is given 15 minutes before an IDE counts a
     assert.equal(due[0].taskId, "S4");
     assert.equal(due[0].wakeReason, "stuck_working");
     assert.equal(due[0].wakeStuckWorkingMs, 15 * 60_000);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// ── CM-05: the Ask me first lock in assignments (points 5, 6, 7) ──────────────
+
+const CM05_ATTACHMENT = {
+  id: "att-1", name: "notes.txt", path: "docs/notes.txt", kind: "file", source: "repo",
+  size: 12, fileCount: 1, mime: "text/plain", hash: "a".repeat(64), previewUrl: null,
+};
+
+const cm05 = (r, extra = {}) => ({ repoRoot: r.root, storageDir: r.storageDir, manifest, ...extra });
+
+function cm05Message(r, id) {
+  return new MessageBus({ storageDir: r.storageDir }).messages.find((m) => m.id === id);
+}
+
+function cm05Say(r, { sender = "human", receiver = "codex", type = "human_input", content = "yes", metadata = {} } = {}) {
+  const bus = new MessageBus({ storageDir: r.storageDir });
+  return bus.publish({ sender, receiver, role: sender === "human" ? "human" : "builder", type, content, metadata: { chat: "everyone", ...metadata } });
+}
+
+test("CM-05 point 7: askFirst and attachments are in the first task_assign publish; an IDE's askFirst is dropped", () => {
+  const r = repo();
+  try {
+    const printed = [];
+    const original = MessageBus.prototype.publish;
+    MessageBus.prototype.publish = function (options) {
+      printed.push({ type: options.type, sender: options.sender, metadata: structuredClone(options.metadata ?? {}) });
+      return original.call(this, options);
+    };
+    let assigned;
+    try {
+      assigned = assignTask({ ...cm05(r), sender: "human", receiver: "codex", taskId: "AF1", content: "plan first, then build it", askFirst: true, attachments: [CM05_ATTACHMENT] });
+    } finally {
+      MessageBus.prototype.publish = original;
+    }
+    const first = printed.filter((one) => one.type === "task_assign");
+    assert.equal(first.length, 1, "one task_assign is published");
+    assert.equal(first[0].sender, "human");
+    assert.equal(first[0].metadata.askFirst, true, "askFirst is in the very first publish");
+    assert.deepEqual(first[0].metadata.attachments, [CM05_ATTACHMENT], "attachments are in the very first publish");
+    const stored = cm05Message(r, assigned.assignmentId);
+    assert.equal(stored.metadata.askFirst, true, "another process reads askFirst from the file");
+    assert.deepEqual(stored.metadata.attachments, [CM05_ATTACHMENT], "another process reads attachments from the file");
+    const raw = readdirSync(r.storageDir).filter((f) => f.endsWith(".json"))
+      .map((f) => JSON.parse(readFileSync(join(r.storageDir, f), "utf8")))
+      .find((m) => m.id === assigned.assignmentId);
+    assert.equal(raw.metadata.askFirst, true, "the stored JSON itself has askFirst");
+    assert.deepEqual(raw.metadata.attachments, [CM05_ATTACHMENT], "the stored JSON itself has attachments");
+
+    // askFirst is honored only for the human/page; an IDE passing it is ignored.
+    const byLead = assignTask({ ...cm05(r), sender: "claude", receiver: "deepseek", taskId: "AF2", content: "an IDE asks first", askFirst: true });
+    assert.notEqual(cm05Message(r, byLead.assignmentId).metadata.askFirst, true, "an IDE's askFirst is dropped");
+    const stringly = assignTask({ ...cm05(r), sender: "human", receiver: "deepseek", taskId: "AF3", content: "a string is not a yes", askFirst: "true" });
+    assert.notEqual(cm05Message(r, stringly.assignmentId).metadata.askFirst, true, "only boolean true asks first");
+    const plain = assignTask({ ...cm05(r), sender: "human", receiver: "deepseek", taskId: "AF4", content: "no flags" });
+    const plainMsg = cm05Message(r, plain.assignmentId);
+    assert.equal(plainMsg.metadata.askFirst, undefined, "no askFirst when it was not asked");
+    assert.equal(plainMsg.metadata.attachments, undefined, "no attachments when none were given");
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("CM-05 point 6: an IDE waiting for the user's yes cannot assign tasks; approval or a real cancel releases it", () => {
+  const r = repo();
+  try {
+    const locked = assignTask({ ...cm05(r), sender: "human", receiver: "codex", taskId: "AF1", content: "plan first", askFirst: true });
+    const before = new MessageBus({ storageDir: r.storageDir }).messages.length;
+    assert.throws(
+      () => assignTask({ ...cm05(r), sender: "codex", receiver: "deepseek", taskId: "AF2", content: "delegate it away" }),
+      /You are waiting for the user's yes on Ask me first, so you cannot assign tasks yet\./,
+    );
+    assert.equal(new MessageBus({ storageDir: r.storageDir }).messages.length, before, "the refused assignTask publishes nothing");
+
+    // metadata.cancels does not settle a task; only the human's yes or a real withdrawal does.
+    cm05Say(r, { metadata: { cancels: locked.assignmentId } });
+    assert.throws(
+      () => assignTask({ ...cm05(r), sender: "codex", receiver: "deepseek", taskId: "AF3", content: "still locked" }),
+      /You are waiting for the user's yes on Ask me first, so you cannot assign tasks yet\./,
+    );
+    cm05Say(r, { metadata: { approvedAskFirst: locked.assignmentId } });
+    const released = assignTask({ ...cm05(r), sender: "codex", receiver: "deepseek", taskId: "AF4", content: "now it may hand work on" });
+    assert.equal(cm05Message(r, released.assignmentId).sender, "codex");
+
+    // A chat askFirst (not a task) locks its IDE the same way; the human's cancel releases it.
+    const ask = cm05Say(r, { type: "question", receiver: "codex", metadata: { askFirst: true } });
+    assert.throws(
+      () => assignTask({ ...cm05(r), sender: "codex", receiver: "deepseek", taskId: "AF5", content: "hand it on" }),
+      /You are waiting for the user's yes on Ask me first, so you cannot assign tasks yet\./,
+    );
+    cm05Say(r, { metadata: { cancels: ask.id } });
+    const freed = assignTask({ ...cm05(r), sender: "codex", receiver: "deepseek", taskId: "AF6", content: "the message lock is gone" });
+    assert.equal(cm05Message(r, freed.assignmentId).sender, "codex");
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("CM-05 point 5: delivery is refused while the agent waits for the user's yes; approval and cancellation release it", () => {
+  const r = repo();
+  try {
+    const sha = r.git("rev-parse", "HEAD");
+    const locked = assignTask({ ...cm05(r), sender: "human", receiver: "codex", taskId: "AF1", content: "plan first", askFirst: true });
+    assert.throws(
+      () => deliverAssignment({ ...cm05(r), agent: "codex", taskId: "AF1", sha, tests: { command: "node --test test/assignments.test.mjs", result: "passed" } }),
+      /Ask me first is still waiting for the user's yes\./,
+    );
+    cm05Say(r, { metadata: { approvedAskFirst: locked.assignmentId } });
+    const delivered = deliverAssignment({ ...cm05(r), agent: "codex", taskId: "AF1", sha, tests: { command: "node --test test/assignments.test.mjs", result: "passed" } });
+    assert.ok(delivered.deliveryId, JSON.stringify(delivered));
+
+    // A message askFirst blocks delivery of an older task too, until the human cancels it.
+    assignTask({ ...cm05(r), sender: "claude", receiver: "codex", taskId: "D2", content: "ordinary task" });
+    const ask = cm05Say(r, { type: "question", receiver: "codex", metadata: { askFirst: true } });
+    assert.throws(
+      () => deliverAssignment({ ...cm05(r), agent: "codex", taskId: "D2", sha, tests: { command: "node --test test/assignments.test.mjs", result: "passed" } }),
+      /Ask me first is still waiting for the user's yes\./,
+    );
+    cm05Say(r, { metadata: { cancels: ask.id } });
+    const later = deliverAssignment({ ...cm05(r), agent: "codex", taskId: "D2", sha, tests: { command: "node --test test/assignments.test.mjs", result: "passed" } });
+    assert.ok(later.deliveryId, JSON.stringify(later));
   } finally {
     r.cleanup();
   }
