@@ -441,6 +441,26 @@ test("@supervisor, @delegator and @lead reach the chosen delegator, unless a mem
   assert.deepEqual(vacant.post({ from: "ada", text: "@supervisor which login?", type: "question" }).metadata.to, ["human"]);
 });
 
+test("the configured human name is a real mention, and chat:human keeps anti-forgery", (t) => {
+  const project = makeProject(t, { manifest: led({ ...LED, human: { name: "Alex Rivera" } }) });
+  const { post, route } = door(project, project.manifest());
+  assert.deepEqual(post({ from: "ada", text: "@Alex Rivera please look", type: "question" }).metadata.to, ["human"]);
+  assert.deepEqual(post({ from: "ada", text: "for you", to: "Alex Rivera", type: "question" }).metadata.to, ["human"]);
+  assert.deepEqual(post({ from: "ada", text: "@you please look", type: "question" }).metadata.to, ["human"]);
+  const asked = post({ from: "ada", chat: "human", text: "Need a decision?", type: "question" });
+  assert.deepEqual([asked.receiver, asked.metadata.chat, asked.metadata.to], ["human", "human", ["human"]]);
+  const reply = post({ from: "human", chat: "human", replyTo: asked.id, text: "Use the blue one." });
+  assert.deepEqual([reply.receiver, reply.metadata.chat, reply.metadata.to], ["ada", "human", []]);
+  const open = post({ from: "human", chat: "human", text: "What next?" });
+  assert.deepEqual([open.receiver, open.metadata.chat, open.metadata.to], ["linus", "human", ["linus"]]);
+  const named = post({ from: "human", chat: "human", text: "@grace look at this" });
+  assert.deepEqual(named.metadata.to, ["grace"]);
+  assert.equal(post({ from: "grace", chat: "ada", text: "Me too" }).metadata.chat, "everyone", "private IDE chats stay closed");
+  assert.throws(() => route({ sender: "human", content: "ship it" }), /Only the user writes as the user/);
+  assert.throws(() => route({ sender: "Alex Rivera", content: "ship it" }), /Nobody here is called "Alex Rivera"/);
+  assert.throws(() => route({ sender: "you", content: "ship it" }), /Nobody here is called "you"/);
+});
+
 test("@second-lead, @second-leader and @segundo-lider reach the Second Leader", (t) => {
   const project = makeProject(t, { manifest: led({ leadership: { lead: "linus", secondLead: "grace" } }) });
   const { post } = door(project);

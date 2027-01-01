@@ -9,7 +9,7 @@ import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignment
 import { postMessage } from "../lib/chat.mjs";
 import { allow } from "../lib/guidance.mjs";
 import { mailMarks, readUnreadForAgent, waitForNewMessages } from "../lib/mail-state.mjs";
-import { closeoutFor, continuePhaseFor, plansFor, situation, waitsFor } from "../lib/obligations.mjs";
+import { closeoutFor, continuePhaseFor, plansFor, requestStates, situation, waitsFor } from "../lib/obligations.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { loadPlans, markPhase, writePlan } from "../lib/plans.mjs";
 import { recordReceipt } from "../lib/receipts.mjs";
@@ -426,4 +426,20 @@ test("plansFor and closeoutFor stay on each leader's own track", (t) => {
   assert.match(mainClose.text, /await integration/);
   assert.equal(closeoutFor(look(), "grace")?.text.includes("TM") ?? false, false, "Track A closeout stays with the main delegator");
   assert.equal(closeoutFor(look(), "ada"), null, "builders are not kept on closeout");
+});
+
+test("chat:human reaches the IDE, and an idle IDE is told to read the Delegator chat", (t) => {
+  const p = setup(t);
+  const asked = p.say("human", "@ada look at the login", { chat: "human" });
+  assert.deepEqual([asked.receiver, asked.metadata.chat, asked.metadata.to], ["ada", "human", ["ada"]]);
+  const unread = readUnreadForAgent(p.storageDir, p.root, "ada", { peek: true });
+  assert.equal(unread.some((m) => m.id === asked.id), true, "the IDE sees the human chat");
+  const clock = fakeClock(t);
+  const q = p.say("human", "@ada is the login done?");
+  noteWindow(p.ctx, { agent: "ada", session: "one", turn: "listening" });
+  clock.minutes(4);
+  assert.equal(presenceOf(p.ctx, "ada").state, "idle");
+  const view = situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+  const [row] = requestStates(view, view.requests.find((r) => r.msg.id === q.id));
+  assert.deepEqual([row.who, row.state, row.text, row.detail], ["ada", "waiting", "Not seen yet", "Ada finished its turn. It reads this in the Delegator chat"]);
 });

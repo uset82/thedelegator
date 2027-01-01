@@ -138,6 +138,18 @@ test("operating docs describe working-only Tasks and automatic official logos", 
   }
 });
 
+test("operating docs describe the human in the chat", () => {
+  for (const doc of ["docs/supervisor.md", "docs/v2-contract.md", "taskplan.md", "HANDOFF.md"]) {
+    const text = read(doc);
+    assert.match(text, /Update 19/, doc);
+    assert.match(text, /@human/, doc);
+    assert.match(text, /configured human name/, doc);
+    assert.match(text, /#chat\/human/, doc);
+    assert.match(text, /Delegator chat/, doc);
+    assert.doesNotMatch(text, /carlos|PROYECTOS|C:[\\/]Users/i, `${doc} names no path of this PC or person`);
+  }
+});
+
 test("operating docs describe Second Leader appointment, parallel tracks, and idle-lane leases", () => {
   for (const doc of ["docs/supervisor.md", "docs/v2-contract.md", "taskplan.md", "HANDOFF.md"]) {
     const text = read(doc);

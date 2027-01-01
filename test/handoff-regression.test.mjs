@@ -440,3 +440,17 @@ test("SL-05: Track A and Track B execute, review, and close out together with ze
   assert.equal(closeoutFor(look(), "boss"), null);
   assert.equal(closeoutFor(look(), "linus"), null);
 });
+
+test("a configured human name opens a duty for the human, and chat:human stays with the human", (t) => {
+  const world = makeHandoffProject(t);
+  const manifest = { ...world.manifest(), human: { name: "Alex Rivera" } };
+  const post = (input) => postMessage({ ...world.ctx, bus: world.bus(), manifest }, input);
+  const asked = post({ from: "ada", text: "@Alex Rivera which login?", type: "question" });
+  assert.deepEqual(asked.metadata.to, [HUMAN]);
+  const chat = post({ from: "linus", chat: "Alex Rivera", text: "Need a decision?", type: "question" });
+  assert.deepEqual([chat.receiver, chat.metadata.chat, chat.metadata.to], [HUMAN, HUMAN, [HUMAN]]);
+  const back = post({ from: HUMAN, chat: "human", replyTo: chat.id, text: "The first one." });
+  assert.deepEqual([back.receiver, back.metadata.chat], ["linus", HUMAN]);
+  const open = requestsIn(world.bus().messages, { lead: "boss", members: Object.keys(manifest.agents) });
+  assert.equal(open.find((r) => r.msg.id === asked.id)?.waiting.includes(HUMAN), true);
+});
