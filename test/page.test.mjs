@@ -1070,3 +1070,47 @@ test("CM-01: /api/chat/allow and plain-yes reply to plan.id approve askFirst for
   assert.equal(said().metadata.approvedAskFirst, askMsg2.id);
   assert.deepEqual(askFirstFor(project.messages(), "grace"), []);
 });
+
+test("CM-01 E2E walk: askFirst with a folder exposes the folder in delegator_next and renderNext, and clicking 'Yes, go ahead' gives the IDE an actionable answer step", async (t) => {
+  const { createMcpStdioHandler } = await import("../lib/mcp-stdio.mjs");
+  const { renderNext } = await import("../lib/supervision-cli.mjs");
+  const { you, get, hub, project, where } = await open(t, {
+    repo: true,
+    files: {
+      "pages/login.html": "<h1>Login</h1>\n",
+      "pages/sub/form.mjs": "export const ok = true;\n",
+    },
+  });
+  const ide = createMcpStdioHandler({ ...where, manifest: project.manifest() });
+
+  // 1) User sends Ask me first with a folder attachment ("pages") + file ("pages/login.html")
+  const sent = await you("/api/chat", {
+    text: "@ada make the login page blue",
+    chat: "everyone",
+    askFirst: true,
+    files: ["pages", "pages/login.html"],
+  });
+  assert.equal(sent.status, 200, sent.text);
+
+  // 2) delegator_next and CLI renderNext expose the folder attachment ("pages/ (2 files)") in message.files and "With it:"
+  const step1 = await ide.callTool("delegator_next", { agent: "ada" });
+  assert.equal(step1.step?.kind, "propose");
+  assert.ok(step1.message?.files?.includes("pages/ (2 files)"), "delegator_next message.files includes folder count");
+  assert.match(renderNext(step1), /With it: .*pages\/ \(2 files\)/, "CLI renderNext prints With it: folder attachment");
+
+  // 3) Ada replies with her plan -> card hangs on plan.id
+  await ide.callTool("delegator_reply", {
+    agent: "ada",
+    messageId: sent.json.id,
+    text: "Plan: update login heading style and verify contrast.",
+  });
+  hub.bus.syncFromDisk();
+  const cards = ((await get("/api/chat")).json.asks ?? []).filter((x) => x.kind === "ask-first");
+  assert.equal(cards.length, 1);
+
+  // 4) User clicks "Yes, go ahead" via POST /api/chat/allow -> Ada gets an actionable "answer" step on delegator_next!
+  const clicked = await you("/api/chat/allow", { id: cards[0].id, askFirstId: cards[0].askFirstId });
+  assert.equal(clicked.status, 200, clicked.text);
+  const stepAfterYes = await ide.callTool("delegator_next", { agent: "ada" });
+  assert.equal(stepAfterYes.step?.kind, "answer", "clicking Yes, go ahead wakes/prompts the IDE with an answer step instead of Nothing waits for you");
+});
