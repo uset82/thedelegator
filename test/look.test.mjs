@@ -236,6 +236,13 @@ test("the wake line wraps in a narrow window, while the job line stays as it is"
   assert.match(job, /white-space: nowrap;/, "the job line above stays as it is");
 });
 
+test("Make it a task in the human room requires picking an IDE, and an empty role still shows You", () => {
+  const src = text("chat.js");
+  assert.match(src, /ui\.chat !== "everyone" && ui\.chat !== "human" && ui\.section === "chats"/, "the human room never auto-assigns a task to human");
+  assert.match(src, /v\.human\?\.role \|\| "You"/, "an empty role falls back to You in the name list");
+  assert.match(src, /problem: who \? null : "Pick who gets the task"/, "without a chosen IDE the task cannot be sent");
+});
+
 test("the human has the Tabler user icon and a named face in the chat", () => {
   assert.match(text("icons.svg"), /<symbol id="user" viewBox="0 0 24 24">/, "the user icon is shipped");
   assert.match(text("chat-dom.js"), /icon\("user"\)/, "the human face uses it");

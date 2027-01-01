@@ -244,12 +244,12 @@ test("the wake toast words live in chat-text.js, not in the page script", () => 
 });
 
 test("@<HumanName> and @human are named and highlighted in the conversation", () => {
-  const human = { show: "Carlos", name: "Carlos" };
-  const line = "Ask @Carlos or @human, then @ada.";
+  const human = { show: "Alex", name: "Alex" };
+  const line = "Ask @Alex or @human, then @ada.";
   const spots = mentionsIn(line, people, human).spots;
-  assert.deepEqual(spots.map((s) => line.slice(s.start, s.end)), ["@Carlos", "@human", "@ada"]);
+  assert.deepEqual(spots.map((s) => line.slice(s.start, s.end)), ["@Alex", "@human", "@ada"]);
   assert.deepEqual(spots.map((s) => s.name), ["human", "human", "ada"]);
-  assert.equal(partName("@Car", people, human)?.hits.some((h) => h.name === "human" && h.show === "Carlos"), true);
+  assert.equal(partName("@Ale", people, human)?.hits.some((h) => h.name === "human" && h.show === "Alex"), true);
 
   const node = (tag) => ({
     nodeType: 1, nodeName: String(tag).toUpperCase(), attributes: {}, children: [],
@@ -267,5 +267,5 @@ test("@<HumanName> and @human are named and highlighted in the conversation", ()
     return out;
   };
   const drawn = walk(draw(read(line), (words) => mentionsIn(words, people, human).spots));
-  assert.deepEqual(drawn.filter((n) => n.attributes?.class === "named").map((n) => n.textContent), ["@Carlos", "@human", "@ada"]);
+  assert.deepEqual(drawn.filter((n) => n.attributes?.class === "named").map((n) => n.textContent), ["@Alex", "@human", "@ada"]);
 });

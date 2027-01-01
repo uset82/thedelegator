@@ -159,7 +159,7 @@ function planFor(words) {
   const { ask } = askNow();
   if (ui.mode?.how === "changes") return { how: "changes", names: [ui.mode.who] };
   if (ui.mode?.how === "task") {
-    const who = ui.mode.who ?? (named.length === 1 ? named[0] : ui.chat !== "everyone" && ui.section === "chats" ? ui.chat : null);
+    const who = ui.mode.who ?? (named.length === 1 ? named[0] : ui.chat !== "everyone" && ui.chat !== "human" && ui.section === "chats" ? ui.chat : null);
     return { how: "task", names: who ? [who] : [], problem: who ? null : "Pick who gets the task" };
   }
   if (ui.replyTo && !named.length && !said.all) return { how: "say", names: [ui.replyTo.by], unknown };
@@ -363,7 +363,7 @@ function drawOver() {
   const option = (n, act, data, ...inside) => h("button", { type: "button", class: "row", id: `over-${n}`, role: over.kind === "plus" ? "menuitem" : "option", "aria-selected": over.kind === "plus" ? null : String(n === over.at), tabindex: over.kind === "plus" ? null : "-1", act, data, key: `${over.kind}-${data?.name ?? data?.file ?? n}` }, inside);
   el.setAttribute("role", over.kind === "plus" ? "menu" : "listbox");
   el.setAttribute("aria-label", { plus: "Add to the message", names: "Who", files: "Files" }[over.kind]);
-  if (over.kind === "names") fill(el, over.hits.map((p, n) => option(n, "take-name", { name: p.show }, faceOf(p.name), h("span", { class: "row-name" }, p.name === "all" ? "Everyone" : p.show), h("small", null, p.name === "all" ? "each one answers" : p.name === "human" ? (v.human?.role ?? "You") : (v.team.members.find((m) => m.name === p.name)?.role ?? "")))));
+  if (over.kind === "names") fill(el, over.hits.map((p, n) => option(n, "take-name", { name: p.show }, faceOf(p.name), h("span", { class: "row-name" }, p.name === "all" ? "Everyone" : p.show), h("small", null, p.name === "all" ? "each one answers" : p.name === "human" ? (v.human?.role || "You") : (v.team.members.find((m) => m.name === p.name)?.role ?? "")))));
   if (over.kind === "plus") fill(el, [option(0, "make-task", null, icon("list-check"), h("span", { class: "row-name" }, "Make it a task", h("small", null, "One IDE gets it, with a review at the end"))), option(1, "name-file", null, icon("file"), h("span", { class: "row-name" }, "Name a file", h("small", null, "The IDE sees which one you mean")))]);
   if (over.kind === "files") fill(el, [h("label", { class: "search", key: "file-search" }, icon("search"), h("input", { type: "search", id: "file-words", placeholder: "Search a project file", "aria-label": "Search a project file", autocomplete: "off", spellcheck: "false" })), ...over.hits.map((f, n) => option(n, "take-file", { file: f }, icon("file"), h("span", { class: "row-name" }, f))), over.asked && !over.hits.length && h("p", { class: "hint", key: "no-file" }, "No file is called that.")]);
   if (over.kind === "names") text.setAttribute("aria-activedescendant", `over-${over.at}`);
