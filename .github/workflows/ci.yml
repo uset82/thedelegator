@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -19,6 +20,20 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: npm test
+
+  cross-os:
+    name: cross-os · ${{ matrix.os }} · node 22
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test test/page.test.mjs test/messages.test.mjs test/supervisor.test.mjs test/assignments.test.mjs
 
   package:
     # Guards the exact bug that shipped in 0.1.0: `files` omitted lib/, so the
