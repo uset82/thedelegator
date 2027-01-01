@@ -400,15 +400,37 @@ def _ext(o):
         return [0, 0, 0, 0]
 
 
+# AT-SPI 2.60 can temporarily remove an unresponsive app from the desktop.
+# Its root proxy still addresses the app's own unique bus name and root path.
+_recent_roots = {}
+_roots_lock = threading.Lock()
+
+
 def _app_for_pid(pid):
     Atspi, desk = atspi_desktop()
     for i in range(desk.get_child_count()):
         app = desk.get_child_at_index(i)
         try:
             if int(app.get_process_id()) == int(pid):
+                with _roots_lock:
+                    _recent_roots.pop(pid, None)
+                    _recent_roots[pid] = app
+                    if len(_recent_roots) > 64:
+                        del _recent_roots[next(iter(_recent_roots))]
                 return app
         except Exception:
             continue
+    with _roots_lock:
+        root = _recent_roots.get(pid)
+    if root is not None:
+        try:
+            if int(root.get_process_id()) == int(pid):
+                # Read current children from the program, never the pre-freeze tree.
+                root.clear_cache()
+                return root
+        except Exception:
+            # A temporary timeout must not discard the route back to a waking app.
+            pass
     return None
 
 
@@ -2258,9 +2280,9 @@ def step_own(job, win, old, obj):
                 if focused and not (guard.came if guard else False) and _core_focus_id() != pre["focus"]:
                     # Give the user's window the keyboard back at once: ask the window
                     # manager (EWMH) and set the input focus together, so no letter the
-                    # user types meanwhile lands in the step's box. The box may take a
-                    # moment to report FOCUSED again, so wait for it (up to seeMs). The
-                    # user's window is guard.user when there is a guard.
+                    # user types meanwhile lands in the step's box. X11 confirms this
+                    # handoff. GTK can drop FOCUSED until the second master arrives.
+                    # We verify the field again below before sending any keys.
                     user_pre = guard.user if guard else pre.get("user")
                     ask_user = user_pre
                     want = pre["focus"] if (pre.get("focus") not in (0, 1) and ask_user == pre.get("user")) else ask_user
@@ -2278,13 +2300,8 @@ def step_own(job, win, old, obj):
                                                "detail": "The user came into that window. Nothing more was typed.",
                                                "value": _shown_of(obj, before)}
                             return _own_finish(job, win, pre, state, o)
-                        cur = _resolve(old["id"])
                         owner = _window_of(_core_focus_id())
-                        # "back" means the keyboard is in some window of the user's, not
-                        # in the step's own window.
-                        back = owner is not None and owner != wid
-                        if cur is not None and _state(cur, "FOCUSED") and back:
-                            focused = True
+                        if owner is not None and owner != wid:
                             break
                         if time.monotonic() >= back_end:
                             return focus_timeout("returning the keyboard to the user", owner)

@@ -1382,6 +1382,16 @@ test("live: status() says x11 with all three ways, and the helper answers one li
   }
 });
 
+test("linux: X11 confirms keyboard return even when GTK drops FOCUSED until the second pointer arrives", () => {
+  const returned = ownFocusTrial(0, 0);
+  assert.equal(returned.out.did, true, returned.out.detail);
+  assert.equal(returned.focus, 1001);
+  assert.deepEqual(returned.typed, ["h", "i"]);
+  const unconfirmed = ownFocusTrial(0, 2);
+  assert.match(unconfirmed.out.detail, /second pointer/);
+  assert.deepEqual(unconfirmed.typed, []);
+});
+
 test("live: the user types in the front GTK window while own types into the one behind", { skip: !LIVE, timeout: 90000 }, async (t) => {
   const tools = liveTools();
   if (!tools.py || !tools.xdotool || !tools.display) {
@@ -1796,7 +1806,46 @@ function chromiumBinary() {
   return candidates.find((p) => existsSync(p)) ?? null;
 }
 
-test("live: a field's hint text reads empty (GTK); Chromium's placeholder is its name, not its hint", { skip: !LIVE, timeout: 90000 }, async (t) => {
+// A fresh profile may need a long first start. Give the page its own loading
+// budget starting at the browser's first X11 window, even if it has no title.
+async function waitForHintBrowser({ proc, windows, stderr, now = Date.now, pause = sleep }) {
+  const startupEnd = now() + 60000;
+  let pageEnd = null;
+  while (true) {
+    const all = await windows();
+    const own = all.filter((w) => w.window.startsWith(`w:${proc.pid}:`));
+    // A launcher can start a browser under another PID.
+    const ready = all.find((w) => /chrom/i.test(w.program) && w.title?.startsWith("SW20-Hint"));
+    if (ready) return ready;
+    if (own.length && pageEnd === null) pageEnd = now() + 20000;
+    const status = proc.signalCode ? `signal ${proc.signalCode}` : proc.exitCode !== null ? `exit code ${proc.exitCode}` : null;
+    if (status || now() >= (pageEnd ?? startupEnd)) {
+      throw new Error(`Chromium window did not appear: ${proc.spawnfile} pid ${proc.pid} ${status ?? "still running"}; X11 windows: ${JSON.stringify(own)}; stderr: ${stderr()}`);
+    }
+    await pause(250);
+  }
+}
+
+test("Chromium hint waits for a cold X11 start and reports the browser's own windows on exit", async () => {
+  let ms = 0;
+  const proc = { spawnfile: "/opt/chrome", pid: 51, exitCode: null, signalCode: null };
+  const own = { window: "w:51:1", title: "Starting", program: "chrome" };
+  const other = { window: "w:511:2", title: "Unrelated", program: "chrome" };
+  const options = {
+    proc, now: () => ms, pause: async (delay) => { ms += delay; }, stderr: () => "test stderr",
+    windows: async () => ms < 55000 ? [other] : [other, { ...own, title: ms < 65000 ? "Starting" : "SW20-Hint" }],
+  };
+  assert.equal((await waitForHintBrowser(options)).window, own.window);
+  await assert.rejects(waitForHintBrowser({ ...options, windows: async () => [other] }), /still running; X11 windows: \[\]/);
+  proc.exitCode = 17;
+  await assert.rejects(waitForHintBrowser({ ...options, windows: async () => [other, own] }), (error) => {
+    assert.match(error.message, /\/opt\/chrome.*exit code 17.*w:51:1.*Starting.*test stderr/);
+    assert.doesNotMatch(error.message, /Unrelated/);
+    return true;
+  });
+});
+
+test("live: a field's hint text reads empty (GTK); Chromium's placeholder is its name, not its hint", { skip: !LIVE, timeout: 150000 }, async (t) => {
   const tools = liveTools();
   const chrome = chromiumBinary();
   if (!tools.py || !tools.xdotool || !tools.display) {
@@ -1862,24 +1911,22 @@ test("live: a field's hint text reads empty (GTK); Chromium's placeholder is its
       }
       throw new Error("helper gave no answer");
     };
-    const find = async (match, label) => {
-      // A browser's first window on a fresh profile can take a while on a busy runner.
-      const end = Date.now() + (label === "Chromium window" ? 30000 : 20000);
+    const findGtk = async () => {
+      const end = Date.now() + 20000;
       let seen = [];
       while (Date.now() < end) {
         const r = await ask({ mode: "windows" });
         seen = (r.windows ?? []).map((w) => `${w.program}:${w.title}`);
-        const w = (r.windows ?? []).find(match);
+        const w = (r.windows ?? []).find((w) => w.title === "SW20-HintG");
         if (w) return w;
         await sleep(250);
       }
-      const said = label === "Chromium window" ? `; chrome stderr: ${JSON.stringify(chromeSaid.slice(-600))}` : "";
-      throw new Error(`${label} did not appear; windows seen: ${JSON.stringify(seen.slice(0, 8))}${said}`);
+      throw new Error(`GTK window did not appear; windows seen: ${JSON.stringify(seen.slice(0, 8))}`);
     };
     const fieldNamed = (look, name) => (look.controls ?? []).find((c) => c.role === "field" && c.name === name);
 
     // GTK: placeholder-text is the field's hint, and text equal to it is empty.
-    const g = await find((w) => w.title === "SW20-HintG", "GTK window");
+    const g = await findGtk();
     const gl0 = await ask({ mode: "look", window: g.window, most: 50, hidden: false, picture: null });
     assert.equal(gl0.ok, true, `GTK look: ${JSON.stringify(gl0)}`);
     const gf = fieldNamed(gl0, "type here");
@@ -1912,7 +1959,9 @@ test("live: a field's hint text reads empty (GTK); Chromium's placeholder is its
 
     // Chromium: the placeholder is the control's name and its hint is empty, so
     // the same words typed by the user are the user's text (only the hint counts).
-    const c = await find((w) => /chrom/i.test(w.program ?? "") && (w.title ?? "").startsWith("SW20-Hint"), "Chromium window");
+    const c = await waitForHintBrowser({
+      proc: chromeProc, windows: async () => (await ask({ mode: "windows" })).windows ?? [], stderr: () => chromeSaid,
+    });
     let cf = null;
     for (let i = 0; i < 20 && !cf; i++) {
       const cl = await ask({ mode: "look", window: c.window, most: 80, hidden: i > 0, picture: null });
@@ -2153,6 +2202,42 @@ test("live: animations off in a HOME of our own, the pointer stands and flew is 
     await sleep(150);
     try { rmSync(dir, { recursive: true, force: true }); } catch {}
   }
+});
+
+test("linux: a waking program still answers through its own root after the registry drops it", () => {
+  const py = ["python3", "python"].find((cmd) => spawnSync(cmd, ["-V"]).status === 0);
+  assert.ok(py);
+  const script = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+class Node:
+    def __init__(self, *children):
+        self.children = list(children)
+    def get_child_count(self): return len(self.children)
+    def get_child_at_index(self, i): return self.children[i]
+    def get_role_name(self): return "frame"
+    def get_name(self): return "Sleeper"
+class Root(Node):
+    pid = 42
+    def get_process_id(self): return self.pid
+    def clear_cache(self): self.children = [awake]
+awake = Node(Node())
+root = Root(Node())
+desk = Node(root)
+m.atspi_desktop = lambda: (None, desk)
+win = {"window": "x:42:10", "title": "Sleeper"}
+assert m._app_for_window(win) == (root, root.children[0])
+desk.children.clear()
+root.children.clear()
+assert m._app_for_window(win) == (root, awake), "ask the original root for fresh children"
+assert m._resolve("42:0.0") is awake.children[0]
+root.pid = 43
+assert m._app_for_pid(42) is None, "ignore a stale process"
+`;
+  const result = spawnSync(py, ["-B", "-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 8000 });
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test("live: a program that doesn't respond is named at once, and never holds the helper", { skip: !LIVE, timeout: 120000 }, async (t) => {
@@ -4348,6 +4433,7 @@ class Own:
     def begin(self): state["began"] = True
     def focus(self, wid):
         state["own_focus"] = wid
+        state["focused"] = True
         state["focused_at"] = time.monotonic() + own_delay
     def select_all(self): state["text"] = ""
     def key(self, name): pass
@@ -4361,9 +4447,14 @@ def ask_active(wid):
     state["asked"].append(wid)
     if wid == USER:
         state["active"] = USER
+        state.setdefault("return_at", time.monotonic() + back_delay)
+
+def core_focus():
+    if "return_at" in state and time.monotonic() >= state["return_at"]:
+        del state["return_at"]
         state["focus"] = UKID
-        state["focused"] = True
-        state["focused_at"] = time.monotonic() + back_delay
+        state["focused"] = False
+    return state["focus"]
 
 def set_input_focus(wid):
     state["xset"].append(wid)
@@ -4389,7 +4480,7 @@ mod.own = lambda: Own()
 mod._frame_of = lambda w: [0, 0]
 mod._snapshot = snapshot
 mod._window_of = window_of
-mod._core_focus_id = lambda: state["focus"]
+mod._core_focus_id = core_focus
 mod._ask_active = ask_active
 mod._set_input_focus = set_input_focus
 mod._in_front = lambda: state["front"]
@@ -4581,7 +4672,11 @@ mod._ask_active = ask_active
 mod._set_input_focus = set_input_focus
 mod._in_front = lambda: state["front"]
 mod._lower_below = lower_below
-mod._resolve = lambda i: obj
+def resolve(i):
+    # Advance simulated user activity during the second master's focus wait too.
+    core_focus()
+    return obj
+mod._resolve = resolve
 mod._state = lambda o, s: (state["focused"] and now() >= state["focused_at"]) if s == "FOCUSED" else True
 mod._raw_text_of = lambda o: state["text"]
 mod._is_hint_field = lambda o: False
@@ -4696,7 +4791,11 @@ mod._ask_active = ask_active
 mod._set_input_focus = set_input_focus
 mod._in_front = lambda: state["front"]
 mod._lower_below = lower_below
-mod._resolve = lambda i: obj
+def resolve(i):
+    # Advance simulated user activity during the second master's focus wait too.
+    core_focus()
+    return obj
+mod._resolve = resolve
 mod._state = lambda o, s: (state["focused"] and now() >= state["focused_at"]) if s == "FOCUSED" else True
 mod._raw_text_of = lambda o: state["text"]
 mod._is_hint_field = lambda o: False
@@ -4738,6 +4837,6 @@ test("linux: own waits up to seeMs for each focus handoff and stops waiting as s
     assert.deepEqual(timeout.typed, []);
     assert.equal(timeout.out.reason, "no_way");
     assert.match(timeout.out.detail, stage);
-    assert.match(timeout.out.detail, /user's window had the keyboard/);
+    assert.match(timeout.out.detail, back ? /target window had the keyboard/ : /user's window had the keyboard/);
   }
 });
