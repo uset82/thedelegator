@@ -89,7 +89,9 @@ test("programs read, and only you write", async (t) => {
 test("what you write goes to who the box names, and is always yours", async (t) => {
   const { you, said, get } = await open(t);
   const to = async (body) => (await you("/api/chat", body)).json.to;
-  assert.deepEqual(await to({ text: "How far are we?" }), ["linus"], "without a name your delegator answers");
+  assert.deepEqual(await to({ text: "How far are we?" }), ["linus"], "without a name your delegator owes the answer");
+  assert.equal(said().receiver, "all", "every IDE can read an unaddressed Everyone line");
+  assert.equal(said().metadata.chat, "everyone");
   assert.deepEqual(await to({ text: "@Ada and @Grace, please look." }), ["ada", "grace"]);
   assert.deepEqual(await to({ text: "@all what are you doing?" }), ["ada", "linus", "grace"]);
   assert.deepEqual(await to({ text: "Only for you.", chat: "grace", from: "linus", sender: "linus" }), ["grace"]);
@@ -97,6 +99,9 @@ test("what you write goes to who the box names, and is always yours", async (t) 
 
   const view = (await get("/api/chat?chat=grace")).json;
   assert.deepEqual([view.chat.id, view.items.length], ["grace", 1]);
+  const humanAlias = (await get("/api/chat?chat=human")).json;
+  assert.equal(humanAlias.chat.id, "everyone", "#chat/human opens Everyone");
+  assert.equal(humanAlias.chats.some((c) => c.id === "human"), false, "no second human room in the chat list");
   const wrong = await you("/api/chat", { text: "  " });
   assert.equal(wrong.status, 400);
   assert.equal((await you("/api/chat", { text: "hello", chat: "nobody" })).status, 400);

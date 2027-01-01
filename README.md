@@ -97,7 +97,7 @@ curl -fsSL https://raw.githubusercontent.com/uset82/thedelegator/main/install.sh
 `npx thedelegator open` shows it in your browser, at `http://localhost:4141` or the next free port. The whole guide: **[docs/supervisor.md](docs/supervisor.md)**.
 
 - **You choose the team**: the delegator, a backup, and who does what. Nothing is preset, and no IDE can make itself the leader.
-- **Write without a name** and your delegator answers. `@codex` has to answer when you name it, and `@all` asks each one.
+- **Write without a name** and every IDE can read it; your delegator sees to it that it gets an answer. `@codex` has to answer when you name it, and `@all` asks each one.
 - **Each request shows who has listened**: not seen yet, working, done, needs you, or stopped.
 - **What an IDE asks you waits above the box**, until you answer it there.
 - **From any connected IDE** you can write to the team: start the line with `team:`.
