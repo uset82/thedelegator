@@ -1749,7 +1749,7 @@ test("keys: right before every key stands the question which window has the keyb
     for (const [n, key] of keys.entries()) {
       const look = calls.slice(n ? keys[n - 1] + 1 : 0, key).filter(({ name }) => !["CFEqual", "CFRelease"].includes(name));
       assert.deepEqual([look.at(-1).name, look.at(-1).what], ["AXUIElementCopyAttributeValue", question], `${way}, key ${n + 1}`);
-      assert.ok(look.some(({ name }) => name === "GetFrontProcess"), `${way}, key ${n + 1}: who is in front`);
+      assert.ok(look.some(({ name }) => name === "NSWorkspace.frontmostApplication"), `${way}, key ${n + 1}: who is in front`);
       if (n > 3 && n < 8) assert.ok(!look.some(({ name }) => name === "CGWindowListCopyWindowInfo"), `${way}, key ${n + 1}: no list of all windows`);
     }
   }
@@ -1817,7 +1817,7 @@ test("keys: the user leaves, and the program pulls itself to the front again at 
     assert.notEqual(letters, null, when);
     // One look that finds somebody else in front is enough, however soon ours is back. A click
     // is known afterwards, too. Without one, and without a look in that time, nobody can know.
-    const seen = world.state.calls.some((call) => call.name === "GetFrontProcess" && call.what === MAIL);
+    const seen = world.state.calls.some((call) => call.name === "NSWorkspace.frontmostApplication" && call.what === MAIL);
     count[seen ? "seen" : "unseen"] += 1;
     if (seen || click) {
       assert.equal(answer.reason, "user_active", `${when}: ${JSON.stringify(answer)}`);
@@ -1943,28 +1943,31 @@ test("imports: frameworks the Mac refuses do not end the helper; status and the 
   assert.equal(res.answers[1].windows[0].title, "A note");
 });
 
-test("stdlib: the helper imports stdlib for key events, and a Mac that refuses it says why instead of a TypeError", () => {
+test("stdlib: key events need no malloc (letters are NSData bytes); stdlib is only for the stdin poll, and a Mac that refuses it still types", () => {
   const { world, win, id, controls } = desk();
   const typed = run(world, [{ mode: "step", window: id, do: "type", control: controls.field, text: "hey", clear: true, enter: false, ways: ["own"], seeMs: 2500 }]).answers[0];
   assert.equal(typed.ok, true, JSON.stringify(typed) + " " + world.stderr);
   assert.equal(typed.did, true, JSON.stringify(typed));
   assert.equal(win.children[0].text, "hey");
-  assert.equal(world.state.imported.has("stdlib"), true, "key events get their malloc buffer only after ObjC.import('stdlib')");
+  assert.equal(world.state.imported.has("stdlib"), true, "stdlib is imported for the poll buffer, and its malloc/free are bound like any C function");
+  assert.equal(world.state.boundSpecs.get("malloc")?.[0], "void *", "malloc is bound with our own signature");
+  assert.equal(world.state.boundSpecs.get("free")?.[0], "void", "free is bound with our own signature");
 
   const noStd = desk({ world: { failImports: ["stdlib"] } });
   const res = run(noStd.world, [{ mode: "step", window: noStd.id, do: "type", control: noStd.controls.field, text: "hey", clear: false, enter: false, ways: ["own"], seeMs: 2500 }]);
-  const refused = res.answers[0];
-  assert.equal(refused.ok, false, JSON.stringify(refused));
-  assert.equal(refused.reason, "not_allowed", "a Mac without stdlib cannot make key events: " + JSON.stringify(refused));
-  assert.match(refused.detail, /stdlib|malloc|key/i, refused.detail);
-  assert.doesNotMatch(refused.detail, /TypeError/, refused.detail);
-  assert.equal(noStd.win.children[0].text, "", "nothing was typed");
+  const typedNoStd = res.answers[0];
+  assert.equal(typedNoStd.ok, true, "a Mac that refuses stdlib still types: letters go as NSData bytes, not a malloc buffer: " + JSON.stringify(typedNoStd));
+  assert.equal(typedNoStd.did, true, JSON.stringify(typedNoStd));
+  assert.equal(noStd.win.children[0].text, "hey");
+  assert.equal(noStd.world.state.imported.has("stdlib"), false, "the import was refused");
 });
 
-// SW20-53: a status job with calls: true names every system call the helper relies on,
-// one line each, and goes on after an error. "compare: " lines are the alternatives that
-// were measured (both spellings of a binding, other Ref types, the bridge's own typing,
-// the attribute-name forms); every other line is something the helper needs.
+// SW20-60: a status job with calls: true names every system call the helper relies on,
+// one line each, and goes on after an error. "compare: " lines are alternatives that
+// were measured (the bridge's own typing, the attribute-name forms, typed Refs against
+// AXValue, CFRelease on an id object, the keyboard layout); every other line is
+// something the helper needs. On a real Mac the bridge's own typing gives raw pointers
+// and handing one on ends the helper; the pretend Mac models that (see the crash test).
 const PROBE_TITLE = "SkyWake Mac test target";
 const PROBE_KIDS = () => [
   el("field", { name: "Note", hint: "Type here", place: [40, 80, 320, 32], key: "note" }),
@@ -1977,64 +1980,50 @@ const REQUIRED_LINES = [
   "IsSecureEventInputEnabled",
   "CGEventSourceSecondsSinceLastEventType",
   "CGEventSourceFlagsState",
-  "CGWindowListCopyWindowInfo (helper rawWindows)",
+  "CGWindowListCopyWindowInfo (helper readWindowList)",
   "CGSessionCopyCurrentDictionary (helper sessionLocked)",
+  "AXUIElementCreateApplication",
+  "AXUIElementSetMessagingTimeout",
   "AXUIElementCopyAttributeValue (helper axGet)",
   "AXUIElementCopyMultipleAttributeValues (helper axGetMany)",
+  "AXWindows (helper axGetArray)",
+  "isEqual (helper axEqual)",
   "test window: found by AXTitle",
   "test window: AXTitle",
   "test window: AXRole",
   "test window: AXChildren",
   "test window: AXPosition + AXSize (helper axPoint, axSize)",
-  "AXValueCreate + AXValueGetValue (CGPoint)",
-  "AXValueCreate + AXValueGetValue (CGSize)",
-  "AXValueCreate + AXValueGetValue (CFRange)",
+  "test window: selected range (helper axSelectedRange)",
   "test window: field value (AXValue)",
   "test window: setting a value (AXValue)",
   "test window: button actions (helper axActions, axPerform)",
-  "AXWindows + CFArray + CFRetain + CFEqual",
-  'GetFrontProcess + GetProcessPID (Ref("unsigned long"), Ref("int"))',
+  "CGEventCreateKeyboardEvent",
+  "CGEventSetFlags",
+  "CGEventKeyboardSetUnicodeString (NSData UTF-16)",
+  "CGEventPostToPid (unused pid)",
   "frontmostPid (helper)",
   "$.malloc bytes + poll",
-  "CGEventKeyboardSetUnicodeString + GetUnicodeString",
   "rawWindows + readSession 200 times in a row",
 ];
 const COMPARE_LINES = [
   "compare: functions the bridge exposed before binding",
-  'compare: CGWindowListCopyWindowInfo bound "id"',
-  'compare: CGWindowListCopyWindowInfo bound "void *"',
-  "compare: CGWindowListCopyWindowInfo native bridge",
-  'compare: CGSessionCopyCurrentDictionary bound "id"',
-  'compare: CGSessionCopyCurrentDictionary bound "void *"',
-  "compare: CGSessionCopyCurrentDictionary native bridge",
-  'compare: castRefToObject on a bound "void *" result',
-  'compare: NULL from a bound "void *" function',
-  "compare: AXUIElementCopyAttributeValue out Ref()",
-  'compare: AXUIElementCopyAttributeValue out Ref("id *")',
-  'compare: AXUIElementCopyAttributeValue out Ref("void *")',
-  'compare: AXUIElementCopyAttributeValue out arg "id *", Ref("id *")',
-  'compare: AXUIElementCopyAttributeValue out arg "id *", Ref()',
-  "compare: AXUIElementCopyAttributeValue native bridge",
-  "compare: AXUIElementCopyMultipleAttributeValues out Ref()",
-  'compare: AXUIElementCopyMultipleAttributeValues out Ref("id *")',
-  'compare: AXUIElementCopyMultipleAttributeValues out Ref("void *")',
-  'compare: AXUIElementCopyMultipleAttributeValues out arg "id *", Ref("id *")',
-  "compare: AXUIElementCopyActionNames out Ref()",
-  'compare: AXUIElementCopyActionNames out Ref("id *")',
-  'compare: AXUIElementCopyActionNames out Ref("void *")',
-  'compare: AXUIElementCopyActionNames out arg "id *", Ref("id *")',
-  "compare: AXUIElementGetPid out Ref()",
-  'compare: AXUIElementGetPid out Ref("id *")',
-  'compare: AXUIElementGetPid out Ref("void *")',
-  'compare: AXUIElementGetPid out arg "id *", Ref("id *")',
+  "compare: CGWindowListCopyWindowInfo through the bridge's own typing",
+  "compare: CGSessionCopyCurrentDictionary through the bridge's own typing",
+  "compare: AXUIElementCreateApplication through the bridge's own typing",
   "compare: AX attribute name as CFString",
   "compare: AX attribute name as NSString",
   "compare: AX attribute name as a plain string",
-  "compare: GetFrontProcess + GetProcessPID (Ref(), Ref())",
+  'compare: AXValueGetValue with Ref("CGPoint")',
+  'compare: AXValueGetValue with Ref("CGSize")',
+  'compare: AXValueGetValue with Ref("CFRange")',
+  "compare: AXValue description",
+  "compare: AXValueCreate + AXValueGetValue (CFRange)",
+  "compare: CFRelease on an id object",
+  "compare: keyboard layout (helper layoutCharacter)",
 ];
 
 test("status with calls: true tries every system call on its own; the helper's own calls are all right in the pretend Mac", () => {
-  const { world } = probeDesk();
+  const { world } = probeDesk({ calls: true });
   const res = run(world, [{ mode: "status", calls: true }, { mode: "status" }]);
   const status = res.answers[0];
   assert.equal(status.ok, true, JSON.stringify(status) + " " + res.stderr);
@@ -2062,11 +2051,76 @@ test("status with calls: true tries every system call on its own; the helper's o
   }
   const says = status.calls.map((line) => line.say).join(" ");
   assert.match(says, /SkyWake Mac test target/, "the probe read the test program's own window");
+  assert.equal(world.state.crash, null, "the helper did not hand a raw pointer on");
+  assert.deepEqual(world.state.cfRetains, [], "the helper never calls CFRetain");
+  assert.deepEqual(world.state.cfReleases, ["AXUIElement"], "only the compare line calls CFRelease, on an id object");
   assert.deepEqual(world.state.doubleReleases, [], "nothing was released twice in the 200-times line or anywhere else");
+  const axOrder = (world.state.calls ?? []).filter((one) => /^AX/.test(one.name)).map((one) => one.name);
+  assert.deepEqual(axOrder.slice(0, 3), ["AXUIElementCreateApplication", "AXUIElementSetMessagingTimeout", "AXUIElementCopyAttributeValue"],
+    "testApp() only makes the app: the first AX call is the create, then the timeout line, then the read");
   assert.equal(res.answers[1].calls, undefined, "a plain status job has no calls list");
   assert.equal(res.answers[1].of, undefined, "a plain status job has no of");
   assert.equal(res.answers[1].ok, true);
   assert.equal(res.answers[1].display, "mac");
+});
+
+test("bind: the helper registers its own id/id* signatures for every call, also for names the bridge already offers", () => {
+  const { world } = probeDesk();
+  const res = run(world, [{ mode: "status", calls: true }]);
+  assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]) + " " + res.stderr);
+  const expected = {
+    CGSessionCopyCurrentDictionary: ["id", []],
+    CGWindowListCopyWindowInfo: ["id", ["unsigned int", "unsigned int"]],
+    IsSecureEventInputEnabled: ["bool", []],
+    CGEventSourceSecondsSinceLastEventType: ["double", ["int", "unsigned int"]],
+    CGEventSourceFlagsState: ["unsigned long", ["int"]],
+    CGEventCreateKeyboardEvent: ["id", ["id", "unsigned short", "bool"]],
+    CGEventSetFlags: ["void", ["id", "unsigned long"]],
+    CGEventKeyboardSetUnicodeString: ["void", ["id", "unsigned long", "void *"]],
+    CGEventPostToPid: ["void", ["int", "id"]],
+    CFRelease: ["void", ["id"]],
+    AXUIElementCreateApplication: ["id", ["unsigned int"]],
+    AXUIElementCopyAttributeValue: ["int", ["id", "id", "id*"]],
+    AXUIElementCopyMultipleAttributeValues: ["int", ["id", "id", "unsigned int", "id*"]],
+    AXUIElementSetAttributeValue: ["int", ["id", "id", "id"]],
+    AXUIElementPerformAction: ["int", ["id", "id"]],
+    AXUIElementCopyActionNames: ["int", ["id", "id*"]],
+    AXUIElementSetMessagingTimeout: ["int", ["id", "float"]],
+    AXValueGetValue: ["bool", ["id", "unsigned int", "void *"]],
+    AXValueCreate: ["id", ["unsigned int", "void *"]],
+  };
+  for (const [name, spec] of Object.entries(expected)) {
+    assert.deepEqual(world.state.boundSpecs.get(name), spec, name + " is bound with the helper's own signature");
+  }
+  const listed = res.answers[0].calls.find((line) => line.name === "compare: functions the bridge exposed before binding");
+  for (const name of Object.keys(expected)) {
+    assert.ok(listed.say.includes(name), "the bridge had " + name + " before binding");
+  }
+});
+
+test("the bridge's own typing gives raw pointers; handing one on ends the helper, as on a real Mac", () => {
+  const world = createMac();
+  const source = [
+    "const raw = $.CGWindowListCopyWindowInfo(1, 0);",
+    "ObjC.bindFunction('AXUIElementCopyAttributeValue', ['int', ['id', 'id', 'id*']]);",
+    "const app = $.AXUIElementCreateApplication(1);",
+    "const out = Ref();",
+    "$.AXUIElementCopyAttributeValue(raw, 'AXRole', out);",
+  ].join("\n");
+  assert.throws(() => runScript(world, source, []), /SIGSEGV|raw pointer|handing/);
+  assert.equal(world.state.crash, "AXUIElementCopyAttributeValue");
+  // Plain memory is fine to hand on: a malloc buffer goes to poll unchanged.
+  const memory = createMac();
+  assert.doesNotThrow(() => runScript(memory, [
+    "ObjC.import('stdlib');",
+    "ObjC.bindFunction('malloc', ['void *', ['unsigned long']]);",
+    "ObjC.bindFunction('poll', ['int', ['void *', 'unsigned int', 'int']]);",
+    "const fds = $.malloc(8);",
+    "fds[4] = 1;",
+    "$.poll(fds, 1, 0);",
+    "$.free(fds);",
+  ].join("\n"), []));
+  assert.equal(memory.state.crash, null);
 });
 
 test("calls: 0 answers only of; calls: n tries only line n and writes 'trying <name>' to stderr", () => {
@@ -2112,13 +2166,14 @@ test("calls: true touches only the test program: a foreign window is not written
     assert.ok(!text.includes(secret), "the answer does not mention " + secret);
   }
   for (const line of answer.calls) {
-    if (line.name.startsWith("test window:") || /AX/.test(line.name) || line.name.includes("castRefToObject")) {
-      assert.match(line.say, /no test window/, line.name + ": " + line.say);
+    if (line.name.startsWith("test window:") || /AX/.test(line.name)) {
+      assert.match(line.say, /no test (window|program)/, line.name + ": " + line.say);
     }
   }
+  assert.deepEqual(world.state.cfReleases, [], "not even the compare line called CFRelease, since there was no test program");
   for (const name of [
     "IsSecureEventInputEnabled",
-    "CGWindowListCopyWindowInfo (helper rawWindows)",
+    "CGWindowListCopyWindowInfo (helper readWindowList)",
     "CGSessionCopyCurrentDictionary (helper sessionLocked)",
     "frontmostPid (helper)",
     "$.malloc bytes + poll",
@@ -2127,92 +2182,109 @@ test("calls: true touches only the test program: a foreign window is not written
     const line = answer.calls.find((one) => one.name === name);
     assert.ok(line && line.ok === true, name + ": " + JSON.stringify(line));
   }
+  // With pid the program is known, but only a window whose AXTitle begins with
+  // "SkyWake Mac test " counts: a foreign window of that same program is still
+  // not written, read or pressed.
+  const withPid = run(world, [{ mode: "status", calls: true, pid: CODE }]).answers[0];
+  assert.equal(withPid.ok, true, JSON.stringify(withPid) + " " + res.stderr);
+  assert.equal(win.children[0].text, "my private draft", "with pid too, the foreign draft is untouched");
+  assert.equal(win.children[1].presses, 0, "with pid too, the foreign button was never pressed");
+  const pidActions = (world.state.calls ?? []).filter((one) => /^AXUIElement(SetAttributeValue|PerformAction)$/.test(one.name));
+  assert.deepEqual(pidActions.map((one) => one.name), [], "with pid too, nothing is written and no action is performed");
+  for (const line of withPid.calls) {
+    if (line.name.startsWith("test window:") || line.name.includes("field value") || line.name.includes("setting a value") || line.name.includes("button actions")) {
+      assert.match(line.say, /no test window/, line.name + ": " + line.say);
+    }
+  }
+  const pidText = JSON.stringify(withPid.calls);
+  for (const secret of ["my private draft", "Delete everything"]) {
+    assert.ok(!pidText.includes(secret), "with pid too, the answer does not mention " + secret);
+  }
 });
 
 test("pid: the AX lines work from the test program's pid even when the window list gives nothing, and the window is chosen by AXTitle", () => {
-  const { world, win } = probeDesk({
-    idNothing: ["CGWindowListCopyWindowInfo"],
-    voidNothing: ["CGWindowListCopyWindowInfo"],
-  });
+  const { world, win } = probeDesk({ idNothing: ["CGWindowListCopyWindowInfo"] });
   const res = run(world, [{ mode: "status", calls: true, pid: CODE }]);
   const answer = res.answers[0];
   assert.equal(answer.ok, true, JSON.stringify(answer) + " " + res.stderr);
   assert.equal(answer.display, "mac");
   const get = (name) => answer.calls.find((one) => one.name === name);
-  assert.equal(get("CGWindowListCopyWindowInfo (helper rawWindows)").ok, false, "the window list gave nothing");
+  assert.equal(get("CGWindowListCopyWindowInfo (helper readWindowList)").ok, false, "the window list gave nothing");
   for (const name of [
+    "AXUIElementCreateApplication",
+    "AXUIElementSetMessagingTimeout",
+    "AXUIElementCopyAttributeValue (helper axGet)",
+    "AXUIElementCopyMultipleAttributeValues (helper axGetMany)",
+    "AXWindows (helper axGetArray)",
+    "isEqual (helper axEqual)",
     "test window: found by AXTitle",
     "test window: AXTitle",
     "test window: AXRole",
     "test window: AXChildren",
     "test window: AXPosition + AXSize (helper axPoint, axSize)",
-    "AXUIElementCopyAttributeValue (helper axGet)",
-    "AXUIElementCopyMultipleAttributeValues (helper axGetMany)",
+    "test window: selected range (helper axSelectedRange)",
     "test window: field value (AXValue)",
     "test window: setting a value (AXValue)",
     "test window: button actions (helper axActions, axPerform)",
-    "AXWindows + CFArray + CFRetain + CFEqual",
-    'GetFrontProcess + GetProcessPID (Ref("unsigned long"), Ref("int"))',
   ]) {
     assert.equal(get(name).ok, true, name + ": " + JSON.stringify(get(name)));
   }
+  assert.equal(get("compare: AXValueCreate + AXValueGetValue (CFRange)").ok, true, JSON.stringify(get("compare: AXValueCreate + AXValueGetValue (CFRange)")));
   assert.match(get("test window: AXTitle").say, /SkyWake Mac test target/);
+  assert.match(get("test window: found by AXTitle").say, /test program pid 4412/);
   assert.equal(win.children[0].text, "", "the probe wrote only the test program's own field, and put it back");
+  assert.equal(world.state.crash, null);
 });
 
-test("switches: with only the id spelling, and with only the void * spelling, the window list and the session still work", () => {
-  const cases = [
-    { label: "id only", options: { voidNothing: ["CGWindowListCopyWindowInfo", "CGSessionCopyCurrentDictionary"] }, spelling: "id", dead: "void *" },
-    { label: "void * only", options: { idNothing: ["CGWindowListCopyWindowInfo", "CGSessionCopyCurrentDictionary"] }, spelling: "void *", dead: "id" },
-  ];
-  for (const one of cases) {
-    const { world } = probeDesk(one.options);
-    const res = run(world, [{ mode: "status" }, { mode: "windows" }, { mode: "status", calls: true }]);
-    assert.equal(res.answers[0].ok, true, one.label + " " + JSON.stringify(res.answers[0]));
-    assert.equal(res.answers[0].display, "mac", one.label);
-    assert.equal(res.answers[0].ready, true, one.label);
-    assert.equal(res.answers[1].ok, true, one.label + " " + JSON.stringify(res.answers[1]));
-    assert.equal(res.answers[1].windows.length, 2, one.label + ": both windows are listed");
-    const probe = res.answers[2];
-    assert.equal(probe.ok, true, one.label);
-    const needed = probe.calls.filter((line) => !line.ok && !line.name.startsWith("compare: "));
-    assert.deepEqual(needed.map((line) => `${line.name}: ${line.say}`), [], one.label + ": its own calls are right");
-    const raw = probe.calls.find((line) => line.name === "CGWindowListCopyWindowInfo (helper rawWindows)");
-    assert.ok(raw.say.includes("spelling the helper uses: " + one.spelling), one.label + ": " + raw.say);
-    const session = probe.calls.find((line) => line.name === "CGSessionCopyCurrentDictionary (helper sessionLocked)");
-    assert.ok(session.say.includes("spelling the helper uses: " + one.spelling), one.label + ": " + session.say);
-    const deadWindow = probe.calls.find((line) => line.name === 'compare: CGWindowListCopyWindowInfo bound "' + one.dead + '"');
-    assert.equal(deadWindow.ok, false, one.label + ": the dead spelling gives nothing");
-    const deadSession = probe.calls.find((line) => line.name === 'compare: CGSessionCopyCurrentDictionary bound "' + one.dead + '"');
-    assert.equal(deadSession.ok, false, one.label + ": the dead session spelling gives nothing");
+test("Refs refused: AXValue descriptions give position, size and range; look and direct typing still work", () => {
+  const { world, win, id, controls } = probeDesk({ refFails: ["CGPoint", "CGSize", "CFRange"] });
+  win.children[0].text = "old";
+  win.children[0].shown = "old";
+  const res = run(world, [
+    { mode: "look", window: id, most: 50, hidden: true },
+    { mode: "step", window: id, do: "type", control: controls.field, text: "hey", clear: false, enter: false, ways: ["direct"], seeMs: 2500 },
+    { mode: "status", calls: true },
+  ]);
+  const look = res.answers[0];
+  assert.equal(look.ok, true, JSON.stringify(look) + " " + res.stderr);
+  const field = look.controls.find((c) => c.role === "field");
+  assert.ok(field, "the field is read");
+  assert.deepEqual(field.place, [40, 80, 320, 32], "position and size came from the AXValue descriptions");
+  assert.equal(field.value, "old");
+  const step = res.answers[1];
+  assert.equal(step.ok, true, JSON.stringify(step) + " " + res.stderr);
+  assert.equal(win.children[0].text, "heyold", "the selected range came from the description: inserted at the start");
+  const probe = res.answers[2];
+  const get = (name) => probe.calls.find((one) => one.name === name);
+  assert.equal(get("test window: AXPosition + AXSize (helper axPoint, axSize)").ok, true, JSON.stringify(get("test window: AXPosition + AXSize (helper axPoint, axSize)")));
+  assert.equal(get("test window: selected range (helper axSelectedRange)").ok, true, JSON.stringify(get("test window: selected range (helper axSelectedRange)")));
+  assert.equal(get("compare: AXValue description").ok, true, JSON.stringify(get("compare: AXValue description")));
+  for (const name of ['compare: AXValueGetValue with Ref("CGPoint")', 'compare: AXValueGetValue with Ref("CGSize")', 'compare: AXValueGetValue with Ref("CFRange")']) {
+    const line = get(name);
+    assert.equal(line.ok, false, name + ": " + JSON.stringify(line));
+    assert.match(line.say, /Ref has incompatible type/, name + ": " + line.say);
   }
+  const create = get("compare: AXValueCreate + AXValueGetValue (CFRange)");
+  assert.equal(create.ok, false, "a typed Ref is needed to make a CFRange value: " + JSON.stringify(create));
+  assert.match(create.say, /Ref\("CFRange"\) could not be made/, create.say);
+  assert.equal(world.state.crash, null);
 });
 
-test("switches: CF values are read with CFMakeCollectable when castRefToObject refuses, and with castRefToObject when CFMakeCollectable is missing", () => {
-  const cases = [
-    { label: "castRefToObject refuses", options: { castFails: true }, castOk: false },
-    { label: "CFMakeCollectable missing", options: { missing: ["CFMakeCollectable"] }, castOk: true },
-  ];
-  for (const one of cases) {
-    const { world, id, controls, win } = probeDesk(one.options);
-    const res = run(world, [
-      { mode: "look", window: id, most: 50, hidden: true },
-      { mode: "step", window: id, do: "type", control: controls.field, text: "hey", clear: true, enter: false, ways: ["direct"], seeMs: 2500 },
-      { mode: "status", calls: true },
-    ]);
-    const look = res.answers[0];
-    assert.equal(look.ok, true, one.label + " look " + JSON.stringify(look) + " " + res.stderr);
-    assert.equal(look.controls.find((c) => c.role === "field").name, "Note", one.label + ": the field is read");
-    const step = res.answers[1];
-    assert.equal(step.ok, true, one.label + " type " + JSON.stringify(step));
-    assert.equal(win.children[0].text, "hey", one.label);
-    const probe = res.answers[2];
-    const needed = probe.calls.filter((line) => !line.ok && !line.name.startsWith("compare: "));
-    assert.deepEqual(needed.map((line) => `${line.name}: ${line.say}`), [], one.label + ": its own calls are right");
-    const cast = probe.calls.find((line) => line.name === 'compare: castRefToObject on a bound "void *" result');
-    assert.equal(cast.ok, one.castOk, one.label + ": " + JSON.stringify(cast));
-    assert.equal(probe.calls.find((line) => line.name === "AXUIElementCopyAttributeValue (helper axGet)").ok, true, one.label + ": AX reads still work");
-  }
+test("no CFRelease/CFRetain on objects: normal jobs never call them; the probe only measures CFRelease in its compare line", () => {
+  const { world, id, controls } = probeDesk({ calls: true });
+  const res = run(world, [
+    { mode: "look", window: id, most: 50, hidden: true },
+    { mode: "step", window: id, do: "type", control: controls.field, text: "héllo", clear: true, enter: false, ways: ["direct"], seeMs: 2500 },
+    { mode: "step", window: id, do: "type", control: controls.field, text: "wörld", clear: true, enter: false, ways: ["own"], seeMs: 2500 },
+  ]);
+  for (const answer of res.answers) assert.equal(answer.ok, true, JSON.stringify(answer) + " " + res.stderr);
+  assert.deepEqual(world.state.cfReleases, [], "no CFRelease in look or typing");
+  assert.deepEqual(world.state.cfRetains, [], "no CFRetain in look or typing");
+  assert.equal(world.state.crash, null);
+  const probe = run(world, [{ mode: "status", calls: true }]).answers[0];
+  assert.equal(probe.ok, true, JSON.stringify(probe) + " " + world.stderr);
+  assert.deepEqual(world.state.cfRetains, [], "never CFRetain");
+  assert.deepEqual(world.state.cfReleases, ["AXUIElement"], "one CFRelease, from the compare line only");
 });
 
 test("the list goes on after a call that throws: every later line is still there and the end is reached", () => {

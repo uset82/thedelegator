@@ -29,6 +29,11 @@
 //   * ObjC out-parameters (Ref cells) receive bridged objects, as JXA's Ref does for out values.
 //   * A CF object returned through a binding declared "void *" is a raw pointer: ObjC.unwrap /
 //     ObjC.deepUnwrap refuse it, and ObjC.castRefToObject turns it into a bridged object.
+//   * SW20-60: the bridge already offers the helper's C functions with its own typing
+//     (object results are raw pointers) and the helper registers its own "id"/"id*"
+//     signatures over them; handing a raw object pointer to any function ends the
+//     helper with SIGSEGV, as it did on GitHub's Mac. Plain memory (malloc, NSData.bytes,
+//     CFDataGetBytePtr) may be handed on. 64-bit integer results come back as strings.
 //   * AX position/size are in global screen points with the top-left origin (the same space as
 //     CGWindowList bounds); `place` in this file is window-relative real pixels.
 //   * A hung app takes its per-app AX messaging timeout before kAXErrorCannotComplete (-25204).
@@ -57,6 +62,37 @@ export class PretendError extends Error {
     super(job ? `${message} (job ${job})` : message);
     this.name = "PretendError";
     this.job = job;
+  }
+}
+
+// SW20-60: on a real Mac the bridge offers these names with its own typing: an
+// object result is a raw pointer (a Ref), and handing that pointer on as an
+// argument ends the helper with SIGSEGV. The helper must bind its own "id"
+// signatures; a raw pointer handed to any function is modelled as a crash.
+const NATIVE_MAC_NAMES = new Set([
+  "CGSessionCopyCurrentDictionary", "CGWindowListCopyWindowInfo",
+  "IsSecureEventInputEnabled", "CGEventSourceSecondsSinceLastEventType",
+  "CGEventSourceFlagsState", "CGEventCreateKeyboardEvent", "CGEventSetFlags",
+  "CGEventKeyboardSetUnicodeString", "CGEventPostToPid", "CFRelease",
+  "AXUIElementCreateApplication", "AXUIElementCopyAttributeValue",
+  "AXUIElementCopyMultipleAttributeValues", "AXUIElementSetAttributeValue",
+  "AXUIElementPerformAction", "AXUIElementCopyActionNames",
+  "AXUIElementSetMessagingTimeout", "AXValueGetValue", "AXValueCreate",
+]);
+
+function crash(world, name) {
+  world.state.crash = name;
+  throw new PretendError(`the helper ended with SIGSEGV after handing a raw pointer to ${name} (pretend)`);
+}
+
+// A raw pointer that is plain memory may be handed to a function (the bytes of
+// an NSData, a malloc buffer, CFDataGetBytePtr); a raw object pointer may not.
+function rawObjectHandedOn(world, name, args) {
+  for (const arg of args) {
+    if (!isHandle(arg) || arg[BRIDGED]) continue;
+    const target = targetOf(arg);
+    if (target && (target.t === "Malloc" || target.t === "CFDataPtr")) continue;
+    crash(world, name);
   }
 }
 
@@ -263,8 +299,20 @@ export function createMac(options = {}) {
     voidNothing: new Set(options.voidNothing ?? []),
     throws: new Set(options.throws ?? []),
     castFails: Boolean(options.castFails),
+    // SW20-60: the helper died handing a raw pointer on; typed Refs this Mac refuses.
+    crash: null,
+    refFails: new Set(options.refFails ?? []),
+    // How often the helper itself calls CFRelease/CFRetain: it must not, except the
+    // one "compare: CFRelease on an id object" line.
+    cfReleases: [],
+    cfRetains: [],
     // Functions bound with ObjC.bindFunction; real JXA hangs them on $ and returns undefined.
     bound: new Map(),
+    // SW20-60: the signatures registered with ObjC.bindFunction, so a test can see
+    // that the helper registered its own even for a name the bridge already had.
+    boundSpecs: new Map(),
+    // SW20-60: the bridge's own functions (raw results), made on first use.
+    nativeFns: new Map(),
     // SW20-53: a bridged object let go of twice; counted, so a caught error still shows.
     doubleReleases: [],
     // Frameworks this Mac's ObjC.import refuses, such as a name macOS 26 dropped.
@@ -1861,12 +1909,15 @@ const C_FUNCTIONS = {
     if (event && event.t === "CGEvent") deliverEvent(world, app, event);
   },
   CFRelease(world, args) {
-    // Releases are not tracked; using a released handle is not detected (a named limit).
+    // SW20-60: the helper itself must not call this on an object; the one
+    // "compare: CFRelease on an id object" line is recorded here.
+    world.state.cfReleases.push(targetOf(args[0])?.t ?? "?");
   },
   CFMakeCollectable(world, args) {
     return targetOf(args[0]) ?? null;
   },
   CFRetain(world, args) {
+    world.state.cfRetains.push(targetOf(args[0])?.t ?? "?");
     const target = targetOf(args[0]);
     return target ?? null;
   },
@@ -1980,6 +2031,15 @@ const C_FUNCTIONS = {
     return null;
   },
   AXIsProcessTrusted(world) { return world.state.trusted; },
+  // SW20-60: stdlib's malloc/free are C functions like any other: the helper
+  // binds them ("void *" / "void"), it does not read $.malloc directly.
+  malloc(world, args) {
+    return { t: "Malloc", bytes: new Uint8Array(Math.max(0, Number(args[0]) || 0)) };
+  },
+  free(world, args) {
+    const target = targetOf(args[0]);
+    if (!target || target.t !== "Malloc") throw new PretendError("free: not a buffer from malloc");
+  },
   TISCopyCurrentKeyboardLayoutInputSource(world) { return { t: "TISSource", layout: "US" }; },
   TISGetInputSourceProperty(world, args) {
     return { t: "CFData", bytes: Buffer.from(US_KEY_LAYOUT_NAME, "utf8") };
@@ -2176,6 +2236,12 @@ function memberGet(world, target, prop) {
   const s = world.state;
   const methods = METHOD_NAMES[target.t];
   if (methods && methods.includes(prop)) return (...args) => memberCall(world, target, prop, args);
+  // SW20-60: JXA's bridged objects: .js gives the plain value, .isEqual compares
+  // two objects (same underlying AX element or CF value), .description says what
+  // an AXValue holds without a pointer.
+  if (prop === "isEqual") return (other) => sameTarget(target, targetOf(other));
+  if (prop === "js") return plainJsOf(world, target);
+  if (prop === "description") return makeHandle(world, strTarget(describeTarget(world, target)), true);
   switch (target.t) {
     case "NSString": if (prop === "length") return target.value.length; break;
     case "NSNumber": {
@@ -2183,7 +2249,11 @@ function memberGet(world, target, prop) {
       if (prop === "boolValue") return Boolean(target.value);
       break;
     }
-    case "NSData": if (prop === "length") return target.bytes.length; break;
+    case "NSData": {
+      if (prop === "length") return target.bytes.length;
+      if (prop === "bytes") return makeHandle(world, { t: "Malloc", bytes: target.bytes }, false);
+      break;
+    }
     case "NSArray": case "NSMutableArray": {
       if (prop === "count") return target.items.length;
       // guess: JXA's bridged NSArray accepts index access as well as objectAtIndex:
@@ -2230,6 +2300,9 @@ function memberGet(world, target, prop) {
       if (prop === "frontmostApplication") {
         // Measured by others on macOS 26 and 27: this answer only changes when the run loop turns.
         if (s.workspacePid === undefined) s.workspacePid = s.frontPid;
+        // SW20-60: the helper asks NSWorkspace who is in front on every look; recorded
+        // like a call so tests can see when the answer was somebody else.
+        if (s.calls) s.calls.push({ at: s.now, name: "NSWorkspace.frontmostApplication", what: s.workspacePid });
         const app = world._internal.appForPid(s.workspacePid);
         return app ? makeHandle(world, { t: "NSRunningApplication", app }, true) : null;
       }
@@ -2376,6 +2449,17 @@ function memberCall(world, target, prop, args) {
   switch (target.t) {
     case "NSString": {
       if (prop === "dataUsingEncoding") {
+        // SW20-60: the helper hands key-event letters over as the bytes of an
+        // NSData in UTF-16LE, so no malloc buffer is needed for a key event.
+        if (Number(args[0]) === 0x94000100 || Number(args[0]) === 10) {
+          const utf16 = Buffer.alloc(target.value.length * 2);
+          for (let i = 0; i < target.value.length; i += 1) {
+            const unit = target.value.charCodeAt(i);
+            utf16[i * 2] = unit & 255;
+            utf16[i * 2 + 1] = (unit >> 8) & 255;
+          }
+          return H({ t: "NSData", bytes: utf16 });
+        }
         return H({ t: "NSData", bytes: Buffer.from(target.value, "utf8") });
       }
       if (prop === "isEqualToString") return target.value === plainStringValue(world, args[0]);
@@ -2663,8 +2747,66 @@ function memberCall(world, target, prop, args) {
 // ===========================================================================
 // $, ObjC, Ref, delay
 // ===========================================================================
-function makeRef() {
+// SW20-60: what JXA's .js gives for a bridged object: plain values, and bridged
+// handles for things that stay objects (AX elements, CF values).
+function plainJsOf(world, target) {
+  if (!target) return null;
+  const staysObject = (item) => Boolean(item) && typeof item === "object" && item.t &&
+    !["NSString", "NSNumber", "NSNull", "NSDate"].includes(item.t);
+  switch (target.t) {
+    case "NSString": return target.value;
+    case "NSNumber": return unwrapNumberTarget(target);
+    case "NSNull": return null;
+    case "NSArray": case "NSMutableArray":
+      return target.items.map((item) => (staysObject(item) ? makeHandle(world, item, true) : unwrapTarget(world, item, false)));
+    case "NSDictionary": case "NSMutableDictionary": {
+      const entries = target.entries ?? (target.map ? Object.fromEntries(target.map) : {});
+      const out = {};
+      for (const [key, value] of Object.entries(entries)) {
+        out[key] = staysObject(value) ? makeHandle(world, value, true) : unwrapTarget(world, value, false);
+      }
+      return out;
+    }
+    default: return makeHandle(world, target, true);
+  }
+}
+
+// SW20-60: AXValue's description on a real Mac: "{value = x:20.000000 y:40.000000
+// type = kAXValueCGPointType}", "w:... h:...", "location:... length:...". The
+// helper reads these when AXValueGetValue's typed Ref is refused.
+function describeTarget(world, target) {
+  if (target && target.t === "AXValue") {
+    const value = target.value ?? {};
+    if (target.kind === "CGPoint") return `{value = x:${Number(value.x).toFixed(6)} y:${Number(value.y).toFixed(6)} type = kAXValueCGPointType}`;
+    if (target.kind === "CGSize") return `{value = w:${Number(value.width).toFixed(6)} h:${Number(value.height).toFixed(6)} type = kAXValueCGSizeType}`;
+    if (target.kind === "CFRange") return `{value = location:${Number(value.location)} length:${Number(value.length)} type = kAXValueCFRangeType}`;
+  }
+  return `{${target?.t ?? "object"}}`;
+}
+
+// SW20-60: the bridge's own typing for the functions the helper binds. Object
+// results are RAW pointers (Refs): ObjC.unwrap refuses them, and handing one on
+// as an argument ends the helper. CGEventSourceFlagsState answers a 64-bit number
+// as a string ("0").
+function nativeMacFunction(world, name) {
+  if (world.state.nativeFns.has(name)) return world.state.nativeFns.get(name);
+  const s = world.state;
+  const impl = C_FUNCTIONS[name];
+  const fn = function nativeBridge(...args) {
+    if (s.throws.has(name)) throw new PretendError(`${name} threw (pretend)`);
+    rawObjectHandedOn(world, name, args);
+    const result = impl ? impl(world, args) : null;
+    if (name === "CGEventSourceFlagsState") return String(result);
+    if (result && typeof result === "object" && !isHandle(result)) return makeHandle(world, result, false);
+    return result;
+  };
+  s.nativeFns.set(name, fn);
+  return fn;
+}
+
+function makeRef(world) {
   return function Ref(type) {
+    if (world && world.state.refFails.has(type)) throw new PretendError(`Ref has incompatible type (pretend): ${String(type)}`);
     const cell = type === "CGPoint" ? [{ x: 0, y: 0 }]
       : type === "CGSize" ? [{ width: 0, height: 0 }]
         : type === "CFRange" ? [{ location: 0, length: 0 }]
@@ -2687,6 +2829,7 @@ function makeDollar(world) {
   const dollar = {
     NSUTF8StringEncoding: 4,
     NSUTF16StringEncoding: 10,
+    NSUTF16LittleEndianStringEncoding: 0x94000100,
     NSASCIIStringEncoding: 1,
     NSFontAttributeName: STR("NSFont"),
     NSForegroundColorAttributeName: STR("NSForegroundColor"),
@@ -2902,6 +3045,7 @@ function makeDollar(world) {
     CGAffineTransformMakeRotation(angle) { return { a: Math.cos(angle), b: Math.sin(angle), c: -Math.sin(angle), d: Math.cos(angle), tx: 0, ty: 0 }; },
 
     NSHomeDirectory() { return STR(s.home); },
+    CFStringCreateWithCString(allocator, key, encoding) { return STR(String(key)); },
     NSRectFillUsingOperation(rect, operation) {
       (s.fills ??= []).push({ at: s.now, rect, operation: Number(operation), color: s.fillColor ?? null });
     },
@@ -2955,6 +3099,9 @@ function makeDollar(world) {
       if ((prop === "malloc" || prop === "free") && !world.state.imported.has("stdlib")) return undefined;
       // ObjC.bindFunction returns undefined on a real Mac; the function stands on $.
       if (world.state.bound.has(prop)) return world.state.bound.get(prop);
+      // SW20-60: the bridge already offers these names with its own typing before
+      // anything is bound; a missing function is not offered.
+      if (NATIVE_MAC_NAMES.has(prop) && !world.state.missing.has(prop)) return nativeMacFunction(world, prop);
       if (Object.prototype.hasOwnProperty.call(object, prop) || prop in object) return object[prop];
       throw new PretendError(`Unknown pretend macOS symbol: $.${String(prop)}`);
     },
@@ -2976,6 +3123,9 @@ function makeObjC(world) {
     bindFunction(name, spec) {
       const s = world.state;
       if (s.missing.has(name)) throw new Error(`Can't find function ${name}`);
+      // A plain copy (the helper's arrays come from another realm, so deepEqual must
+      // compare plain arrays).
+      s.boundSpecs.set(String(name), [String(spec[0]), Array.isArray(spec[1]) ? Array.from(spec[1], (item) => String(item)) : []]);
       const impl = C_FUNCTIONS[name];
       const retType = String(Array.isArray(spec) ? spec[0] : "").trim().toLowerCase();
       let fn;
@@ -2988,17 +3138,25 @@ function makeObjC(world) {
           // An order takes effect at the end of its time, and an answer is as old as the time it took.
           const ms = Number(s.costs[name]) || 0;
           if (s.throws.has(name)) throw new PretendError(`${name} threw (pretend)`);
+          // SW20-60: a raw object pointer from the bridge's own typing may not be
+          // handed on, whatever the binding says; plain memory may.
+          rawObjectHandedOn(world, name, args);
           if (retType === "id" && s.idNothing.has(name)) return null;
           if (retType.includes("*") && s.voidNothing.has(name)) return null;
           if (ms && ORDERS.has(name)) world._internal.advance(ms);
           if (s.calls) {
-            const what = /^AXUIElement(CopyAttributeValue|SetAttributeValue|PerformAction)$/.test(name) ? targetOf(args[1])?.value
+            const attrArg = args[1];
+            const what = /^AXUIElement(CopyAttributeValue|SetAttributeValue|PerformAction)$/.test(name)
+              ? (isHandle(attrArg) ? targetOf(attrArg)?.value : attrArg)
               : name === "CGEventPostToPid" ? (targetOf(args[1])?.down ? "down" : "up")
               : name === "GetFrontProcess" ? s.frontPid : null; // whom a look finds in front
             s.calls.push({ at: s.now, name, what });
           }
           const result = impl(world, args);
           if (ms && !ORDERS.has(name)) world._internal.advance(ms);
+          // SW20-60: JXA answers a 64-bit integer as a string ("0"), whatever the
+          // binding; the helper makes a number of it (CGEventSourceFlagsState).
+          if (["unsigned long", "long", "unsigned long long", "long long"].includes(retType)) return String(result);
           if (result && typeof result === "object" && !isHandle(result)) {
             if (retType === "id") return makeHandle(world, result, true);
             if (retType.includes("*")) return makeHandle(world, result, false);
@@ -3078,7 +3236,9 @@ export function runScript(world, source, jobs = [], options = {}) {
   s.currentJob = null;
   // Each run is a fresh osascript process: nothing is bound or imported yet.
   s.bound = new Map();
+  s.boundSpecs = new Map();
   s.imported = new Set();
+  s.crash = null;
   s.stdout = "";
   s.stderr = "";
   s.turns = 0;
@@ -3093,6 +3253,9 @@ export function runScript(world, source, jobs = [], options = {}) {
   } catch (error) {
     failure = error;
   }
+  // A real helper that handed a raw pointer on died there, even if JavaScript
+  // caught the error: the process was already gone.
+  if (s.crash) throw new PretendError(`the helper ended: SIGSEGV after handing a raw pointer to ${s.crash} (pretend)`);
   const elapsedMs = s.now - startedAt;
   const raw = s.stdout.split(/\r?\n/).filter((line) => line.length > 0);
   const answers = raw.map((line) => { try { return JSON.parse(line); } catch (_) { return null; } });
