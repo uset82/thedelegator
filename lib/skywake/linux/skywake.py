@@ -2289,8 +2289,8 @@ def step_own(job, win, old, obj):
         return _own_finish(job, win, pre, state, o)
 
     def focus_own():
-        # Neither grab_focus nor a click with the second pointer is safe here:
-        # GTK and the window manager can move the user's core keyboard to us.
+        # Start with the second master. GTK's grab_focus and pointer clicks
+        # can take the user's core keyboard even for an instant.
         if _abandoned(job):
             return gave_up()
         o.begin()
@@ -2305,6 +2305,29 @@ def step_own(job, win, old, obj):
             return None
         end = time.monotonic() + see / 1000.0
         navigated = False
+        try:
+            chromium = obj.get_toolkit_name() == "Chromium"
+        except Exception:
+            chromium = False
+        original = original_user = None
+
+        def keyboard_moved():
+            if original is None:
+                return False
+            current = _core_focus_id()
+            if current == original:
+                return False
+            owner = _window_of(current)
+            if owner == original_user:
+                return False
+            # Respect a deliberate switch to a third window.
+            if owner in (None, wid) and not (guard and guard.came):
+                _set_input_focus(original)
+            job["_focus_lost"] = True
+            state["result"] = {"ok": False, "reason": "no_way", "did": False,
+                               "detail": "Focusing the Chromium field moved the user's keyboard. No key was sent."}
+            return True
+
         while True:
             if _abandoned(job):
                 return gave_up()
@@ -2316,12 +2339,28 @@ def step_own(job, win, old, obj):
                                    "detail": "The user came into that window. Nothing more was typed."}
                 return _own_finish(job, win, pre, state, o)
             cur = _resolve(old["id"])
-            if cur is not None and _state(cur, "FOCUSED"):
+            focused = cur is not None and _state(cur, "FOCUSED")
+            if keyboard_moved():
+                return _own_finish(job, win, pre, state, o)
+            if focused:
                 return None
             left = end - time.monotonic()
             if left <= 0:
                 return focus_timeout("focusing the field with the second pointer", _window_of(_core_focus_id()))
-            if not navigated and old.get("role") == "field":
+            if chromium and original is None and cur is not None and old.get("role") == "field":
+                from gi.repository import Atspi
+                prior = _core_focus_id()
+                original_user = _window_of(prior)
+                if original_user and original_user != wid and not _abandoned(job) and not _stop(job) and not (guard and guard.came):
+                    original = prior
+                    try:
+                        Atspi.Component.grab_focus(cur)
+                    except Exception:
+                        pass
+                    if keyboard_moved():
+                        return _own_finish(job, win, pre, state, o)
+                    continue
+            if not chromium and not navigated and old.get("role") == "field":
                 key = _adjacent_entry_key(cur)
                 if key and time.monotonic() < end and not _stop(job) and not _abandoned(job) and not (guard and guard.came):
                     navigated = True
@@ -2597,7 +2636,7 @@ def _own_finish(job, win, pre, state, o):
     result = dict(state.get("result") or {"ok": False, "reason": "failed", "detail": "The step gave no answer."})
     if extra:
         result["detail"] = (str(result.get("detail") or "") + " " + " ".join(extra)).strip()
-    result["frontStayed"] = front_stayed
+    result["frontStayed"] = front_stayed and not job.get("_focus_lost")
     if job.get("enter") and "entered" not in result:
         result["entered"] = False
     return _answer(job, result, {"way": "own", "flew": False, "at": None, "ms": 0})
@@ -3326,7 +3365,7 @@ def _handle_step(job):
                 return r
             if r.get("ok") and mode == "fly":
                 return r
-            if job.get("_sent"):
+            if job.get("_sent") or job.get("_focus_lost"):
                 return r
         if last is None:
             base.update({"ok": False, "reason": "no_way", "detail": "No way to do that step is available on this Linux PC."})

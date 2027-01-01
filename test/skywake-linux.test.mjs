@@ -1431,6 +1431,30 @@ d.sync()
 print(json.dumps({"changes": changes, "letters": letters}))
 `;
 
+async function duringCoreTyping({ env, xdo, procs, ask, widA, aOut }, expected, job) {
+  assert.equal(xdo(["getwindowfocus"]).stdout.trim(), widA);
+  const typing = spawn("python3", ["-c", CORE_TYPING], { env, stdio: ["pipe", "pipe", "pipe"] });
+  procs.push(typing);
+  let output = "", errors = "";
+  typing.stdout.on("data", (chunk) => { output += chunk; });
+  typing.stderr.on("data", (chunk) => { errors += chunk; });
+  const done = new Promise((resolve) => typing.on("close", resolve));
+  const end = Date.now() + 4000;
+  const readUser = () => readFileSync(aOut, "utf8");
+  while (!readUser().startsWith(expected + "abc") && Date.now() < end && typing.exitCode === null) await sleep(10);
+  assert.ok(readUser().startsWith(expected + "abc"), `user typing didn't start: ${errors}`);
+  const result = await ask(job);
+  await sleep(100);
+  typing.stdin.end();
+  assert.equal(await done, 0, errors);
+  const { changes, letters } = JSON.parse(output);
+  assert.equal(changes.length, 1, `core focus left A (${widA}), B=${job.window}: ${JSON.stringify(changes)}`);
+  expected += letters;
+  for (let i = 0; i < 100 && readUser() !== expected; i++) await sleep(10);
+  assert.equal(readUser(), expected, "the front window kept every user letter in order");
+  return { result, expected };
+}
+
 test("live: the user types in the front GTK window while own types into the one behind", { skip: !LIVE, timeout: 90000 }, async (t) => {
   const tools = liveTools();
   if (!tools.py || !tools.xdotool || !tools.display) {
@@ -1511,30 +1535,8 @@ test("live: the user types in the front GTK window while own types into the one 
     assert.ok(field, "the GTK entry is found as a field");
     assert.equal(field.secret, false);
 
-    let expected = "before-";
-    const whileTyping = async (job) => {
-      assert.equal(xdo(["getwindowfocus"]).stdout.trim(), widA);
-      const typing = spawn("python3", ["-c", CORE_TYPING], { env, stdio: ["pipe", "pipe", "pipe"] });
-      procs.push(typing);
-      let output = "", errors = "";
-      typing.stdout.on("data", (chunk) => { output += chunk; });
-      typing.stderr.on("data", (chunk) => { errors += chunk; });
-      const done = new Promise((resolve) => typing.on("close", resolve));
-      const end = Date.now() + 4000;
-      while (!read(aOut).startsWith(expected + "abc") && Date.now() < end && typing.exitCode === null) await sleep(10);
-      assert.ok(read(aOut).startsWith(expected + "abc"), `user typing didn't start: ${errors}`);
-      const result = await ask(job);
-      await sleep(100);
-      typing.stdin.end();
-      assert.equal(await done, 0, errors);
-      const { changes, letters } = JSON.parse(output);
-      assert.equal(changes.length, 1, `core focus left A (${widA}), B=${B.window}: ${JSON.stringify(changes)}`);
-      expected += letters;
-      for (let i = 0; i < 100 && read(aOut) !== expected; i++) await sleep(10);
-      assert.equal(read(aOut), expected, "the front window kept every user letter in order");
-      return result;
-    };
-    const r = await whileTyping({
+    const user = { env, xdo, procs, ask, widA, aOut };
+    const { result: r, expected: afterFirst } = await duringCoreTyping(user, "before-", {
       mode: "step", do: "type", window: B.window,
       control: { id: field.id, role: field.role, name: field.name, place: field.place },
       text: " own-\u00e9", clear: false, enter: false, ways: ["own"], quietMs: 2000, waitQuietMs: 0,
@@ -1561,7 +1563,7 @@ test("live: the user types in the front GTK window while own types into the one 
     assert.equal(read(otherOut), "untouched", "the other entry has B's inner focus");
     assert.equal(xdo(["windowactivate", "--sync", widA]).status, 0);
     assert.equal(xdo(["key", "End"]).status, 0);
-    const r2 = await whileTyping({
+    const { result: r2, expected } = await duringCoreTyping(user, afterFirst, {
       mode: "step", do: "type", window: B.window,
       control: { id: field.id, role: field.role, name: field.name, place: field.place },
       text: "fresh-\u00e9", clear: true, enter: false, ways: ["own"], quietMs: 2000, waitQuietMs: 0,
@@ -2047,6 +2049,26 @@ test("live: a field's hint text reads empty (GTK); Chromium's placeholder is its
     }
     assert.ok(cf2, "the Chromium field's typed value was read back");
     assert.equal(cf2.value, "Your name", "the same words as Chromium's placeholder stay the user's text, because its hint is empty");
+
+    await t.test("own reaches an unfocused Chromium field without taking the user's keyboard", async () => {
+      // The page focus is still on Your name. The user's keyboard goes to GTK.
+      const widA = g.window.split(":").pop();
+      assert.equal(xdo(["windowactivate", "--sync", widA]).status, 0);
+      assert.equal(xdo(["key", "End"]).status, 0);
+      const look = () => ask({ mode: "look", window: c.window, most: 120, hidden: true, picture: null });
+      const note = fieldNamed(await look(), "Write a note");
+      assert.ok(note && !note.focused, "the note starts without focus");
+      const { result } = await duringCoreTyping({ env, xdo, procs, ask, widA, aOut: out }, "type here", {
+        mode: "step", do: "type", window: c.window, ways: ["own"], text: "hello",
+        control: { id: note.id, role: note.role, name: note.name, place: note.place },
+        clear: false, enter: false, quietMs: 2000, waitQuietMs: 0, seeMs: 2500,
+        stop: join(dir, "no-stop"), timeoutMs: 9000,
+      });
+      assert.ok(result.ok && result.did && result.way === "own", JSON.stringify(result));
+      const after = await look();
+      assert.equal(fieldNamed(after, "Write a note")?.value, "hello");
+      assert.equal(fieldNamed(after, "Your name")?.value, "Your name");
+    });
 
     const helperDone = new Promise((done) => helper.on("exit", done));
     helper.stdin.end();
@@ -4528,7 +4550,8 @@ UKID, TKID, XKID = 1001, 3001, 2221
 guard = types.SimpleNamespace(came=False, user=USER, jumped=False)
 state = {"focus": UKID, "stack": [TARGET, USER], "active": USER, "front": USER,
          "text": "old", "typed": [], "events": [], "moved": False, "elapsed": 0.0}
-obj = object()
+toolkit = "Chromium" if scenario.startswith("chrome") else "unknown" if scenario == "unknown" else "gtk"
+obj = types.SimpleNamespace(get_toolkit_name=lambda: toolkit)
 
 def sleep(seconds):
     state["elapsed"] += seconds
@@ -4542,7 +4565,12 @@ time.monotonic = lambda: state["elapsed"]
 
 def grab_focus(o):
     state["events"].append("grab_focus")
+    if scenario == "chrome":
+        state["focused_at"] = now()
+        return True
     state["focus"] = TKID
+    if scenario == "chrome-steals":
+        raise RuntimeError("lost focus before returning")
     state["active"] = TARGET
     state["stack"] = [USER, TARGET]
 atspi_mod.Component.grab_focus = grab_focus
@@ -4580,7 +4608,10 @@ mod._snapshot = snapshot
 mod._window_of = lambda wid: {UKID: USER, TKID: TARGET, XKID: THIRD}.get(wid, wid)
 mod._core_focus_id = lambda: state["focus"]
 mod._ask_active = lambda wid: state["events"].append(["ask", wid])
-mod._set_input_focus = lambda wid: state["events"].append(["xset", wid])
+def restore(wid):
+    state["events"].append(["xset", wid])
+    state["focus"] = wid
+mod._set_input_focus = restore
 mod._in_front = lambda: state["front"]
 mod._lower_below = lambda target, user: state["events"].append(["lower", target, user])
 mod._resolve = lambda i: obj
@@ -4600,10 +4631,26 @@ print(json.dumps(state))
   const r = spawnSync(py, ["-B", "-c", script, join(HERE, "skywake.py"), String(ownDelay), scenario, action], { encoding: "utf8", timeout: 20000 });
   assert.equal(r.status, 0, `own focus: ${r.stderr || r.stdout}`);
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
-  assert.deepEqual(got.events, [], "own never asks GTK or the window manager to change the user's focus or stacking order");
+  if (!scenario.startsWith("chrome")) assert.deepEqual(got.events, [], "no focus grab outside Chromium");
   assert.equal(got.ended, true, "the second master was removed");
   return got;
 }
+
+test("linux: own focuses only Chromium and immediately returns a stolen keyboard before type or press", () => {
+  for (const action of ["type", "press"]) {
+    const ready = ownFocusTrial(2, "chrome", action);
+    assert.deepEqual(ready.events, ["grab_focus"]);
+    assert.deepEqual(ready.typed, action === "type" ? ["h", "i"] : ["home"]);
+    const lost = ownFocusTrial(2, "chrome-steals", action);
+    assert.deepEqual(lost.events, ["grab_focus", ["xset", 1001]]);
+    assert.equal(lost.focus, 1001);
+    assert.equal(lost.elapsed, 0);
+    assert.equal(lost.out.reason, "no_way");
+    assert.equal(lost.out.frontStayed, false);
+    assert.deepEqual(lost.typed, []);
+    assert.deepEqual(ownFocusTrial(2, "unknown", action).typed, []);
+  }
+});
 
 test("linux: own uses the second keyboard without ever asking GTK for core focus", () => {
   const got = ownFocusTrial(0.25);
