@@ -145,7 +145,8 @@ export function helper({ env = process.env } = {}) {}
 - `secret: true` for a password field. Then `value` is `null`, always.
 - Only what is visible in the window. At most `most` controls: fields, buttons, links and check boxes first. `more` says how many were left out.
 - **A minimised window** shows nothing to others. Open it behind all other windows without giving it the front, do the job, and minimise it again when the helper ends. If the system can only do that by taking the front: `not_allowed`, and `detail` says so.
-- `hidden: true` means: this program shows its controls only when it is asked like a screen reader would.
+- `hidden: true` means: this program shows its controls only when it is asked like a screen reader would. What the helper switches on for that is off again after the look, also after an error.
+- **On Linux a program built on Chromium decides at its start whether it shows its controls**, and most IDEs are one. A running one doesn't change its mind (measured on 1 January with Chrome 156: none of the desktop's switches helped). So `open` starts every program with `ACCESSIBILITY_ENABLED=1`. One that the user started without it: `no_way`, and `detail` says "Try closing the program and letting SkyWake start it again."
 - `picture`: a path. Then a PNG of this window alone is written there, also when it is covered, and the answer has `{ "path", "width", "height" }`. If the system can't: `null` and the reason in `detail`. An old picture is worse than none. On Windows the page of a covered web window is old, WorkBuddy's too, so the helper lifts that window for about a second, almost invisible and without the focus, and takes the picture then. Afterwards the window stands exactly where it stood, and a window that wasn't always on top isn't one now. A page that can be seen beside the user's window paints by itself: nobody touches its window. While the monitor is off there is no picture.
 
 ### `step`: do one thing
@@ -216,6 +217,23 @@ export function helper({ env = process.env } = {}) {}
 - The program starts without taking the front. If it does anyway, also a moment after its window was there, give the front back at once and say `frontStayed: false`. If the user works in that very program, only the new window is the step's: their own goes above it again.
 - **The page has to be there.** A Chromium window that is covered from its first moment never draws its page, and then a look finds only the browser's own buttons. So let the new window be seen for a moment, without the focus, until its page is there (at most five seconds), and put it behind the user's window then. Afterwards it works covered as well. On Windows it isn't enough that the window comes up: Chromium asks who covers it only when the system reports a change of a window. So the helper reports one (`NotifyWinEvent`, 10 of 10 pages were there within 0.4 seconds), and nothing has to move.
 
+### `status`: what the Mac refuses (only the Mac helper, for its tests)
+
+```json
+{ "v": 2, "id": 5, "mode": "status", "calls": 21, "pid": 4711 }
+```
+```json
+{ "v": 2, "id": 5, "ok": true, "reason": null, "detail": "", "ready": true, "display": "mac", "ways": ["direct", "own", "front"], "missing": [],
+  "of": 55, "calls": [ { "name": "AXUIElementCopyAttributeValue (helper axGet)", "ok": true, "say": "read AXRole \"AXApplication\"" } ] }
+```
+
+Nobody here has a Mac, so GitHub's has to say which system call goes wrong. Waking never sends this job.
+
+- `calls` is the number of one line, from 1: the helper tries only that call and says what came back. With 0 it tries none and says only `of`, how many lines there are. `true` tries all of them in one go. That is for the pretend Mac, because on a real one a call that crashes takes the helper along. So the live test starts a fresh helper for each line.
+- Before each line the helper writes `trying <name>` to standard error. If it ends without an answer, that is the call.
+- A line that begins with `compare: ` is another spelling that was measured, and it may be wrong. Every other line is something the helper needs.
+- **It touches nothing but the test program.** `pid` is that program's process number, and only its window whose title begins with "SkyWake Mac test " counts. Without `pid` the title alone decides, also when `window` names one. No such window: nothing is read, written or pressed in any program, and the line says "no test window".
+
 ## The reasons
 
 | `reason` | Meaning | For waking: a failed try? |
@@ -273,6 +291,8 @@ export function helper({ env = process.env } = {}) {}
 4. Does a line of ours from an earlier try still stand in the box? Then its Send button, and nothing is typed.
    `type` with `enter: true`, one way after the other. Then the core looks itself, whatever the helper saw: while more letters come it waits, and if exactly our line stands there it presses the Send button. It waits up to 15 seconds until the line has left. If the line still stays: take our own text out again and try the next way.
 5. Reserve: `front`, only when the user pauses.
+
+**An IDE that has reached its limit is left in peace** until the day that its window names, and for about six hours when it names none. Only a text of its own right at the chat box counts, as `outOf` in `says.mjs` knows it: this team writes about limits all day. The core keeps when it first saw that notice, because nothing takes it away while nobody writes there. So when its time is over and it still stands there, one line goes out to try. If the IDE really is still out, the time begins anew. A notice that stands in the chat like an answer and names a time but no day (Kavun Code) doesn't count: nobody can tell whether it is from today.
 
 **Nobody types over the user.** Before every write, also after `changed` and before each further way, the core looks again and asks the same as at the first look: is it still a chat of this project, does its window ask something, has it reached its limit, can its text be read, is that text ours? If not, nothing is typed and nothing is deleted. The hands can't help there. They compare the place and the name of a control, not what stands in it, and they know nothing of chats. So the pause that the core asks for (`quietMs`) is always 2 seconds longer than the hands wait (`waitQuietMs`) and than the look is old. If the user is at work in that window, the wake ends with `user_active` and comes back a minute later. Only `front` needs a pause anywhere. There the core tries for 20 seconds, each time after a new look, and never again once that window was in front. The user may write a "[" too, like our lines begin. So a beginning of our line is ours only as far as the hands say that it went out (`letters`), and only as long as every look finds it alone in the box of this chat, never less of it than before. Seen without it once, that proof is over. Hands that give no number prove nothing. Then it was written by the user, and it stays.
 

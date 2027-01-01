@@ -1556,6 +1556,39 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
     r = await wake(ctx);
     assert.deepEqual([r.ok, "until" in r, world.sent], [true, false, [LINE]]);
   });
+
+  test("an old notice of its limit doesn't leave an IDE asleep for good: after its day one line goes out", async () => {
+    const hours = (n) => new Date(Date.now() + n * 3_600_000).toISOString();
+    for (const [say, soon, late] of [
+      ["No balance available", { at: hours(-5), until: null }, { at: hours(-5.9), until: null }],
+      // A window that nobody draws goes on naming the same five days.
+      ["resets in 5 days", { at: hours(-119), until: hours(1) }, { at: hours(-121), until: hours(-1) }],
+    ]) {
+      const world = desktop([chat()]);
+      world.windows[0].controls.push(control("text", say, { place: [60, 570, 300, 20] }));
+      const ctx = team(world);
+      const file = lineFile(ctx, "opencode");
+      const first = (await wake(ctx), JSON.parse(readFileSync(file, "utf8")).out);
+      assert.ok(Date.now() - Date.parse(first.at) < 60_000 && first.detail.includes(say), JSON.stringify(first));
+      const since = (out) => writeFileSync(file, JSON.stringify({ out: { ...first, ...out } }));
+      since(soon);
+      let r = await wake(ctx);
+      assert.deepEqual([r.reason, r.until, world.steps().length], ["out", soon.until, 0], "the day of the first look counts");
+      since(late);
+      r = await wake(ctx);
+      assert.deepEqual([r.ok, r.sent, world.sent], [true, true, [LINE]], r.detail);
+      r = await wake(ctx);
+      assert.deepEqual([r.reason, world.sent.length], ["out", 1], "it is still out, so it is left in peace again");
+      // The notice was gone for a while: the next one counts from its own first look.
+      since(late);
+      const notice = world.windows[0].controls.pop();
+      world.windows[0].controls[0].value = null;
+      assert.equal((await wake(ctx)).reason, "failed");
+      world.windows[0].controls[0].value = "";
+      world.windows[0].controls.push(notice);
+      assert.deepEqual([(await wake(ctx)).reason, world.sent.length], ["out", 1]);
+    }
+  });
 });
 
 describe("the wake line and the status", () => {
