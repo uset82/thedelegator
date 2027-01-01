@@ -318,6 +318,9 @@ const LIVE_FIXTURE = String.raw`
 ObjC.import("Foundation");
 ObjC.import("AppKit");
 ObjC.import("CoreGraphics");
+// SW20-64: our own signature for CGEventPost: a raw CGEvent pointer handed to the
+// bridge's own typing ended the helper, and the click never came.
+ObjC.bindFunction("CGEventPost", ["void", ["unsigned int", "id"]]);
 function run(argv) {
   var which = argv[0], folder = argv[1], isCover = which === "cover";
   var field, started = false, moved = false;
@@ -328,12 +331,18 @@ function run(argv) {
   }
   // A real click on the cover's title bar, as the user goes to another program.
   function clickCover() {
-    var high = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
-    var point = $.CGPointMake(930, high - 160 - 400 - 12);
-    [$.kCGEventLeftMouseDown, $.kCGEventLeftMouseUp].forEach(function (type) {
-      $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), type, point, $.kCGMouseButtonLeft));
-    });
+    try {
+      var high = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
+      var point = $.CGPointMake(930, high - 160 - 400 - 12);
+      [$.kCGEventLeftMouseDown, $.kCGEventLeftMouseUp].forEach(function (type) {
+        $.CGEventPost($.kCGHIDEventTap, ObjC.castRefToObject($.CGEventCreateMouseEvent($(), type, point, $.kCGMouseButtonLeft)));
+      });
+    } catch (error) {
+      save("click-error.txt", String((error && error.message) || error));
+    }
   }
+  // What this Mac allows for screencapture; test 61 checks the picture only when yes.
+  try { save("screen-recording.txt", $.CGPreflightScreenCaptureAccess() ? "yes" : "no"); } catch (_) {}
   ObjC.registerSubclass({
     name: "SkyWakeMacTestHandler",
     methods: {
@@ -511,10 +520,12 @@ async function liveDesk(t, job) {
     const seen = JSON.stringify(listed?.windows?.map((item) => ({
       title: item.title, program: item.program, inFront: item.inFront, onscreen: item.onscreen, place: item.place,
     })));
-    assert.equal(listed?.ok, true, "windows: " + JSON.stringify(listed) + " helper stderr: " + helper.stderr());
-    assert.ok(target && cover, "fixture windows were listed (title, program, inFront, onscreen, place): " + seen + " helper stderr: " + helper.stderr());
-    assert.equal(cover.inFront, true, "the cover is in front (title, program, inFront, onscreen, place): " + seen + " helper stderr: " + helper.stderr());
-    await job({ directory, helper, call, target, cover, children });
+    // Both test programs, with what each said: exit code, signal, last stderr.
+    const programs = () => fixtures.map((fixture, index) => `${["target", "cover"][index]}: ${helperGone(fixture.child, fixture.stderr)}`).join("; ");
+    assert.equal(listed?.ok, true, "windows: " + JSON.stringify(listed) + " helper stderr: " + helper.stderr() + " | programs: " + programs());
+    assert.ok(target && cover, "fixture windows were listed (title, program, inFront, onscreen, place): " + seen + " helper stderr: " + helper.stderr() + " | programs: " + programs());
+    assert.equal(cover.inFront, true, "the cover is in front (title, program, inFront, onscreen, place): " + seen + " helper stderr: " + helper.stderr() + " | programs: " + programs());
+    await job({ directory, helper, call, target, cover, children, programs });
   } finally {
     killAll(children);
     await rm(directory, { recursive: true, force: true });
@@ -675,14 +686,15 @@ test("live Mac: the helper alone answers status and then its first windows job",
 
 // The one question that no pretend Mac can answer: where do real letters land?
 test("live Mac: the user clicks into another program in the middle of a long text, and no letter of ours lands there", LIVE, async (t) => {
-  await liveDesk(t, async ({ directory, helper, call, target, cover }) => {
+  await liveDesk(t, async ({ directory, helper, call, target, cover, programs }) => {
     const field = async (window, name) => {
       const answer = await call({ v: 2, id: 2, mode: "look", window, most: 50, hidden: true });
       return { answer, control: answer.controls?.find((item) => item.role === "field" && item.name === name) };
     };
     const looked = await field(target.window, "Ask anything");
     const box = looked.control;
-    assert.ok(box, "the target's field was listed: look " + JSON.stringify(looked.answer) + " helper stderr: " + helper.stderr());
+    const programsNow = () => "helper stderr: " + helper.stderr() + " | programs: " + programs();
+    assert.ok(box, "the target's field was listed: look " + JSON.stringify(looked.answer) + " " + programsNow());
     await writeFile(join(directory, "mid"), "mid"); // from the 21st letter on, the click comes
     const text = "x".repeat(400);
     const step = await call({
@@ -690,31 +702,33 @@ test("live Mac: the user clicks into another program in the middle of a long tex
       text, clear: true, enter: true, ways: ["front"], quietMs: 1, waitQuietMs: 2000, seeMs: 2500, timeoutMs: 20000,
     });
     const went = await readFile(join(directory, "went"), "utf8").catch(() => "never");
+    const clickError = await readFile(join(directory, "click-error.txt"), "utf8").catch(() => "");
     const own = await field(target.window, "Ask anything");
     const other = await field(cover.window, "The user's own words");
-    const why = "step " + JSON.stringify(step) + " own look " + JSON.stringify(own.answer) + " other look " + JSON.stringify(other.answer) + " helper stderr: " + helper.stderr();
-    console.log(`live: the user went away at ${went} letters, ${String(own.control?.value ?? "").length} stand in the field, in the other program: ${JSON.stringify(other.control?.value ?? null)}`);
+    const why = "step " + JSON.stringify(step) + " own look " + JSON.stringify(own.answer) + " other look " + JSON.stringify(other.answer) + (clickError ? " click error: " + clickError : "") + " " + programsNow();
+    console.log(`live: the user went away at ${went} letters, ${String(own.control?.value ?? "").length} stand in the field, in the other program: ${JSON.stringify(other.control?.value ?? null)}${clickError ? "; click error: " + clickError : ""}`);
     assert.notEqual(went, "never", "the click never came: " + why);
     assert.deepEqual([step.ok, step.reason, step.did], [false, "user_active", false], why);
     assert.equal(String(other.control?.value ?? ""), "", "no letter of ours in the other program: " + why);
     assert.ok(String(own.control?.value ?? "").length < text.length, "the text ended there: " + why);
     const frontAnswer = await call({ v: 2, id: 4, mode: "windows" });
     const front = frontAnswer.windows?.find((item) => item.inFront);
-    assert.equal(front?.window, cover.window, "the user stays where they went: windows " + JSON.stringify(frontAnswer) + " helper stderr: " + helper.stderr());
+    assert.equal(front?.window, cover.window, "the user stays where they went: windows " + JSON.stringify(frontAnswer) + " " + programsNow());
   });
 });
 
 test("live Mac fixture types and clicks behind a cover, hides secrets, detects change and Stop", LIVE, async (t) => {
-  await liveDesk(t, async ({ directory, helper, call, target, cover, children }) => {
+  await liveDesk(t, async ({ directory, helper, call, target, cover, children, programs }) => {
     const [output, move, moved, stop, picture] = ["sent.txt", "move", "moved", "stop", "pointer.png"].map((name) => join(directory, name));
+    const programsNow = () => "helper stderr: " + helper.stderr() + " | programs: " + programs();
 
     const looked = await call({ v: 2, id: 2, mode: "look", window: target.window, most: 50, hidden: true });
-    assert.equal(looked.ok, true, "look " + JSON.stringify(looked) + " helper stderr: " + helper.stderr());
+    assert.equal(looked.ok, true, "look " + JSON.stringify(looked) + " " + programsNow());
     const field = looked.controls.find((item) => item.role === "field" && item.name === "Ask anything");
     const password = looked.controls.find((item) => item.secret);
     const button = looked.controls.find((item) => item.role === "button" && item.name === "Send");
-    assert.ok(field && password && button, "controls " + JSON.stringify(looked) + " helper stderr: " + helper.stderr());
-    assert.equal(password.value, null, "look " + JSON.stringify(looked) + " helper stderr: " + helper.stderr());
+    assert.ok(field && password && button, "controls " + JSON.stringify(looked) + " " + programsNow());
+    assert.equal(password.value, null, "look " + JSON.stringify(looked) + " " + programsNow());
     // SW20-25: what does an EMPTY field of this real test window answer for AXValue? "" is a real
     // empty string (the look gives ""); null is "no value / kCFNull / an error" (the look gives
     // null, an unread box, and no chat box on a Mac could ever be typed into).
@@ -724,7 +738,7 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
       : emptyAnswer === null
         ? "NO VALUE (kCFNull or an error): an empty chat box would look unreadable on this Mac!"
         : JSON.stringify(emptyAnswer)));
-    assert.equal(emptyAnswer === "" || emptyAnswer === null, true, "an empty field answers \"\" or nothing: look " + JSON.stringify(looked) + " helper stderr: " + helper.stderr());
+    assert.equal(emptyAnswer === "" || emptyAnswer === null, true, "an empty field answers \"\" or nothing: look " + JSON.stringify(looked) + " " + programsNow());
 
     const text = "SkyWake live ✅";
     const typed = await call({
@@ -732,22 +746,22 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
       text, clear: true, enter: false, ways: ["direct", "own"], quietMs: 2000,
       waitQuietMs: 0, pointer: LIVE_POINTER, stop, timeoutMs: 10000,
     });
-    assert.equal(typed.ok, true, "step " + JSON.stringify(typed) + " helper stderr: " + helper.stderr());
-    assert.equal(typed.did, true, "step " + JSON.stringify(typed) + " helper stderr: " + helper.stderr());
-    assert.equal(typed.value, text, "step " + JSON.stringify(typed) + " helper stderr: " + helper.stderr());
-    assert.equal(typed.frontStayed, true, "step " + JSON.stringify(typed) + " helper stderr: " + helper.stderr());
+    assert.equal(typed.ok, true, "step " + JSON.stringify(typed) + " " + programsNow());
+    assert.equal(typed.did, true, "step " + JSON.stringify(typed) + " " + programsNow());
+    assert.equal(typed.value, text, "step " + JSON.stringify(typed) + " " + programsNow());
+    assert.equal(typed.frontStayed, true, "step " + JSON.stringify(typed) + " " + programsNow());
 
     const clicked = await call({
       v: 2, id: 4, mode: "step", window: target.window, do: "click", control: button,
       times: 1, ways: ["direct", "own"], quietMs: 2000, waitQuietMs: 0, stop, timeoutMs: 10000,
     });
-    assert.equal(clicked.ok, true, "step " + JSON.stringify(clicked) + " helper stderr: " + helper.stderr());
+    assert.equal(clicked.ok, true, "step " + JSON.stringify(clicked) + " " + programsNow());
     const sent = await readFile(output, "utf8").catch((error) => {
-      throw new Error("sent.txt: " + error.message + " step " + JSON.stringify(clicked) + " helper stderr: " + helper.stderr());
+      throw new Error("sent.txt: " + error.message + " step " + JSON.stringify(clicked) + " " + programsNow());
     });
-    assert.equal(sent, text, "step " + JSON.stringify(clicked) + " helper stderr: " + helper.stderr());
+    assert.equal(sent, text, "step " + JSON.stringify(clicked) + " " + programsNow());
     const afterClick = await call({ v: 2, id: 5, mode: "windows" });
-    assert.equal(afterClick.windows.find((item) => item.window === cover.window).inFront, true, "windows " + JSON.stringify(afterClick) + " helper stderr: " + helper.stderr());
+    assert.equal(afterClick.windows.find((item) => item.window === cover.window).inFront, true, "windows " + JSON.stringify(afterClick) + " " + programsNow());
 
     await writeFile(move, "move");
     const moveDeadline = Date.now() + 5000;
@@ -755,25 +769,35 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
     while (Date.now() < moveDeadline) {
       try { await readFile(moved); movedSeen = true; break; } catch { await new Promise((resolve) => setTimeout(resolve, 50)); }
     }
+    // SW20-64: the field stands 240 points further right after the move. The old
+    // place is rightly refused as "changed"; the Stop step below uses the field
+    // from a new look, where it stands now.
     const changed = await call({
       v: 2, id: 6, mode: "step", window: target.window, do: "type", control: field,
       text: "must not land", clear: true, ways: ["direct"], quietMs: 2000, waitQuietMs: 0, stop,
     });
-    assert.equal(changed.reason, "changed", "step " + JSON.stringify(changed) + " moved seen: " + movedSeen + " helper stderr: " + helper.stderr());
+    assert.equal(changed.reason, "changed", "step " + JSON.stringify(changed) + " moved seen: " + movedSeen + " " + programsNow());
+
+    const relooked = await call({ v: 2, id: 7, mode: "look", window: target.window, most: 50, hidden: true });
+    assert.equal(relooked.ok, true, "look " + JSON.stringify(relooked) + " " + programsNow());
+    const movedField = relooked.controls.find((item) => item.role === "field" && item.name === "Ask anything");
+    assert.ok(movedField, "the field is listed at its new place: look " + JSON.stringify(relooked) + " " + programsNow());
 
     const stopStarted = Date.now();
     const stopping = call({
-      v: 2, id: 7, mode: "step", window: target.window, do: "type", control: field,
+      v: 2, id: 8, mode: "step", window: target.window, do: "type", control: movedField,
       text: "x".repeat(500), clear: false, ways: ["own"], quietMs: 2000, waitQuietMs: 0, stop,
     });
     setTimeout(() => writeFile(stop, "stop").catch(() => {}), 50);
     const stopped = await stopping;
     const stopMs = Date.now() - stopStarted;
-    assert.equal(stopped.reason, "stopped", "step " + JSON.stringify(stopped) + " helper stderr: " + helper.stderr());
-    assert.ok(stopMs < 500, "Stop took half a second or more: " + stopMs + " ms; step " + JSON.stringify(stopped) + " helper stderr: " + helper.stderr());
+    assert.equal(stopped.reason, "stopped", "step " + JSON.stringify(stopped) + " " + programsNow());
+    assert.ok(stopMs < 500, "Stop took half a second or more: " + stopMs + " ms; step " + JSON.stringify(stopped) + " " + programsNow());
+    await rm(stop, { force: true }); // the stop file is put away before the next step
 
+    const screenRecording = (await readFile(join(directory, "screen-recording.txt"), "utf8").catch(() => "unknown")).trim();
     const flying = call({
-      v: 2, id: 8, mode: "step", window: target.window, do: "fly", control: button,
+      v: 2, id: 9, mode: "step", window: target.window, do: "fly", control: button,
       ways: ["direct"], quietMs: 2000, waitQuietMs: 0, pointer: LIVE_POINTER, stop,
     });
     await new Promise((resolve) => setTimeout(resolve, 80));
@@ -781,16 +805,22 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
     children.push(capture); // ended with SIGKILL in t.after too, if it never finishes
     const captureCode = await endedWithin(capture, () => "", 10000, "screencapture"); // at most 10 s: a permission prompt may stop it
     const flew = await flying;
-    const why = "fly step " + JSON.stringify(flew) + " capture exit " + captureCode + " helper stderr: " + helper.stderr();
+    const why = "fly step " + JSON.stringify(flew) + " capture exit " + captureCode + " screen recording: " + screenRecording + " " + programsNow();
     assert.equal(flew.ok, true, why);
-    assert.equal(captureCode, 0, why);
-    const png = await readFile(picture).catch((error) => { throw new Error("pointer.png: " + error.message + " " + why); });
-    assert.equal(png.subarray(1, 4).toString(), "PNG", why);
-    assert.ok(png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0, why);
+    if (screenRecording === "yes") {
+      // CGPreflightScreenCaptureAccess says yes: screencapture has to work and the PNG is checked.
+      assert.equal(captureCode, 0, "CGPreflightScreenCaptureAccess said yes: " + why);
+      const png = await readFile(picture).catch((error) => { throw new Error("pointer.png: " + error.message + " " + why); });
+      assert.equal(png.subarray(1, 4).toString(), "PNG", why);
+      assert.ok(png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0, why);
+    } else {
+      // macOS does not allow it here (GitHub's setting): say so and go on.
+      console.log("screencapture not allowed (CGPreflightScreenCaptureAccess said " + screenRecording + ", exit " + captureCode + "): the picture is not checked; " + why);
+    }
 
     helper.child.stdin.end();
     const helperCode = await endedWithin(helper.child, helper.stderr);
-    assert.equal(helperCode, 0, "the helper ended cleanly when its input closed: helper stderr: " + helper.stderr());
+    assert.equal(helperCode, 0, "the helper ended cleanly when its input closed: " + programsNow());
   });
 });
 

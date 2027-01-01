@@ -530,7 +530,9 @@ export function createMac(options = {}) {
       props: spec,
       children: [],
       place: Array.isArray(spec.place) ? spec.place.slice(0, 4).map(Number) : null,
-      title: spec.title ?? (kind === "static" || kind === "text" || kind === "heading" ? "" : (spec.name ?? "")),
+      // SW20-64: title: null means the element has no AXTitle attribute (a real
+      // NSTextField is like that); undefined keeps the old default.
+      title: spec.title === null ? null : (spec.title ?? (kind === "static" || kind === "text" || kind === "heading" ? "" : (spec.name ?? ""))),
       description: spec.description ?? "",
       hint: spec.hint ?? "",
       domId: spec.domId ?? spec.key ?? "",
@@ -1392,7 +1394,7 @@ function axAttribute(world, el, name) {
     case "AXSubrole": return node.subrole ? ok(strTarget(node.subrole)) : none;
     case "AXHidden": return ok(numTarget(nodeHidden(world, node) ? 1 : 0));
     case "AXEnabled": return ok(numTarget(node.enabled ? 1 : 0));
-    case "AXTitle": return ok(strTarget(node.title ?? ""));
+    case "AXTitle": return node.title === null ? none : ok(strTarget(node.title ?? ""));
     case "AXDescription": return node.description ? ok(strTarget(node.description)) : none;
     case "AXPlaceholderValue": return node.hint ? ok(strTarget(node.hint)) : none;
     case "AXDOMIdentifier": return node.domId ? ok(strTarget(node.domId)) : none;
@@ -2002,7 +2004,11 @@ const C_FUNCTIONS = {
     const keys = keysTarget?.items ? keysTarget.items : Array.isArray(args[1]) ? args[1] : [];
     const values = keys.map((key) => {
       const result = axAttribute(world, el, plainStringValue(world, key));
-      return result.code === AX_OK ? result.target : nullTarget(world);
+      // SW20-64: for an attribute that is not there, CopyMultipleAttributeValues
+      // puts an AXValueRef of type kAXValueAXErrorType into its place (Apple's
+      // AXUIElement.h); ObjC.unwrap of it is an NSObject and String() says
+      // "[object NSObject]". It is not: kCFNull is only for a real null value.
+      return result.code === AX_OK ? result.target : { t: "AXError", code: result.code };
     });
     out[0] = makeHandle(world, arrTarget(values), true);
     return AX_OK;
@@ -2055,11 +2061,22 @@ const C_FUNCTIONS = {
   AXValueCreate(world, args) {
     const type = Number(args[0]);
     const ref = args[1];
-    const value = ref && typeof ref === "object" ? ref[0] : null;
-    if (type === 4 && value) return axValueTarget("CFRange", { location: Number(value.location) || 0, length: Number(value.length) || 0 });
-    if (type === 1 && value) return axValueTarget("CGPoint", { x: Number(value.x) || 0, y: Number(value.y) || 0 });
-    if (type === 2 && value) return axValueTarget("CGSize", { width: Number(value.width) || 0, height: Number(value.height) || 0 });
-    if (type === 3 && value) return axValueTarget("CGRect", value);
+    // SW20-64: a Ref("CFRange") that JavaScript filled arrives as 0,0 on a real
+    // Mac; only the bytes of an NSData (handed over as its raw "void *") carry
+    // the numbers. A Ref struct is read as its empty (zero) memory.
+    const target = isHandle(ref) ? targetOf(ref) : null;
+    if (type === 4) {
+      let location = 0, length = 0;
+      if (target && target.bytes && target.bytes.length >= 16) {
+        const view = new DataView(target.bytes.buffer, target.bytes.byteOffset, target.bytes.byteLength);
+        location = Number(view.getBigInt64(0, true));
+        length = Number(view.getBigInt64(8, true));
+      }
+      return axValueTarget("CFRange", { location, length });
+    }
+    if (type === 1) return axValueTarget("CGPoint", { x: 0, y: 0 });
+    if (type === 2) return axValueTarget("CGSize", { width: 0, height: 0 });
+    if (type === 3) return axValueTarget("CGRect", { origin: { x: 0, y: 0 }, size: { width: 0, height: 0 } });
     return null;
   },
   AXIsProcessTrusted(world) { return world.state.trusted; },
@@ -2125,6 +2142,7 @@ function unwrapTarget(world, target, deep, seen = new Set()) {
       return out;
     }
     case "AXValue": return { kind: target.kind, value: target.value };
+    case "AXError": return { toString() { return "[object NSObject]"; } };
     default: return makeHandle(world, target, true);
   }
 }
@@ -2151,7 +2169,7 @@ const METHOD_NAMES = {
   NSDate: ["timeIntervalSinceDate"],
   NSRunLoop: ["runUntilDate", "runModeBeforeDate"],
   NSFileHandle: ["writeData"],
-  NSFileManager: ["fileExistsAtPath", "isExecutableFileAtPath", "contentsOfDirectoryAtPathError"],
+  NSFileManager: ["fileExistsAtPath", "isExecutableFileAtPath", "contentsOfDirectoryAtPathError", "removeItemAtPathError"],
   NSWorkspace: ["URLForApplicationWithBundleIdentifier", "openURL", "launchApplication"],
   NSRunningApplication: ["activateWithOptions"],
   NSTask: ["setLaunchPath", "setArguments", "setCurrentDirectoryPath", "setEnvironment", "setStandardOutput", "setStandardError"],
@@ -2166,7 +2184,8 @@ const METHOD_NAMES = {
   NSApplication: ["setActivationPolicy", "activateIgnoringOtherApps"],
   NSURL: [],
   NSNumber: [],
-  NSData: [],
+  NSData: ["writeToFileAtomically"],
+  NSBitmapImageRep: [],
   NSEvent: ["charactersByApplyingModifiers"],
   CGImageSource: [],
   NSButton: [],
@@ -2288,6 +2307,12 @@ function memberGet(world, target, prop) {
     case "NSData": {
       if (prop === "length") return String(target.bytes.length);
       if (prop === "bytes") return makeHandle(world, { t: "Malloc", bytes: target.bytes }, false);
+      break;
+    }
+    case "NSBitmapImageRep": {
+      // SW20-64: pixelsWide/pixelsHigh are NSInteger (a long -> a string).
+      if (prop === "pixelsWide") return String(target.width);
+      if (prop === "pixelsHigh") return String(target.height);
       break;
     }
     case "NSArray": case "NSMutableArray": {
@@ -2425,7 +2450,9 @@ function memberGet(world, target, prop) {
     }
     case "NSAttributedString": if (prop === "size") return { width: 80, height: 16 }; break;
     case "NSColor": {
-      if (prop === "CGColor") return makeHandle(world, { t: "CGColor", color: target }, true);
+      // SW20-64: CGColor is a raw pointer; handing it to setBackgroundColor /
+      // setBorderColor ended a real JXA program with a segfault.
+      if (prop === "CGColor") return makeHandle(world, { t: "CGColor", color: target }, false);
       if (prop === "setFill") { s.fillColor = target; return undefined; }
       if (prop === "setStroke") { s.strokeColor = target; return undefined; }
       break;
@@ -2482,6 +2509,9 @@ function memberSet(world, target, prop, value) {
 function memberCall(world, target, prop, args) {
   const s = world.state;
   const H = (t) => makeHandle(world, t, true);
+  // SW20-64: handing a raw object pointer (a NSColor.CGColor, a CGImageSource) to a
+  // method ended the helper on a real Mac; plain memory may be handed on.
+  rawObjectHandedOn(world, `-${target.t} ${String(prop)}`, args);
   switch (target.t) {
     case "NSString": {
       if (prop === "dataUsingEncoding") {
@@ -2570,6 +2600,11 @@ function memberCall(world, target, prop, args) {
     case "NSFileManager": {
       if (prop === "fileExistsAtPath") return worldFileExists(world, args[0]);
       if (prop === "isExecutableFileAtPath") return worldFileExists(world, args[0]);
+      if (prop === "removeItemAtPathError") {
+        const path = String(plainStringValue(world, args[0]));
+        const had = s.files.delete(path) || s.screenshots.delete(path);
+        return had || s.dirs.delete(path);
+      }
       if (prop === "contentsOfDirectoryAtPathError") {
         const path = String(plainStringValue(world, args[0])).replace(/\/+$/, "");
         const names = new Set();
@@ -2771,7 +2806,21 @@ function memberCall(world, target, prop, args) {
     }
     case "NSURL": break;
     case "NSNumber": break;
-    case "NSData": break;
+    case "NSData": {
+      // SW20-64: a PNG the helper wrote: keep its bytes and remember the size, as
+      // NSBitmapImageRep.imageRepWithContentsOfFile finds it. Real files written by
+      // screencapture are read from disk by that method, not here.
+      if (prop === "writeToFileAtomically") {
+        const path = String(plainStringValue(world, args[0]));
+        const bytes = Buffer.from(target.bytes);
+        s.files.set(path, bytes.toString("latin1"));
+        if (bytes.length >= 24 && bytes[0] === 137 && bytes[1] === 80) {
+          s.screenshots.set(path, { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) });
+        }
+        return true;
+      }
+      break;
+    }
     case "CGImageSource": break;
     case "NSScreen": break;
     case "NSButton": break;
@@ -2976,6 +3025,32 @@ function makeDollar(world) {
       get date() { return H({ t: "NSDate", ms: s.now }); },
       alloc: { get init() { return H({ t: "NSDate", ms: s.now }); } },
     },
+    // SW20-64: NSData from base64 (the helper's CFRange bytes) and a bitmap rep
+    // that reads a PNG's pixel size (pictureDimensions).
+    NSData: {
+      alloc: {
+        initWithBase64EncodedStringOptions(text, options) {
+          const clean = plainStringValue(world, text).replace(/\s+/g, "");
+          return H({ t: "NSData", bytes: Buffer.from(clean, "base64") });
+        },
+      },
+    },
+    NSBitmapImageRep: {
+      imageRepWithContentsOfFile(path) {
+        const p = String(plainStringValue(world, path));
+        let dims = s.screenshots.get(p) ?? null;
+        if (!dims) {
+          try {
+            const bytes = readFileSync(p);
+            if (bytes.length >= 24 && bytes[0] === 137 && bytes[1] === 80) {
+              dims = { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+              s.screenshots.set(p, dims);
+            }
+          } catch (_) { dims = null; }
+        }
+        return dims ? H({ t: "NSBitmapImageRep", width: dims.width, height: dims.height, path: p }) : null;
+      },
+    },
     NSRunLoop: {
       get currentRunLoop() { return H({ t: "NSRunLoop" }); },
       get mainRunLoop() { return H({ t: "NSRunLoop" }); },
@@ -3078,6 +3153,7 @@ function makeDollar(world) {
     NSBezierPath: {
       get bezierPath() { return H({ t: "NSBezierPath", ops: [] }); },
       bezierPathWithRect(rect) { return H({ t: "NSBezierPath", ops: [{ op: "rect", rect }] }); },
+      bezierPathWithOvalInRect(rect) { return H({ t: "NSBezierPath", ops: [{ op: "oval", rect }] }); },
       bezierPathWithRoundedRectXRadiusYRadius(rect, rx, ry) { return H({ t: "NSBezierPath", ops: [{ op: "roundedRect", rect, rx, ry }] }); },
     },
     CATransaction: {
@@ -3090,6 +3166,7 @@ function makeDollar(world) {
     CGAffineTransformMakeRotation(angle) { return { a: Math.cos(angle), b: Math.sin(angle), c: -Math.sin(angle), d: Math.cos(angle), tx: 0, ty: 0 }; },
 
     NSHomeDirectory() { return STR(s.home); },
+    NSTemporaryDirectory() { return STR("/tmp/"); },
     CFStringCreateWithCString(allocator, key, encoding) { return STR(String(key)); },
     NSRectFillUsingOperation(rect, operation) {
       (s.fills ??= []).push({ at: s.now, rect, operation: Number(operation), color: s.fillColor ?? null });
@@ -3130,9 +3207,12 @@ function makeDollar(world) {
           }
         } catch (_) { dims = null; }
       }
-      return dims ? H({ t: "CGImageSource", path, width: dims.width, height: dims.height }) : null;
+      // SW20-64: CGImageSourceCreateWithURL is a raw pointer; handing it to
+      // CGImageSourceCopyPropertiesAtIndex ends the helper, as on a real Mac.
+      return dims ? makeHandle(world, { t: "CGImageSource", path, width: dims.width, height: dims.height }, false) : null;
     },
     CGImageSourceCopyPropertiesAtIndex(source, index, options) {
+      rawObjectHandedOn(world, "CGImageSourceCopyPropertiesAtIndex", [source]);
       const target = targetOf(source);
       if (!target || target.t !== "CGImageSource") return null;
       return H(dictTarget({

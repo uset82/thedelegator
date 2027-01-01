@@ -63,9 +63,12 @@ function run(world, jobs, options) {
 function layers(world) {
   const panel = [...world.state.panels].reverse().find((p) => !p.closed) ?? world.state.panels.at(-1);
   if (!panel) return { panel: null, arrow: null, tails: [], ripple: null };
-  const arrow = panel.layers.find((l) => l.contents && l.contents.t === "NSImage") ?? null;
-  const tails = panel.layers.filter((l) => l.backgroundColor && !l.contents && l.borderWidth === 0);
-  const ripple = panel.layers.find((l) => l.borderWidth > 0) ?? null;
+  // SW20-64: the dots and the ring are NSImages too (no CGColor): the arrow has a
+  // frame, dots are 32x32 and the ring is 64x64.
+  const arrow = panel.layers.find((l) => l.contents && l.contents.t === "NSImage" && l.frame) ?? null;
+  const images = panel.layers.filter((l) => l.contents && l.contents.t === "NSImage" && l !== arrow);
+  const tails = images.filter((l) => (l.contents.width ?? 0) <= 32);
+  const ripple = images.find((l) => (l.contents.width ?? 0) > 32) ?? null;
   return { panel, arrow, tails, ripple };
 }
 function arrowWidth(layer) {
@@ -1970,11 +1973,17 @@ test("stdlib: key events need no malloc (letters are NSData bytes); stdlib is on
 // and handing one on ends the helper; the pretend Mac models that (see the crash test).
 const PROBE_TITLE = "SkyWake Mac test target";
 const PROBE_KIDS = () => [
-  el("field", { name: "Note", hint: "Type here", place: [40, 80, 320, 32], key: "note" }),
-  el("button", { name: "Save", place: [380, 80, 90, 32], key: "save" }),
+  // Like the live fixture: the text fields have no AXTitle (AXTitle comes back as
+  // an AXValueAXErrorType placeholder); the name is their AXDescription.
+  el("field", { title: null, name: "Ask anything", description: "Ask anything", hint: "Ask anything", place: [40, 80, 320, 32] }),
+  el("password", { title: null, name: "Password", description: "Password", hint: "Password", place: [40, 140, 320, 32], text: "s3cret pw" }),
+  el("button", { name: "Send", description: "Send", place: [380, 80, 90, 32] }),
 ];
 function probeDesk(worldOptions = {}) {
-  return desk({ world: worldOptions, title: PROBE_TITLE, kids: PROBE_KIDS() });
+  const made = desk({ world: worldOptions, title: PROBE_TITLE, kids: PROBE_KIDS() });
+  // The probe's window is the live fixture's: field "Ask anything", a secret field, button "Send".
+  made.controls.field = { id: `${made.win.number}.${made.win.pid}.0.field`, role: "field", name: "Ask anything", place: [40, 80, 320, 32] };
+  return made;
 }
 const REQUIRED_LINES = [
   "IsSecureEventInputEnabled",
@@ -1997,11 +2006,15 @@ const REQUIRED_LINES = [
   "test window: field value (AXValue)",
   "test window: setting a value (AXValue)",
   "test window: button actions (helper axActions, axPerform)",
+  "test window: a look through scanControls (field Ask anything, secret field, button Send, no [object ...])",
+  "pointer: panel, arrow, dots, ring, one move above the test window, close",
   "CGEventCreateKeyboardEvent",
   "CGEventSetFlags",
   "CGEventKeyboardSetUnicodeString (NSData UTF-16)",
   "CGEventPostToPid (unused pid)",
   "keyboard layout: key code 0 and 12 (helper layoutCharacter)",
+  "AXValueCreate with a range (NSData bytes, 2,3 comes back)",
+  "picture size: a PNG the helper writes into the temporary folder and removes again",
   "frontmostPid (helper)",
   "$.malloc bytes + poll",
   "rawWindows + readSession 200 times in a row",
@@ -2020,6 +2033,7 @@ const COMPARE_LINES = [
   "compare: AXValue description",
   "compare: AXValueCreate + AXValueGetValue (CFRange)",
   "compare: CFRelease on an id object",
+  "compare: CGPreflightScreenCaptureAccess says yes or no",
 ];
 
 test("status with calls: true tries every system call on its own; the helper's own calls are all right in the pretend Mac", () => {
@@ -2047,6 +2061,13 @@ test("status with calls: true tries every system call on its own; the helper's o
   const wrongNeeded = status.calls.filter((line) => !line.ok && !line.name.startsWith("compare: "));
   assert.deepEqual(wrongNeeded.map((line) => `${line.name}: ${line.say}`), [], "every call the helper needs is right");
   for (const line of status.calls.filter((one) => one.name.startsWith("compare: "))) {
+    if (line.name === "compare: AXValueCreate + AXValueGetValue (CFRange)") {
+      // The old Ref way measures what GitHub's Mac showed: a filled Ref arrives as
+      // 0,0. The needed line above is the new NSData-bytes way (2,3 comes back).
+      assert.equal(line.ok, false, `${line.name}: ${line.say}`);
+      assert.match(line.say, /location:0 length:0/, line.say);
+      continue;
+    }
     assert.equal(line.ok, true, `${line.name} works in the pretend Mac: ${line.say}`);
   }
   const says = status.calls.map((line) => line.say).join(" ");
@@ -2325,10 +2346,15 @@ test("pid: the AX lines work from the test program's pid even when the window li
     "test window: field value (AXValue)",
     "test window: setting a value (AXValue)",
     "test window: button actions (helper axActions, axPerform)",
+    "AXValueCreate with a range (NSData bytes, 2,3 comes back)",
   ]) {
     assert.equal(get(name).ok, true, name + ": " + JSON.stringify(get(name)));
   }
-  assert.equal(get("compare: AXValueCreate + AXValueGetValue (CFRange)").ok, true, JSON.stringify(get("compare: AXValueCreate + AXValueGetValue (CFRange)")));
+  // The look through scanControls and the pointer need the window list for the
+  // window's bounds and number; with the list giving nothing they say so.
+  assert.equal(get("test window: a look through scanControls (field Ask anything, secret field, button Send, no [object ...])").ok, false);
+  assert.match(get("test window: a look through scanControls (field Ask anything, secret field, button Send, no [object ...])").say, /not in the window list/);
+  assert.equal(get("compare: AXValueCreate + AXValueGetValue (CFRange)").ok, false, JSON.stringify(get("compare: AXValueCreate + AXValueGetValue (CFRange)")));
   assert.match(get("test window: AXTitle").say, /SkyWake Mac test target/);
   assert.match(get("test window: found by AXTitle").say, /test program pid 4412/);
   assert.equal(win.children[0].text, "", "the probe wrote only the test program's own field, and put it back");
@@ -2406,4 +2432,176 @@ test("the list goes on after a call that throws: every later line is still there
     assert.ok(line, "after the throwing call the line " + later + " is still there");
     assert.equal(line.ok, true, later + ": " + JSON.stringify(line));
   }
+});
+
+// SW20-64: a missing attribute comes as an AXValueAXErrorType placeholder in the
+// list (String() is "[object NSObject]"), never as kCFNull; a look takes the name
+// from AXDescription and value null for a placeholder.
+test("SW20-64: a missing attribute is an AXError placeholder, not kCFNull; a look reads AXDescription as the name", () => {
+  const world = createMac();
+  const code = world.addApp({ name: "Code", pid: CODE });
+  const win = world.window({ app: code, title: "Notes", at: [100, 80], size: [900, 600], children: [
+    el("field", { title: null, name: "Ask anything", description: "Ask anything", hint: "Ask anything", place: [40, 80, 320, 32] }),
+    el("button", { name: "Send", place: [380, 80, 90, 32] }),
+    el("check", { title: null, name: "Send copy", description: "Send copy", place: [40, 140, 220, 24] }),
+  ] });
+  const id = `w:${win.number}:${win.pid}`;
+  assert.doesNotThrow(() => runScript(world, [
+    "ObjC.bindFunction('AXUIElementCreateApplication', ['id', ['unsigned int']]);",
+    "ObjC.bindFunction('AXUIElementCopyAttributeValue', ['int', ['id', 'id', 'id*']]);",
+    "ObjC.bindFunction('AXUIElementCopyMultipleAttributeValues', ['int', ['id', 'id', 'unsigned int', 'id*']]);",
+    "const app = $.AXUIElementCreateApplication(4412);",
+    "const wins = Ref(); $.AXUIElementCopyAttributeValue(app, 'AXWindows', wins);",
+    "const win = wins[0].js[0];",
+    "const kids = Ref(); $.AXUIElementCopyAttributeValue(win, 'AXChildren', kids);",
+    "const field = kids[0].js[0];",
+    "const out = Ref(); const keys = $.NSMutableArray.array;",
+    "['AXRole','AXTitle','AXDescription'].forEach(function (name) { keys.addObject($.NSString.stringWithString(name)); });",
+    "$.AXUIElementCopyMultipleAttributeValues(field, keys, 0, out);",
+    "const values = out[0].js;",
+    "if (values[1] === undefined || values[1] === null) throw new Error('missing AXTitle came as nothing: ' + values[1]);",
+    "if (values[1] === $.kCFNull) throw new Error('missing AXTitle came as kCFNull');",
+    "const text = String(ObjC.unwrap(values[1]));",
+    "if (text !== '[object NSObject]') throw new Error('placeholder String(): ' + text);",
+    "if (ObjC.unwrap(values[2]) !== 'Ask anything') throw new Error('AXDescription: ' + ObjC.unwrap(values[2]));",
+  ].join("\n"), []));
+  assert.equal(world.state.crash, null);
+  const looked = run(world, [{ mode: "look", window: id, most: 20 }]).answers[0];
+  assert.equal(looked.ok, true, JSON.stringify(looked) + " " + world.stderr);
+  const field = looked.controls.find((c) => c.role === "field");
+  assert.equal(field.name, "Ask anything", "the name is AXDescription, not [object NSObject]: " + JSON.stringify(field));
+  assert.equal(field.hint, "Ask anything");
+  assert.equal(/\[object/.test(JSON.stringify(looked.controls)), false, "no [object anywhere: " + JSON.stringify(looked.controls));
+  const check = looked.controls.find((c) => c.name === "Send copy");
+  assert.ok(check, "the check box has its name from AXDescription: " + JSON.stringify(looked.controls));
+});
+
+// SW20-64: CGColor and CGImageSource are raw pointers; handing one on ends the
+// helper; the pointer draws dots and ring as NSImages (no CGColor reaches a layer).
+test("SW20-64: CGColor and CGImageSource are raw pointers and end the helper; pointer dots and ring are NSImages", () => {
+  const colorWorld = createMac();
+  assert.throws(() => runScript(colorWorld, [
+    "const layer = $.CALayer.layer;",
+    "layer.setBackgroundColor($.NSColor.whiteColor.CGColor);",
+  ].join("\n"), []), /SIGSEGV|raw pointer|CGColor|setBackgroundColor/);
+  assert.match(colorWorld.state.crash, /setBackgroundColor/);
+
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAEElEQVR4nGMQbbCFIwacHAC+OwnZnoSWhAAAAABJRU5ErkJggg==";
+  const sourceWorld = createMac();
+  assert.throws(() => runScript(sourceWorld, [
+    "const data = $.NSData.alloc.initWithBase64EncodedStringOptions('" + png + "', 0);",
+    "data.writeToFileAtomically('/tmp/sw64-source.png', true);",
+    "const url = $.NSURL.fileURLWithPath('/tmp/sw64-source.png');",
+    "const source = $.CGImageSourceCreateWithURL(url, null);",
+    "if (!source) throw new Error('no image source');",
+    "$.CGImageSourceCopyPropertiesAtIndex(source, 0, null);",
+  ].join("\n"), []), /SIGSEGV|raw pointer|CGImageSource/);
+  assert.match(sourceWorld.state.crash, /CGImageSourceCopyPropertiesAtIndex/);
+
+  const { world, id, controls } = desk();
+  const res = run(world, [{ mode: "step", window: id, do: "fly", control: controls.field, pointer: POINTER, ways: ["direct"], seeMs: 2500 }]);
+  assert.equal(res.answers[0].ok, true, JSON.stringify(res.answers[0]) + " " + res.stderr);
+  assert.equal(world.state.crash, null);
+  const paint = layers(world);
+  assert.ok(paint.panel && paint.arrow, "the arrow is drawn");
+  assert.ok(paint.tails.length >= 1, "the dots are drawn");
+  assert.ok(paint.ripple, "the ring is drawn");
+  assert.ok(paint.tails.every((layer) => layer.contents?.t === "NSImage" && layer.contents.width === 32), "dots are 32x32 NSImages: " + JSON.stringify(paint.tails.map((l) => l.contents)));
+  assert.equal(paint.ripple.contents?.t, "NSImage", "the ring is an NSImage");
+  assert.equal(paint.ripple.contents.width, 64, "the ring is a 64x64 NSImage");
+  assert.equal(paint.panel.layers.some((layer) => layer.borderColor || layer.backgroundColor), false, "no CGColor (or colour) reaches a layer");
+});
+
+// SW20-64: a Ref("CFRange") filled from JavaScript arrives as 0,0; the 16 bytes of
+// an NSData (two 64-bit little-endian numbers) carry 2,3.
+test('SW20-64: a Ref("CFRange") filled from JavaScript arrives as 0,0; the bytes of an NSData carry 2,3', () => {
+  const base64 = Buffer.from([2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0]).toString("base64");
+  const world = createMac();
+  assert.doesNotThrow(() => runScript(world, [
+    "ObjC.bindFunction('AXValueCreate', ['id', ['unsigned int', 'void*']]);",
+    "const old = Ref('CFRange'); old[0] = { location: 2, length: 3 };",
+    "const a = $.AXValueCreate(4, old);",
+    "const at = ObjC.unwrap(a.description);",
+    "if (!/location:0 length:0/.test(at)) throw new Error('a filled Ref gave: ' + at);",
+    "const data = $.NSData.alloc.initWithBase64EncodedStringOptions('" + base64 + "', 0);",
+    "const b = $.AXValueCreate(4, data.bytes);",
+    "const bt = ObjC.unwrap(b.description);",
+    "if (!/location:2 length:3/.test(bt)) throw new Error('NSData bytes gave: ' + bt);",
+  ].join("\n"), []));
+  assert.equal(world.state.crash, null);
+});
+
+// SW20-64: the jobs of live test 61 in the same order in the pretend Mac. The move
+// is the one that caught point 8: the Stop step has to use the field from the new look.
+test("SW20-64: the jobs of live test 61 in order: look, type, click, windows, move, changed, look, Stop, fly", () => {
+  const { world, win, cover, id, controls } = probeDesk();
+  const stop = "/tmp/sw20-64-stop";
+  const text = "SkyWake live ✅";
+
+  const look1 = run(world, [{ mode: "look", window: id, most: 50, hidden: true }]).answers[0];
+  assert.equal(look1.ok, true, JSON.stringify(look1) + " " + world.stderr);
+  const field = look1.controls.find((c) => c.role === "field" && c.name === "Ask anything");
+  const password = look1.controls.find((c) => c.secret === true);
+  const button = look1.controls.find((c) => c.role === "button" && c.name === "Send");
+  assert.ok(field && password && button, "controls: " + JSON.stringify(look1.controls));
+  assert.equal(password.value, null, "a secret carries no value");
+
+  const typed = run(world, [{ mode: "step", window: id, do: "type", control: field, text, clear: true, enter: false, ways: ["direct", "own"], quietMs: 2000, waitQuietMs: 0, pointer: POINTER, stop, timeoutMs: 10000 }]).answers[0];
+  assert.equal(typed.ok, true, "type " + JSON.stringify(typed) + " " + world.stderr);
+  assert.equal(typed.value, text, "type " + JSON.stringify(typed));
+  assert.equal(win.children[0].text, text);
+
+  const clicked = run(world, [{ mode: "step", window: id, do: "click", control: button, times: 1, ways: ["direct", "own"], quietMs: 2000, waitQuietMs: 0, stop, timeoutMs: 10000 }]).answers[0];
+  assert.equal(clicked.ok, true, "click " + JSON.stringify(clicked) + " " + world.stderr);
+  assert.equal(win.children[2].presses, 1, "the Send button was pressed once");
+
+  const listed = run(world, [{ mode: "windows" }]).answers[0];
+  assert.equal(listed.ok, true, JSON.stringify(listed));
+  assert.equal(listed.windows.find((item) => item.window === `w:${cover.number}:${cover.pid}`).inFront, true, "the cover is still in front");
+
+  world.moveControl(win.children[0], 240, 0); // the field stands 240 points further right now
+  const changed = run(world, [{ mode: "step", window: id, do: "type", control: field, text: "must not land", clear: true, ways: ["direct"], quietMs: 2000, waitQuietMs: 0, stop }]).answers[0];
+  assert.equal(changed.reason, "changed", "the old place is rightly refused: " + JSON.stringify(changed));
+  assert.equal(win.children[0].text, text, "nothing was written by the changed step");
+
+  const look2 = run(world, [{ mode: "look", window: id, most: 50, hidden: true }]).answers[0];
+  assert.equal(look2.ok, true, JSON.stringify(look2) + " " + world.stderr);
+  const movedField = look2.controls.find((c) => c.role === "field" && c.name === "Ask anything");
+  assert.ok(movedField, "the field is listed at its new place: " + JSON.stringify(look2.controls));
+  assert.equal(movedField.place[0], 280, "the field moved 240 points right: " + JSON.stringify(movedField.place));
+
+  world.after(50, () => world.touch(stop)); // the user presses Stop 50 ms into the step
+  const stopped = run(world, [{ mode: "step", window: id, do: "type", control: movedField, text: "x".repeat(500), clear: false, ways: ["own"], quietMs: 2000, waitQuietMs: 0, stop }]).answers[0];
+  assert.equal(stopped.reason, "stopped", "Stop with the field from the new look: " + JSON.stringify(stopped) + " " + world.stderr);
+  assert.ok(stopped.ms < 500, `Stop took ${stopped.ms} ms`);
+  assert.ok(win.children[0].text.length < text.length + 500, "the typing ended at Stop");
+  world.state.files.delete(stop); // the stop file is put away before the next step
+
+  const flying = run(world, [{ mode: "step", window: id, do: "fly", control: button, ways: ["direct"], quietMs: 2000, waitQuietMs: 0, pointer: POINTER }]).answers[0];
+  assert.equal(flying.ok, true, "fly " + JSON.stringify(flying) + " " + world.stderr);
+  assert.equal(flying.flew, true, JSON.stringify(flying));
+});
+
+// SW20-64: Stop must end a focus wait within half a second, and Enter's direct
+// way must notice a stop that comes while it waits for focus.
+test("SW20-64: Stop answers within half a second while a field is taking its time to take focus", () => {
+  const { world, win, controls } = desk({ field: { focusRefused: true } });
+  const stop = "/tmp/sw20-64-focus-stop";
+  world.after(50, () => world.touch(stop));
+  const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "abc", clear: true, enter: false, ways: ["own"], seeMs: 2500, stop }]);
+  const answer = res.answers[0];
+  assert.equal(answer.reason, "stopped", JSON.stringify(answer) + " " + world.stderr);
+  assert.ok(answer.ms < 500, `Stop took ${answer.ms} ms`);
+  assert.equal(world.state.keys.length, 0, "no key may be sent");
+});
+
+test("SW20-64: Stop answers within half a second while Enter's direct way waits for focus; no Enter is sent", () => {
+  const { world, win, controls } = desk({ field: { focusRefused: true } });
+  const stop = "/tmp/sw20-64-enter-stop";
+  world.after(50, () => world.touch(stop));
+  const res = run(world, [{ mode: "step", window: `w:${win.number}:${win.pid}`, do: "type", control: controls.field, text: "hi", clear: true, enter: true, ways: ["direct"], seeMs: 2500, stop }]);
+  const answer = res.answers[0];
+  assert.equal(answer.reason, "stopped", JSON.stringify(answer) + " " + world.stderr);
+  assert.ok(answer.ms < 500, `Stop took ${answer.ms} ms`);
+  assert.equal(world.state.enters.length, 0, "no Enter may be sent");
 });
