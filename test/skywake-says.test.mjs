@@ -42,29 +42,15 @@ test("ZCode's quota row as measured gives out, and a chat copy of those words do
   ]) assert.equal(outOf(trap, TARGETS.zcode, now), null);
 });
 
-const kavunUsed = "The free models are used up for today.";
-const kavunOpen = "They open again at 01:00. You can go on with another model.";
-const kavunBox = () => ({ role: "field", name: "Message Kavun", place: [277, 730, 398, 58] });
-const kavunPair = (first = kavunUsed, second = kavunOpen, firstPlace = [331, 585, 257, 20], secondPlace = [331, 608, 390, 20]) => [
-  text("Kavun", [315, 536, 43, 20]), text("kavun-1", [366, 537, 154, 18]),
-  text(first, firstPlace), text(second, secondPlace), kavunBox(),
-];
-
-test("Kavun's two texts above the box give out, and 01:00 is the next local clock", () => {
-  const late = new Date(2026, 11, 31, 23, 35).getTime();
-  const early = new Date(2027, 0, 1, 0, 30).getTime();
-  const until = new Date(2027, 0, 1, 1, 0, 0, 0).toISOString();
-  assert.deepEqual(outOf(kavunPair(), TARGETS.kavun, late), { say: kavunUsed, until });
-  assert.deepEqual(outOf(kavunPair(), TARGETS.kavun, () => early), { say: kavunUsed, until });
-  for (const trap of [
-    [text(kavunUsed, [331, 585, 257, 20]), kavunBox()],
-    [text(kavunOpen, [331, 608, 390, 20]), kavunBox()],
-    kavunPair(kavunUsed + " Please wait."),
-    kavunPair(kavunUsed, "Note: " + kavunOpen),
-    kavunPair(kavunUsed, kavunOpen, [331, 400, 257, 20], [331, 423, 390, 20]).concat(text("later chat", [331, 500, 200, 20])),
-    kavunPair().concat([{ role: "list", place: [0, 0, 800, 720] }]),
-    [text(kavunUsed + " " + kavunOpen, [331, 585, 500, 20]), kavunBox()],
-  ]) assert.equal(outOf(trap, TARGETS.kavun, late), null);
+test("Kavun's two lines as measured give null", () => {
+  // The notice names a time but no day, and it stands in the chat like an answer, so after 01:00 the old lines would keep Kavun asleep.
+  const pair = [
+    text("Kavun", [315, 536, 43, 20]), text("kavun-1", [366, 537, 154, 18]),
+    text("The free models are used up for today.", [331, 585, 257, 20]),
+    text("They open again at 01:00. You can go on with another model.", [331, 608, 390, 20]),
+    { role: "field", name: "Message Kavun", place: [277, 730, 398, 58] },
+  ];
+  assert.equal(outOf(pair, TARGETS.kavun, new Date(2026, 11, 31, 23, 35).getTime()), null);
 });
 
 test("transcript, quoted limits, drafts, unknown location and ambiguous notices are ignored", () => {
