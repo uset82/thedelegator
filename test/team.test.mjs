@@ -14,6 +14,7 @@ import { createMcpServer } from "../lib/mcp.mjs";
 import { Orchestrator, createAutoOrchestrator } from "../lib/orchestrator.mjs";
 import { buildTaskLedger } from "../lib/tasks.mjs";
 import {
+  HUMAN,
   acceptTeamFile,
   activeLead,
   activeLeaders,
@@ -21,10 +22,14 @@ import {
   changeTeam,
   displayName,
   findMember,
+  humanAliases,
+  humanOf,
+  isHumanAlias,
   isLeader,
   isYourTerminal,
   leadershipOf,
   loadTeam,
+  memberNames,
   modelMatches,
   openProposals,
   parseHumanLeadershipDirective,
@@ -38,6 +43,7 @@ import {
   undoTeamChange,
 } from "../lib/team.mjs";
 import { parseTeamWords } from "../lib/team-cli.mjs";
+import { buildPrompt } from "../lib/prompts.mjs";
 import { noteWindow } from "../lib/presence.mjs";
 import { childEnv, eventually } from "./helpers.mjs";
 import { CLI, TEAM, atEnd, cli, makeProject, startHub, stop } from "./team-helpers.mjs";
@@ -492,4 +498,84 @@ test("appointing secondLead on an unchosen team persists in approved state and s
   const asked = cli(unchosen2.root, ["team", "second-lead", "grace", "--by=grace"]);
   assert.equal(asked.code, 3, asked.err);
   assert.equal(secondLeadOf(loadTeam(ctxOf(unchosen2))), null);
+});
+
+test("UP19-01: manifest.human profile, aliases, collision guards, anti-tamper, CLI refusal, undo, and chat-first prompts", (t) => {
+  const project = makeProject(t);
+  const ctx = ctxOf(project);
+
+  // Defaults stay backward compatible when unnamed.
+  const initial = loadTeam(ctx);
+  assert.deepEqual(humanOf(initial), { id: HUMAN, name: "", show: "You", role: "", logoSource: "", configured: false });
+  assert.equal(displayName(HUMAN, initial), "the user");
+  assert.deepEqual(humanAliases(initial), ["human", "you", "user", "owner"]);
+  assert.equal(isHumanAlias("@you", initial), true);
+  assert.equal(isHumanAlias("Alex", initial), false);
+  assert.equal(memberNames(initial).includes(HUMAN), false, "HUMAN stays out of manifest.agents");
+
+  // Unconfigured prompt still reinforces Delegator-chat-first workflow.
+  const defaultPrompt = buildPrompt("ada", initial, ctx);
+  assert.match(defaultPrompt, /TheDelegator chat/);
+  assert.match(defaultPrompt, /instead of asking them to type in an IDE window/);
+
+  // User sets human profile via changeTeam: name, role, avatar.
+  const set = changeTeam({ ...ctx, change: { human: { name: "Alex Rivera", role: "Product Owner", logoSource: "/ui/mark.svg" } } });
+  assert.equal(set.changed.length, 3);
+  const updated = loadTeam(ctx);
+  assert.deepEqual(humanOf(updated), {
+    id: HUMAN,
+    name: "Alex Rivera",
+    show: "Alex Rivera",
+    role: "Product Owner",
+    logoSource: "/ui/mark.svg",
+    configured: true,
+  });
+  assert.equal(displayName(HUMAN, updated), "Alex Rivera");
+  assert.equal(memberNames(updated).includes(HUMAN), false, "configuring human never adds HUMAN to manifest.agents");
+  assert.ok(humanAliases(updated).includes("alex rivera"));
+  assert.ok(humanAliases(updated).includes("alexrivera"));
+  assert.equal(isHumanAlias("@Alex Rivera", updated), true);
+  assert.equal(isHumanAlias("alexrivera", updated), true);
+  assert.equal(isHumanAlias("ada", updated), false);
+
+  // Prompt names the human participant so IDEs talk directly to them in chat.
+  const namedPrompt = buildPrompt("ada", updated, ctx);
+  assert.match(namedPrompt, /The human on this team is Alex Rivera \(Product Owner\)/);
+  assert.match(namedPrompt, /@Alex Rivera or @human/);
+
+  // Collision and validation guards.
+  assert.throws(() => changeTeam({ ...ctx, change: { human: { name: "Ada" } } }), /already used by Ada/);
+  assert.throws(() => changeTeam({ ...ctx, change: { human: { name: "delegator" } } }), /reserved name/);
+  assert.throws(() => changeTeam({ ...ctx, change: { human: { name: "everyone" } } }), /reserved name/);
+  assert.throws(() => changeTeam({ ...ctx, change: { human: { logoSource: "http://insecure.example/a.png" } } }), /Avatar URL must be an https:\/\/ link or a local \/ui\//);
+  assert.throws(() => changeTeam({ ...ctx, change: { members: { "Alex Rivera": {} } } }), /already used by the human profile/);
+  assert.throws(() => changeTeam({ ...ctx, change: { members: { ada: { label: "Alex Rivera" } } } }), /already used by the human profile/);
+
+  // Agents cannot propose or run team human changes, and disk tampering is ignored until accepted.
+  assert.throws(() => proposeTeamChange({ ...ctx, by: "ada", change: { human: { name: "Hijack" } } }), /Only the user sets their own name/);
+  const agentCli = cli(project.root, ["team", "human", "--name=Hijack"]);
+  assert.equal(agentCli.code, 2, "non-TTY/agent shell cannot change human profile");
+  assert.equal(humanOf(loadTeam(ctx)).name, "Alex Rivera");
+
+  editFile(project, (m) => (m.human = { name: "Tampered" }));
+  assert.equal(humanOf(loadTeam(ctx)).name, "Alex Rivera", "unapproved disk edit to manifest.human is ignored");
+  assert.equal(teamFileNotice(loadTeam(ctx)).says.human.name, "Tampered");
+  acceptTeamFile(ctx);
+  assert.equal(humanOf(loadTeam(ctx)).name, "Tampered");
+  undoTeamChange(ctx);
+  assert.equal(humanOf(loadTeam(ctx)).name, "Alex Rivera");
+
+  // Undo restores empty human profile cleanly.
+  undoTeamChange(ctx);
+  assert.equal(humanOf(loadTeam(ctx)).configured, false);
+  assert.equal(displayName(HUMAN, loadTeam(ctx)), "the user");
+  assert.equal(project.manifest().human, undefined);
+
+  // CLI word parser supports flags, positional name, and --clear.
+  assert.deepEqual(parseTeamWords(["human"], initial, { name: "Sam", role: "Owner", avatar: "/ui/mark.svg" }), {
+    human: { name: "Sam", role: "Owner", logoSource: "/ui/mark.svg" },
+  });
+  assert.deepEqual(parseTeamWords(["human", "Sam"], initial, {}), { human: { name: "Sam" } });
+  assert.deepEqual(parseTeamWords(["human"], initial, { clear: true }), { human: null });
+  assert.deepEqual(parseTeamWords(["human", "clear"], initial, {}), { human: null });
 });

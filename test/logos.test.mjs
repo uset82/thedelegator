@@ -8,8 +8,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { changeTeam } from "../lib/team.mjs";
-import { iconsIn, isSquareEnough, logoFile, logoUrl, rememberLogo, ensureLocalTeamLogos, ensureTeamLogos, needsTeamLogos } from "../lib/logos.mjs";
+import { HUMAN, changeTeam } from "../lib/team.mjs";
+import { clearLogo, iconsIn, isSquareEnough, logoFile, logoUrl, rememberLogo, rememberLogos, ensureLocalTeamLogos, ensureTeamLogos, needsTeamLogos } from "../lib/logos.mjs";
 import { chatView } from "../lib/chat-view.mjs";
 import { TEAM, makeProject, startHub } from "./team-helpers.mjs";
 
@@ -192,4 +192,61 @@ test("the original SkyWake mark ships as a bundled square logo and is served wit
   assert.equal(hit.status, 200);
   assert.match(hit.headers["content-type"], /image\/svg\+xml/);
   assert.match(hit.text, /<title>SkyWake<\/title>/);
+});
+
+test("UP19-01: human avatar caches locally under /logo/human, clears cleanly, never scrapes without URL, and keeps SSRF guard", async (t) => {
+  const project = makeProject(t, { manifest: TEAM });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+
+  // Without an explicit logoSource, rememberLogo for human never hits the network.
+  let fetches = 0;
+  const noFetch = await rememberLogo(ctx, HUMAN, {
+    manifest: project.manifest(),
+    force: true,
+    fetchImpl: async () => {
+      fetches++;
+      throw new Error("should not fetch");
+    },
+  });
+  assert.equal(noFetch, null);
+  assert.equal(fetches, 0, "human without avatar URL never scrapes the web");
+
+  // Local /ui/ asset caches to .delegator/logos/human.svg and serves at /logo/human.
+  const { manifest } = changeTeam({ ...ctx, change: { human: { name: "Alex", logoSource: "/ui/mark.svg" } } });
+  assert.equal(needsTeamLogos(ctx, manifest), true);
+  const local = ensureLocalTeamLogos(ctx, manifest);
+  assert.ok(local.includes(HUMAN));
+  assert.equal(logoUrl(ctx, HUMAN), "/logo/human");
+  assert.ok(logoFile(ctx, HUMAN)?.endsWith("human.svg"));
+
+  const hub = await startHub(t, project);
+  const served = await hub.call("GET", "/logo/human");
+  assert.equal(served.status, 200);
+  assert.match(served.headers["content-type"], /image\/svg\+xml/);
+  assert.match(served.text, /<svg\b/);
+
+  // Clearing human logoSource removes the cached file.
+  await rememberLogos({ ...ctx, manifest: project.manifest() }, { human: { logoSource: "" } });
+  assert.equal(logoUrl(ctx, HUMAN), null);
+  assert.equal(logoFile(ctx, HUMAN), null);
+
+  // Explicit https:// avatar is fetched with SSRF check intact.
+  const saved = await rememberLogo(ctx, HUMAN, {
+    manifest: project.manifest(),
+    logoSource: "https://example.com/avatar.png",
+    force: true,
+    fetchImpl: site({ image: pngOf(128, 128) }),
+    resolve: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+  assert.equal(saved, "/logo/human");
+  assert.equal(clearLogo(ctx, HUMAN), true);
+  assert.equal(logoUrl(ctx, HUMAN), null);
+
+  const blocked = await rememberLogo(ctx, HUMAN, {
+    manifest: project.manifest(),
+    logoSource: "https://127.0.0.1/avatar.png",
+    force: true,
+    fetchImpl: site({ image: pngOf(128, 128) }),
+  });
+  assert.equal(blocked, null, "private IP avatar URL is still refused");
 });

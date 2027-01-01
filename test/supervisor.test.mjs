@@ -3050,3 +3050,64 @@ test("SW20-45 out: rests until reset day while silent, looks again once on a new
   assert.equal(readWakeRecord(p.ctx, "ada").state, "sent");
   assert.equal(readWakeRecord(p.ctx, "ada").until, null);
 });
+
+test("UP19-01: chat:'human' messages directed to an IDE remain wake-eligible and share handover/out visibility while private IDE chats stay private", async (t) => {
+  const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+  const t0 = Date.now() + 60_000;
+  noteWindow(p.ctx, { agent: "ada", session: "wb-1", turn: "idle", now: t0 - 30_000 });
+  noteWindow(p.ctx, { agent: "linus", session: "cl-1", turn: "working", now: t0 });
+
+  // A direct question from the human in the human room (`chat: "human"`) directed to Ada.
+  p.bus().publish({
+    sender: "human",
+    receiver: "ada",
+    role: "supervisor",
+    type: "human_input",
+    content: "@ada please summarize the status in the human room",
+    metadata: { chat: "human", to: ["ada"] },
+  });
+  // Plus a truly private 1-on-1 question in Ada's private chat that must never leak to Everyone.
+  p.say("human", "secret private token discussion", { chat: "ada", to: ["ada"] });
+
+  let failMode = "fail";
+  const engine = pretendEngine({
+    skywakeFly: async () =>
+      failMode === "fail"
+        ? { ok: false, sent: false, reason: "no_chat_box", detail: "Its chat box wasn't found", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true }
+        : { ok: false, sent: false, reason: "out", detail: "No balance available", until: null, way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", flew: false, windowOpen: true },
+  });
+
+  // Three failed tries on the chat:"human" question wake Ada, warn in chat:"human", and hand over to Linus without leaking the private IDE chat.
+  await pulseIdleAgents({ ...p.now(), now: t0, graceMs: 0, engine });
+  await pulseIdleAgents({ ...p.now(), now: t0 + 2 * 60_000, graceMs: 0, engine });
+  const third = await pulseIdleAgents({ ...p.now(), now: t0 + 5 * 60_000, graceMs: 0, engine });
+  assert.equal(third.warned.includes("ada"), true);
+
+  const warnings = p.said("warning");
+  assert.equal(warnings.length, 1);
+  assert.ok(["human", "everyone"].includes(warnings[0].metadata.chat), "warning posts in human room (or everyone until UP19-02 enables chat:'human' in chat.mjs)");
+  assert.doesNotMatch(warnings[0].content, /secret private token discussion/);
+
+  const moved = p.said("moved");
+  assert.equal(moved.length, 1, "owed answer in chat:'human' is handed over to the lead after 3 failed tries");
+  assert.equal(moved[0].receiver, "linus");
+  assert.ok(["human", "everyone"].includes(moved[0].metadata.chat));
+  assert.match(moved[0].content, /summarize the status in the human room/);
+  assert.doesNotMatch(moved[0].content, /secret private token discussion/);
+
+  // And when Ada goes out on a second chat:'human' question, out notice in Everyone includes it while still hiding the private IDE chat.
+  p.bus().publish({
+    sender: "human",
+    receiver: "ada",
+    role: "supervisor",
+    type: "human_input",
+    content: "@ada second human-room check",
+    metadata: { chat: "human", to: ["ada"] },
+  });
+  failMode = "out";
+  await pulseIdleAgents({ ...p.now(), now: t0 + 20 * 60_000, graceMs: 0, engine });
+  const outMsg = p.said("warning").find((m) => m.metadata?.out);
+  assert.ok(outMsg, "lead receives out notice");
+  assert.match(outMsg.content, /second human-room check/);
+  assert.doesNotMatch(outMsg.content, /secret private token discussion/, "private 1-on-1 IDE chat still never leaks");
+});

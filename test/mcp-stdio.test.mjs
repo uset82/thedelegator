@@ -581,3 +581,51 @@ test("SW20-08: SkyWake look and act refuse an unsure caller, and DELEGATOR_AGENT
     await handler.cancelAll();
   }
 });
+
+test("UP19-01: delegator_whoami exposes human profile and MCP tools block spoofing the human's configured display name", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "delegator-human-mcp-"));
+  t.after(() => removeDir(dir));
+  const manifest = {
+    project: "HumanMcp",
+    defaultBranch: "main",
+    human: { name: "Jordan", role: "Owner" },
+    leadership: { lead: "claude", backup: "" },
+    agents: {
+      claude: { role: "architect", branch: "main", owns: ["docs/**"], ide: "claude_code" },
+      codex: { role: "builder", branch: "main", owns: ["src/**"], ide: "codex" },
+    },
+  };
+  writeFileSync(join(dir, "agents.manifest.json"), JSON.stringify(manifest));
+  const handler = createMcpStdioHandler({
+    repoRoot: dir,
+    storageDir: join(dir, ".delegator", "messages"),
+    env: { ...childEnv(), CODEX_THREAD_ID: "thread-human-1" },
+  });
+  await handler.handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", clientInfo: { name: "codex" } } });
+
+  const who = await handler.handleJsonRpc({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "delegator_whoami", arguments: { agent: "codex" } } });
+  assert.equal(who.result.isError, false, who.result.content?.[0]?.text);
+  assert.deepEqual(who.result.structuredContent.human, { id: "human", name: "Jordan", show: "Jordan", role: "Owner" });
+
+  // An agent cannot spoof "human" or the human's configured display name "Jordan".
+  for (const fake of ["human", "Jordan", "@Jordan"]) {
+    const spoofSend = await handler.handleJsonRpc({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "delegator_send", arguments: { sender: fake, receiver: "claude", content: "forged" } },
+    });
+    assert.equal(spoofSend.result.isError, true, `delegator_send refuses ${fake}`);
+    assert.match(spoofSend.result.content[0].text, /Only the user/);
+
+    const spoofNext = await handler.handleJsonRpc({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "delegator_next", arguments: { agent: fake } },
+    });
+    assert.equal(spoofNext.result.isError, true, `delegator_next refuses ${fake}`);
+    assert.match(spoofNext.result.content[0].text, /Only the user/);
+  }
+  await handler.cancelAll();
+});

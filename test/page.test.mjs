@@ -833,3 +833,44 @@ test("SW20-08: a slow SkyWake status never holds GET /api/chat, and the open pag
     stopFollow();
   }
 });
+
+test("UP19-01: page-only human profile updates via /api/team and /api/team/logo expose human on /api/team, /api/chat, and /logo/human", async (t) => {
+  const { you, get, hub, project } = await open(t);
+
+  // Programs cannot mutate the human profile.
+  const refused = await hub.call("POST", "/api/team", { change: { human: { name: "Bot" } } }, { as: "program" });
+  assert.equal(refused.status, 403);
+  assert.equal(project.manifest().human, undefined);
+
+  // Page sets name, role, and local avatar via /api/team.
+  const saved = await you("/api/team", { change: { human: { name: "Maya", role: "Lead", logoSource: "/ui/mark.svg" } } });
+  assert.equal(saved.status, 200, saved.text);
+
+  const teamJson = (await get("/api/team")).json;
+  assert.equal(teamJson.human.name, "Maya");
+  assert.equal(teamJson.human.show, "Maya");
+  assert.equal(teamJson.human.role, "Lead");
+  assert.equal(teamJson.human.logo, "/logo/human");
+
+  const chatJson = (await get("/api/chat")).json;
+  assert.equal(chatJson.human.name, "Maya");
+  assert.equal(chatJson.human.logo, "/logo/human");
+  assert.equal(chatJson.team.human.show, "Maya");
+
+  const avatar = await get("/logo/human");
+  assert.equal(avatar.status, 200, avatar.text);
+  assert.match(avatar.headers["content-type"], /image\/svg\+xml/);
+
+  // /api/team/logo accepts human or the configured human name, and clears on empty url.
+  const cleared = await you("/api/team/logo", { name: "human", url: "" });
+  assert.equal(cleared.status, 200, cleared.text);
+  assert.equal(cleared.json.name, "human");
+  assert.equal(cleared.json.logo, null);
+  assert.equal((await get("/logo/human")).status, 404);
+
+  const refreshed = await you("/api/team/logo", { name: "Maya", url: "/ui/mark.svg" });
+  assert.equal(refreshed.status, 200, refreshed.text);
+  assert.equal(refreshed.json.name, "human");
+  assert.equal(refreshed.json.logo, "/logo/human");
+  assert.equal((await get("/logo/human")).status, 200);
+});
