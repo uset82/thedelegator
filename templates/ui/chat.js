@@ -465,7 +465,7 @@ async function send() {
   const chat = ui.section === "chats" ? ui.chat : "everyone";
   const ways = {
     say: () => ["/api/chat", { text: words, chat, files, askFirst, ...(ui.replyTo ? { replyTo: ui.replyTo.id } : {}), ...(plan.task ? { taskId: plan.task.id, to: plan.names } : {}) }],
-    answer: () => ["/api/chat", { text: words, chat, files, replyTo: plan.ask.id }],
+    answer: () => ["/api/chat", { text: words, chat, files, ...(askFirst ? { askFirst: true } : {}), replyTo: plan.ask.id }],
     task: () => ["/api/chat/task", { text: words, to: plan.names[0], files, askFirst }],
     changes: () => ["/api/chat/decide", { id: ui.mode.id, accept: false, text: words }],
     case: () => ["/api/chat/case", { case: plan.ask.case, text: words }],

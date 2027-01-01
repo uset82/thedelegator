@@ -289,6 +289,7 @@ test("CM-03: the + menu guards on v.can, sends paths only, and never previews SV
   assert.match(src, /lookForFiles\("", "image"\)/, "image search asks for images");
   assert.match(src, /const files = ui\.attachments\.map\(\(a\) => a\.path\)/, "the page sends only paths, never built attachment metadata");
   assert.match(src, /const askFirst = Boolean\(ui\.askFirst\)/, "askFirst is sent on chat and task posts");
+  assert.match(src, /answer: \(\) => \["\/api\/chat", \{ text: words, chat, files, \.\.\.\(askFirst \? \{ askFirst: true \} : \{\}\)[\s\S]*?\}\]/, "Ask me first survives an open question card");
   assert.match(src, /"approve-ask-first":/, "approve-ask-first is wired");
   assert.match(src, /"withdraw-ask-first":/, "withdraw-ask-first is wired");
   assert.match(src, /"cancel-ask-first":/, "cancel-ask-first is wired");

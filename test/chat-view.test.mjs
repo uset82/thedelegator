@@ -9,7 +9,7 @@ import { writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { markPhase } from "../lib/plans.mjs";
 import { acknowledgeAssignment, assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
-import { REASON_HELP, REASON_SAY, askFirstCardOf, chatView, findMessages, forYou, reasonHelpOf, taskStateFor, wakeAnswerOf } from "../lib/chat-view.mjs";
+import { REASON_HELP, REASON_SAY, askFirstCardOf, chatView, findMessages, forYou, pluginsOf, reasonHelpOf, taskStateFor, wakeAnswerOf } from "../lib/chat-view.mjs";
 import { cancelRequest, markChatRead, postMessage } from "../lib/chat.mjs";
 import { reportTask } from "../lib/guidance.mjs";
 import { situation } from "../lib/obligations.mjs";
@@ -1689,4 +1689,41 @@ test("CM-03: a real ask-first plan appears as the approval card in the view", (t
   const nodes = walk(askCard({ task: null }, v, [card], 0));
   assert.match(nodes.map((n) => n.textContent ?? "").join(" "), /Ada waits for your go-ahead/);
   assert.ok(nodes.some((n) => n.dataset?.act === "choose" && n.dataset?.ask === plan.id));
+});
+
+test("CM-03: an attached file named in metadata.files too renders once in the bubble", (t) => {
+  domStub();
+  const { say, view } = start(t);
+  const sent = say("human", "Look at this", { metadata: {
+    files: ["docs/cat.png", "lib/old.mjs"],
+    attachments: [{ id: "repo_a", name: "cat.png", path: "docs/cat.png", kind: "image", source: "repo", size: 1024, hash: "aa", previewUrl: "/api/chat/preview?path=docs%2Fcat.png" }],
+  } });
+  const ui = { section: "chats", chat: "everyone", activity: "all", find: () => [], newFrom: null, open: new Set(), shut: new Set() };
+  const article = walk(talk(ui, view())).find((n) => n.attributes?.id === sent.id);
+  assert.ok(article, "the message is drawn");
+  const labels = walk(article).filter((n) => /^chip(?: |$)/.test(String(n.attributes?.class ?? ""))).map((n) => n.textContent.trim());
+  assert.equal(labels.filter((x) => x === "cat.png").length, 1, "the attached image renders once, not twice");
+  assert.ok(labels.includes("lib/old.mjs"), "a legacy files-only path still renders");
+});
+
+test("CM-03: pluginsOf reads reaEngine.available and skywakeEngine.ready with wakeMode", () => {
+  const team = {
+    skywakeEngine: { ready: true },
+    members: [
+      { name: "ada", show: "Ada", connected: false, wakeMode: "skywake" },
+      { name: "linus", show: "Linus", connected: false, wakeMode: "off" },
+      { name: "grace", show: "Grace", connected: true, wakeMode: "off" },
+    ],
+  };
+  const conns = { ada: { ide: "ada", rea: null, delegator: null }, linus: { ide: "linus", rea: true, delegator: null }, grace: { ide: "grace", rea: null, delegator: true } };
+  assert.deepEqual(pluginsOf(team, conns, { available: true }), [
+    { name: "ada", show: "Ada", caps: ["REA", "SkyWake"] },
+    { name: "linus", show: "Linus", caps: ["REA"] },
+    { name: "grace", show: "Grace", caps: ["Hooks/MCP", "REA"] },
+  ]);
+  const quiet = { skywakeEngine: { ready: false }, members: [...team.members, { name: "nobody", show: "Nobody", connected: false, wakeMode: "off" }] };
+  const quietConns = { ada: { ide: "ada", rea: null, delegator: null }, linus: { ide: "linus", rea: null, delegator: null }, grace: { ide: "grace", rea: null, delegator: null } };
+  assert.deepEqual(pluginsOf(quiet, quietConns, null), [
+    { name: "grace", show: "Grace", caps: ["Hooks/MCP"] },
+  ], "members with no active connection are omitted");
 });

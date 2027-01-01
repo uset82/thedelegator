@@ -648,6 +648,8 @@ const attachmentChip = (a, removable = false) => {
     removable && h("button", { type: "button", act: "drop-file", data: { file: path }, "aria-label": `Take away: ${label}` }, icon("x")));
 };
 const attachments = (list) => list?.length > 0 && h("p", { class: "files" }, list.map((a) => attachmentChip(a)));
+/** POST /api/chat keeps legacy metadata.files alongside metadata.attachments; never draw the same path twice. */
+const unattachedFiles = (item) => (item.files ?? []).filter((f) => !(item.attachments ?? []).some((a) => a.path === f));
 const quote = (q) => q && h("a", { class: "quote", href: "#", act: "show", data: { id: q.id } }, h("b", null, q.by), " ", q.text);
 
 function yours(ui, v, item) {
@@ -659,7 +661,7 @@ function yours(ui, v, item) {
     item.label && h("p", { class: "over" }, `${item.label}${item.to.length ? ` for ${item.to.join(" and ")}` : ""}`),
     quote(item.quote),
     h("div", { class: "you-head" }, face(person, "small"), h("b", null, person.show), h("small", null, clock(item.at))),
-    h("div", { class: "bubble", title: full.format(new Date(item.at)) }, item.text ? words(ui, item.id, item.text) : verdict?.say, files(item.files), attachments(item.attachments)),
+    h("div", { class: "bubble", title: full.format(new Date(item.at)) }, item.text ? words(ui, item.id, item.text) : verdict?.say, files(unattachedFiles(item)), attachments(item.attachments)),
     verdict && item.text && h("p", { class: "under" }, state(verdict.accepted ? "done" : "needs-you"), verdict.say),
     states(ui, v, item),
   );
@@ -680,7 +682,7 @@ function theirs(ui, v, item, joined) {
       item.answered && h("p", { class: "under" }, state("done"), h("span", null, `You answered: ${item.answered}`)),
       item.verdict && h("p", { class: "fact" }, state(item.verdict.accepted ? "done" : "needs-you"), h("span", null, item.verdict.say)),
       checked(ui, item),
-      files(item.files),
+      files(unattachedFiles(item)),
       attachments(item.attachments),
       delivery(ui, item),
       states(ui, v, item),
