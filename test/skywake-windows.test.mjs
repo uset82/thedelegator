@@ -14,6 +14,14 @@ import { pathToFileURL } from "node:url";
 import readline from "node:readline";
 import test from "node:test";
 import { helper, status, system } from "../lib/skywake/windows/index.mjs";
+import { pointerFor } from "../lib/skywake/pointer.mjs";
+
+test("FS-00: only wake pointers opt out of mandatory visibility", () => {
+  const normal = pointerFor({ agent: "test", label: "Test" });
+  assert.equal(normal.mustSee, true);
+  assert.equal(pointerFor({ label: "Wake", waking: true }).mustSee, false);
+  assert.deepEqual([normal.msMin, normal.msMax, normal.msPerPx], [300, 450, 0.2]);
+});
 
 test("SW20-01 windows: exports exactly system, status and helper; helper starts nothing", () => {
   assert.equal(system, "windows");
@@ -1349,17 +1357,24 @@ $form.Text = 'SW20 Args Form'
         assert.equal(r.value, text, `${way} ${i} exact`);
       }
     }
+    const wakePointer = pointerFor({ label: "Wake", waking: true });
+    const blocked = await h.call({ mode: "step", window: win.window, do: "click",
+      control: { id: box.id, role: box.role, name: box.name, place: box.place },
+      ways: ["direct"], times: 1, quietMs: 1, waitQuietMs: 8000, pointer: pointerFor({ label: "Test" }) }, 25000);
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.detail, /Pointer not visible/);
     const click = await h.call({ mode: "step", window: win.window, do: "click",
       control: { id: box.id, role: box.role, name: box.name, place: box.place },
-      ways: ["direct"], times: 1, quietMs: 1, waitQuietMs: 8000, from: null, pointer: null, stop: null, timeoutMs: 15000 }, 25000);
+      ways: ["direct"], times: 1, quietMs: 1, waitQuietMs: 8000, from: null, pointer: wakePointer, stop: null, timeoutMs: 15000 }, 25000);
     assert.equal(click.ok, true, `${click.reason} ${click.detail}`);
+    assert.equal(click.flew, false);
     assert.equal(click.did, true, click.detail);
     assert.equal(click.value, "on");
     const afterOn = await h.call({ mode: "look", window: win.window, most: 50, hidden: false, picture: null });
     assert.equal((afterOn.controls ?? []).find((c) => c.role === "check" && c.name === "I was here")?.value, "on");
     const off = await h.call({ mode: "step", window: win.window, do: "click",
       control: { id: box.id, role: box.role, name: box.name, place: box.place },
-      ways: ["direct"], times: 1, quietMs: 1, waitQuietMs: 8000, from: null, pointer: null, stop: null, timeoutMs: 15000 }, 25000);
+      ways: ["direct"], times: 1, quietMs: 1, waitQuietMs: 8000, from: null, pointer: wakePointer, stop: null, timeoutMs: 15000 }, 25000);
     assert.equal(off.ok, true, `${off.reason} ${off.detail}`);
     assert.equal(off.did, true, off.detail);
     assert.equal(off.value, "off");
@@ -2656,7 +2671,7 @@ public class C { [DllImport("user32.dll")] public static extern bool PostMessage
 test("Windows refuses a click after a failed pointer flight", () => {
   const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8");
   const step = cs.slice(cs.indexOf("PointerFlight pf = pointer.Fly"), cs.indexOf("StepResult chosen = null, lastAtt"));
-  assert.match(step, /if \(doWhat == "click" && !flew\) return Fail/);
+  assert.match(step, /if \(doWhat == "click" && !flew && Flag\(pointerSpec, "mustSee", true\)\) return Fail/);
 });
 
 test("Windows pointer is visible above its target without taking focus", {
@@ -2666,13 +2681,14 @@ test("Windows pointer is visible above its target without taking focus", {
     "Add-Type -AssemblyName Accessibility,UIAutomationClient,UIAutomationTypes,System.Windows.Forms",
     "Add-Type -Path './lib/skywake/windows/skywake.cs' -ReferencedAssemblies System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll,Accessibility,UIAutomationClient,UIAutomationTypes,WindowsBase",
     "$form = New-Object Windows.Forms.Form",
-    "$form.Text = 'SkyWake pointer test'",
+    "$form.Text = 'SkyWake pointer test'; $form.StartPosition = 'Manual'; $form.Location = New-Object Drawing.Point(80,80)",
     "$form.Show()",
     "[Windows.Forms.Application]::DoEvents()",
     "$pointer = New-Object SkyWake.PointerHost",
     "try {",
     "$target = $form.Handle",
-    "$flight = $pointer.Fly($target,$null,[int[]]@(($form.Left+150),($form.Top+100)),[SkyWake.Json]::Parse('{\"label\":\"Test\"}'))",
+    "$flight = $pointer.Fly($target,$null,[int[]]@(($form.Left+150),($form.Top+100)),[SkyWake.Json]::Parse('{\"label\":\"Test\",\"msMin\":381,\"msMax\":400,\"msPerPx\":0}'))",
+    "if ($pointer.GetType().GetField('durationMs','Instance,NonPublic').GetValue($pointer) -ne 381) { throw 'Pointer timing ignored' }",
     "$overlay = $pointer.GetType().GetField('hwnd','Instance,NonPublic').GetValue($pointer)",
     "$native = $pointer.GetType().Assembly.GetType('SkyWake.Native')",
     "if (!$flight.flew -or !$native::IsWindowVisible($overlay) -or $native::GetWindow($target,3) -ne $overlay -or $native::GetForegroundWindow() -eq $overlay) { throw 'Invisible or misplaced pointer' }",

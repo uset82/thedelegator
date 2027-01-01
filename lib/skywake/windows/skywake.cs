@@ -3774,7 +3774,7 @@ namespace SkyWake
         PointerFlight pf = pointer.Fly(hwnd, from, dest, pointerSpec);
         flew = pf.flew; flownAt = pf.at;
       }
-      if (doWhat == "click" && !flew) return Fail(id, "failed", "Pointer not visible. No click sent.");
+      if (doWhat == "click" && !flew && Flag(pointerSpec, "mustSee", true)) return Fail(id, "failed", "Pointer not visible. No click sent.");
       if (doWhat == "fly")
       {
         Dictionary<string, object> a = Ok(id, "Pointer flown");
@@ -4265,9 +4265,12 @@ namespace SkyWake
         else from = dest;
         int dx = dest[0] - from[0], dy = dest[1] - from[1];
         double dist = Math.Sqrt(dx * dx + dy * dy);
-        double perPx = 0.20;
-        int msMin = 300, msMax = 450;
-        durationMs = Math.Max(1, Math.Min(msMax, (int)(msMin + dist * perPx)));
+        int msMin = Math.Max(1, Math.Min(5000, SpecInt("msMin", 300)));
+        int msMax = Math.Max(msMin, Math.Min(5000, SpecInt("msMax", 450)));
+        double perPx;
+        if (!double.TryParse(SpecStr("msPerPx", "0.20"), NumberStyles.Float, CultureInfo.InvariantCulture, out perPx)
+            || double.IsNaN(perPx) || double.IsInfinity(perPx) || perPx < 0) perPx = 0.20;
+        durationMs = (int)Math.Min(msMax, msMin + dist * perPx);
         if (!animations) durationMs = 1;
         targetOrigin = haveTr ? new int[] { tr.Left, tr.Top } : new int[] { 0, 0 };
         start = DateTime.UtcNow;
