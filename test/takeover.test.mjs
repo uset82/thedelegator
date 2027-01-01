@@ -20,7 +20,7 @@ import { readReceipts } from "../lib/receipts.mjs";
 import { strayFiles, superviseOnce } from "../lib/supervisor.mjs";
 import { closeProposal, readProposal, undoTeamChange } from "../lib/team.mjs";
 import { createTeamCommands } from "../lib/team-cli.mjs";
-import { TEAM, cli, fakeClock, git, makeProject, records, startHub } from "./team-helpers.mjs";
+import { TEAM, cli, fakeClock, git, makeProject, readyPlans, records, startHub } from "./team-helpers.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const team = (extra = {}) => ({ ...structuredClone(TEAM), shared: { owner: "ada", paths: ["package.json"] }, ...extra });
@@ -29,6 +29,7 @@ const WISH = { taskId: "T1", toAgent: "linus", lanes: ["pages/**"] };
 /** Ada works on T1 and hasn't committed all of it, unless she is `quiet`. Linus and Grace have nothing to do. */
 async function start(t, { manifest = team(), quiet = false } = {}) {
   const project = makeProject(t, { manifest, repo: true, files: { "pages/login.js": "old\n", "package.json": "{}\n" } });
+  readyPlans(project, manifest);
   const where = { repoRoot: project.root, storageDir: project.storageDir };
   const ide = createMcpStdioHandler({ ...where, manifest });
   const call = (tool, args) => ide.callTool(tool, args);

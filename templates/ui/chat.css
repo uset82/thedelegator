@@ -497,6 +497,49 @@ small {
 .folder .turns {
   color: var(--muted);
 }
+
+/* The Project Blueprint folder on Tasks: one document per card, preview behind a toggle. */
+.blueprint-doc {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--card);
+  margin-top: 8px;
+}
+.blueprint-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-row);
+  background: transparent;
+  color: var(--text);
+  font: var(--row);
+  font-weight: var(--medium);
+  cursor: pointer;
+  text-align: left;
+}
+.blueprint-head:hover {
+  background: var(--soft);
+}
+.blueprint-head .turns {
+  margin-left: auto;
+  color: var(--muted);
+}
+.blueprint-preview {
+  white-space: pre-wrap;
+  font: var(--code);
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--card);
+  max-height: 420px;
+  overflow: auto;
+}
 .row {
   width: 100%;
   min-height: 36px;
@@ -684,6 +727,19 @@ small {
   flex-direction: column;
   align-items: flex-end;
   gap: 5px;
+}
+.you-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 4px;
+  font: var(--note);
+}
+.you-head b {
+  font-weight: var(--bold);
+}
+.you-head small {
+  color: var(--muted);
 }
 .bubble {
   max-width: 84%;
@@ -1524,6 +1580,12 @@ option {
 }
 .member-state .is-hooks { color: var(--stopped); }
 .member-state .is-setup { color: var(--working); }
+.member-tags {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .member .turns {
   grid-column: 5;
   color: var(--muted);
@@ -1532,6 +1594,157 @@ option {
   padding: 10px 14px 18px 58px;
   display: grid;
   gap: 14px;
+}
+.wake-controls {
+  display: grid;
+  gap: 8px;
+}
+.wake-last,
+.wake-flight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font: var(--note);
+  color: var(--muted);
+}
+.wake-help {
+  font: var(--note);
+  color: var(--muted);
+}
+.member-name .wake-answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  color: var(--muted);
+}
+.wake-answer.is-needs-you,
+.wake-control-answer.is-needs-you {
+  color: var(--needs-you);
+}
+.member-name .wake-answer-help {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  color: var(--needs-you);
+}
+.wake-control-answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  font: var(--note);
+  color: var(--muted);
+}
+/* The original SkyWake mark: on the SkyWake card and beside a last wake whose pointer flew. */
+.wake-mark {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: block;
+}
+.wake-mark.skywake-mark {
+  width: 26px;
+  height: 26px;
+}
+.wake-last .wake-mark {
+  width: 14px;
+  height: 14px;
+}
+.skywake-head {
+  align-items: center;
+  margin: 0;
+}
+.skywake-head b {
+  font: var(--row);
+  font-weight: var(--bold);
+}
+.skywake-body {
+  display: grid;
+  gap: 8px;
+}
+.skywake-state {
+  margin: 0;
+  font: var(--row);
+  font-weight: var(--bold);
+  color: var(--text);
+}
+.skywake-say {
+  margin: 0;
+  font: var(--note);
+  color: var(--muted);
+}
+.skywake-missing-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.skywake-missing {
+  display: grid;
+  gap: 4px;
+  font: var(--row);
+}
+.skywake-missing-say {
+  color: var(--text);
+}
+.skywake-flights {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.skywake-flights-title {
+  margin: 0;
+  font: var(--row);
+}
+.flight-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.flight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  font: var(--row);
+}
+.flight-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: var(--medium);
+  color: var(--text);
+}
+.flight-arrow {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: block;
+}
+.flight-why {
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.flight-since {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: var(--note);
+  color: var(--muted);
+}
+.flight .button {
+  margin-left: auto;
 }
 .how {
   display: grid;
@@ -1586,6 +1799,7 @@ option {
   color: var(--muted);
 }
 .plan-card {
+  min-width: 0;
   display: grid;
   gap: 8px;
   padding: 14px;
@@ -1599,6 +1813,284 @@ option {
   gap: 8px;
   font: var(--row);
   font-weight: var(--bold);
+}
+/* A parallel track's plans and prompts on the Tasks page. */
+.track-plans {
+  display: grid;
+  gap: 10px;
+}
+.track-plans-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.track-plans-head .plans-each {
+  color: var(--text);
+}
+
+/* Execution thermometer card on the Tasks Main Plan card. */
+.thermometer-card {
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+}
+.thermometer-head {
+  font: var(--row);
+  font-weight: var(--bold);
+  color: var(--text);
+  margin: 0;
+}
+.thermometer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.thermometer-label {
+  min-width: 0;
+  flex: 1;
+  font: var(--row);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thermometer-bar {
+  width: 140px;
+  height: 10px;
+  flex: none;
+  border-radius: var(--r-chip);
+  background: var(--soft);
+  border: 0;
+  color: var(--working);
+  appearance: none;
+  -webkit-appearance: none;
+}
+.thermometer-bar::-webkit-progress-bar {
+  background: var(--soft);
+  border-radius: var(--r-chip);
+}
+.thermometer-bar::-webkit-progress-value {
+  background: var(--working);
+  border-radius: var(--r-chip);
+}
+.thermometer-bar::-moz-progress-bar {
+  background: var(--working);
+  border-radius: var(--r-chip);
+}
+.thermometer-bar--thin {
+  height: 6px;
+}
+.thermometer-bar.is-done {
+  color: var(--done);
+}
+.thermometer-bar.is-done::-webkit-progress-value {
+  background: var(--done);
+}
+.thermometer-bar.is-done::-moz-progress-bar {
+  background: var(--done);
+}
+.thermometer-percent {
+  min-width: 32px;
+  flex: none;
+  font: var(--note);
+  font-weight: var(--medium);
+  color: var(--muted);
+  text-align: right;
+}
+.thermometer-caption {
+  font: var(--note);
+  color: var(--muted);
+}
+.phase-timeline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.phase-segment {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: var(--r-chip);
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+.phase-segment.is-done {
+  background: var(--done);
+  border-color: var(--done);
+}
+.phase-segment.is-waiting {
+  background: var(--soft);
+}
+.thermometer-note {
+  font: var(--note);
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+.per-ide-thermometers {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.per-ide-row {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: var(--row);
+  color: var(--text);
+}
+.per-ide-name {
+  flex: none;
+  font-weight: var(--medium);
+  white-space: nowrap;
+}
+.per-ide-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.per-ide-phase {
+  min-width: 0;
+  flex: 1;
+  font: var(--note);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.per-ide-last {
+  flex: none;
+  font: var(--note);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.thermometer-estimate {
+  font: var(--note);
+  color: var(--muted);
+  margin: 0;
+}
+
+/* Second Leader availability and active parallel tracks. */
+.badge.availability-badge.is-done {
+  color: var(--done);
+  background: var(--added);
+}
+.badge.availability-badge.is-waiting {
+  color: var(--needs-you);
+  background: var(--removed);
+}
+.parallel-tracks,
+.home-tracks {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+.track-card {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+}
+.track-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.track-head h3 {
+  margin: 0;
+  font: var(--row);
+  font-weight: var(--bold);
+}
+.track-thermometers {
+  display: grid;
+  gap: 6px;
+}
+
+/* Personal-plan Done celebration: green badge and one short CSS confetti burst. */
+.badge.done-badge {
+  color: var(--done);
+  background: var(--added);
+}
+.plan-card,
+.per-ide-row,
+.home-ide {
+  position: relative;
+}
+.done-burst {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+.done-burst-piece {
+  position: absolute;
+  left: -2px;
+  top: -2px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--r-chip);
+  background: var(--done);
+  opacity: 0;
+  animation: done-burst-1 700ms ease-out forwards;
+}
+.done-burst-piece--2 { background: var(--working); animation-name: done-burst-2; }
+.done-burst-piece--3 { background: var(--focus); animation-name: done-burst-3; }
+.done-burst-piece--4 { background: var(--needs-you); animation-name: done-burst-4; }
+.done-burst-piece--5 { background: var(--done); animation-name: done-burst-5; }
+.done-burst-piece--6 { background: var(--working); animation-name: done-burst-6; }
+.done-burst-piece--7 { background: var(--focus); animation-name: done-burst-7; }
+.done-burst-piece--8 { background: var(--done); animation-name: done-burst-8; }
+@keyframes done-burst-1 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(0, -30px) rotate(120deg); opacity: 0; }
+}
+@keyframes done-burst-2 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(20px, -22px) rotate(180deg); opacity: 0; }
+}
+@keyframes done-burst-3 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(30px, 0) rotate(240deg); opacity: 0; }
+}
+@keyframes done-burst-4 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(20px, 22px) rotate(300deg); opacity: 0; }
+}
+@keyframes done-burst-5 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(0, 30px) rotate(360deg); opacity: 0; }
+}
+@keyframes done-burst-6 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(-20px, 22px) rotate(200deg); opacity: 0; }
+}
+@keyframes done-burst-7 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(-30px, 0) rotate(260deg); opacity: 0; }
+}
+@keyframes done-burst-8 {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(-20px, -22px) rotate(320deg); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .done-burst { display: none; }
 }
 .plan-title {
   font: var(--message);
@@ -2033,6 +2525,13 @@ a.home-ide:hover {
   }
 }
 @media (max-width: 560px) {
+  .per-ide-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .per-ide-status .thermometer-bar {
+    width: 80px;
+  }
   body {
     grid-template-columns: minmax(0, 1fr);
     padding: 0;
@@ -2112,6 +2611,12 @@ a.home-ide:hover {
   }
   .member .turns {
     grid-column: 4;
+  }
+  .member .badge:has(+ .availability-badge) {
+    align-self: start;
+  }
+  .member .badge + .availability-badge {
+    align-self: end;
   }
   .member-state {
     grid-column: 2;

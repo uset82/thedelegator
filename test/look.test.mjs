@@ -36,7 +36,7 @@ test("no emoji: icons are drawn, and words say what they mean", () => {
 
 test("no gradients, no blur, no capitals made by the style sheet", () => {
   for (const name of [...SHEETS, "theme.css"]) assert.doesNotMatch(css(name), /gradient\(|backdrop-filter|text-shadow|text-transform|font-variant:\s*small-caps|@import|url\((?!"fonts\/)/, name);
-  for (const name of ["mark.svg", "icons.svg"]) assert.doesNotMatch(text(name), /gradient|filter/i, name);
+  for (const name of ["mark.svg", "icons.svg", "logos/skywake.svg"]) assert.doesNotMatch(text(name), /gradient|filter/i, name);
 });
 
 test("colours, text sizes and corners only by their names", () => {
@@ -87,6 +87,10 @@ test("every icon and logo that is used is there", () => {
   assert.ok(used.length > 30);
   assert.deepEqual([...new Set(used)].filter((n) => !there.has(n)), []);
   for (const ide of ["claude_code", "codex", "antigravity", "cursor", "zcode", "workbuddy", "dsh"]) assert.ok(existsSync(join(UI, "logos", `${ide}.svg`)), ide);
+  // Every bundled logo the page points at is there, including the original SkyWake mark.
+  const localLogos = [...SCRIPTS, ...PAGES].flatMap((name) => [...text(name).matchAll(/\/ui\/logos\/([\w-]+)\.svg/g)].map((m) => m[1]));
+  assert.ok(localLogos.includes("skywake"), "the SkyWake mark is referenced from the page scripts");
+  for (const id of new Set(localLogos)) assert.ok(existsSync(join(UI, "logos", `${id}.svg`)), `/ui/logos/${id}.svg`);
 });
 
 test("what an IDE or a web page wrote never becomes part of the page", () => {
@@ -132,4 +136,143 @@ test("every text can be read on every surface, in light and in dark", () => {
     }
     assert.ok(contrast("on-strong", "strong", dark) >= 4.5);
   }
+});
+
+test("the Wake-up copy stays plain words and lists the three choices", () => {
+  const src = text("chat-screens.js");
+  const help = /export const WAKE_HELP = "([^"]+)"/.exec(src)?.[1];
+  assert.ok(help, "WAKE_HELP is there");
+  assert.equal(help, "SkyWake writes one line into its chat. Code only never touches a window. Manual only: nobody wakes it.");
+  assert.doesNotMatch(help, /<|`|\*|#|https?:/, "helper copy is plain text, not markup or a link");
+  assert.match(src, /pick\("wakeMode", m\.wakeMode \?\? "skywake"/, "the Wake-up selector defaults to skywake");
+  for (const [value, label] of [["skywake", "SkyWake"], ["pure-code", "Code only"], ["off", "Manual only"]]) {
+    assert.match(src, new RegExp(`\\["${value}", "${label}"\\]`), `${value} is named ${label}`);
+  }
+  assert.doesNotMatch(src, /Pure code \+ SkyWake window fallback|Auto-wake is on by default/);
+});
+
+test("SkyWake 2.0 card and IDE controls show the original SkyWake mark and keep the alert icon", () => {
+  const src = text("chat-screens.js");
+  for (const words of [
+    "SkyWake 2.0",
+    "Every IDE has its own pointer for jobs outside its window. Your mouse and keyboard stay yours.",
+    "Can't fly yet",
+    "This page runs older code than the project folder. Restart it to use the new SkyWake.",
+    "In the air now",
+    "Own SkyWake",
+    "May work in other programs on its own. Risky steps ask you first.",
+    "Stays inside its own window.",
+    "What it sees goes to this IDE's AI provider.",
+    "Wake now",
+    "Show me",
+    "Flying...",
+    "Stop all",
+  ]) assert.ok(src.includes(words), words);
+  assert.match(src, /`Ready on \$\{engine\.systemLabel\}`/, "ready names the system");
+  assert.match(src, /chat --port=\$\{port\} --replace/, "the old hub restart names this page's port");
+  assert.match(src, /WAKE_MARK_SRC = "\/ui\/logos\/skywake\.svg"/, "the SkyWake card points at the bundled original mark");
+  assert.match(src, /wakeMark\("skywake-mark"\)/, "the SkyWake card shows the mark in place of the monitor icon");
+  assert.match(src, /!ok && icon\("alert-circle", "is-needs-you"\)/, "something missing still shows the alert icon");
+  assert.ok(text("icons.svg").includes('id="alert-circle"'), "alert-circle");
+  assert.doesNotMatch(src, /icon\("device-desktop"/, "the generic desktop monitor icon is replaced");
+  assert.match(src, /m\.lastWake\?\.pointerFlown === true && wakeMark\("wake-last-mark"\)/, "the SkyWake mark stands beside a last wake only when the pointer flew");
+  assert.doesNotMatch(src, /skywake-mouse|mouse-fly/i, "no mouse art on the Team screen");
+});
+
+test("the word Opensky is gone from every text the page shows", () => {
+  for (const name of [...PAGES, ...SCRIPTS, ...SHEETS]) assert.doesNotMatch(text(name), /Opensky/, name);
+});
+
+test("the page sends the SkyWake requests the agreement names", () => {
+  const src = text("chat.js");
+  assert.match(src, /"stop-flight": \(\{ flight \}\) => act\("\/api\/chat\/skywake", \{ stop: flight \}/);
+  assert.match(src, /"stop-all-flights": \(\) => act\("\/api\/chat\/skywake", \{ stop: "all" \}/);
+  assert.match(src, /"skywake-own": \(el\) => act\("\/api\/chat\/skywake", \{ agent: el\.dataset\.agent, on: el\.checked \}/);
+  assert.match(src, /wake: \(\{ agent \}\) => flyWake\(agent, \{ agent \}\)/);
+  assert.match(src, /demo: \(\{ agent \}\) => flyWake\(agent, \{ agent, demo: true \}\)/);
+  assert.match(src, /await act\("\/api\/chat\/wake", body, \{/);
+  assert.doesNotMatch(src, /via Opensky/, "the toast never names Opensky");
+});
+
+test("the SkyWake card and flight lines do not move on their own", () => {
+  const sheet = css("chat.css");
+  for (const selector of [".skywake-flights {", ".flight {", ".flight-arrow {", ".wake-last,", ".wake-flight {"]) {
+    const at = sheet.indexOf(selector);
+    assert.ok(at >= 0, selector);
+    const block = sheet.slice(at, sheet.indexOf("}", at));
+    assert.doesNotMatch(block, /animation|transition/, selector);
+  }
+});
+
+test("the SkyWake logo is an original mark, not borrowed brand art", () => {
+  const logo = text("logos/skywake.svg");
+  assert.match(logo, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 24 24"/, "a square 24 viewBox mark");
+  assert.match(logo, /<title>SkyWake<\/title>/);
+  assert.match(logo, /fill="#F7B844"/, "the sun is drawn in the mark's own amber");
+  assert.doesNotMatch(logo, /gradient|filter|script|onload|href="http|url\(/i, "no gradients, filters, scripts or outside links");
+  assert.ok(Buffer.byteLength(logo) < 1200, "small enough to ship with the page");
+  assert.doesNotMatch(logo, /chatgpt|openai|grok|xai|opensky|nimwing|anthropic|claude/i, "does not copy another product's logo");
+});
+
+test("ticking a phase on a parallel track sends its track id", () => {
+  const src = text("chat.js");
+  assert.match(src, /"toggle-phase": \(\{ plan, phase, done, track \}\) => act\("\/api\/chat\/phase", \{ plan, phase, done: done === "true", \.\.\.\(track \? \{ track \} : \{\}\) \}\)/);
+  const screens = text("chat-screens.js");
+  assert.match(screens, /const onTrack = track && track !== "main" \? \{ track \} : \{\};/);
+  assert.match(screens, /trackPlans\(ui, v\)/);
+});
+
+test("the wake line wraps in a narrow window, while the job line stays as it is", () => {
+  const src = css("chat.css");
+  const block = (selector) => new RegExp(`${selector.replaceAll(".", "\\.")} \\{([^}]*)\\}`).exec(src)?.[1] ?? "";
+  for (const selector of [".member-name .wake-answer", ".member-name .wake-answer-help"]) {
+    const rule = block(selector);
+    assert.match(rule, /white-space: normal;/, `${selector} wraps onto a second line`);
+    assert.match(rule, /overflow: visible;/, `${selector} is not clipped`);
+    assert.match(rule, /text-overflow: clip;/, `${selector} has no ellipsis`);
+  }
+  assert.doesNotMatch(src, /^\.wake-answer(?:-help)? \{/m, "the selectors beat .member-name small");
+  const job = /\.member-name small,\s*\.member-state \{([^}]*)\}/.exec(src)?.[1] ?? "";
+  assert.match(job, /white-space: nowrap;/, "the job line above stays as it is");
+});
+
+test("Make it a task in the human room requires picking an IDE, and an empty role still shows You", () => {
+  const src = text("chat.js");
+  assert.match(src, /ui\.chat !== "everyone" && ui\.chat !== "human" && ui\.section === "chats"/, "the human room never auto-assigns a task to human");
+  assert.match(src, /v\.human\?\.role \|\| "You"/, "an empty role falls back to You in the name list");
+  assert.match(src, /problem: who \? null : "Pick who gets the task"/, "without a chosen IDE the task cannot be sent");
+});
+
+test("UE-02: one Everyone room, #chat/human alias, no card hijack, and explicit Reply", () => {
+  const chat = text("chat.js");
+  const draw = chat.match(/function drawBox\(\) \{[\s\S]*?\n\}/)?.[0] ?? "";
+  assert.match(draw, /const privateChat = isPrivateChat\(\);/, "drawBox resolves its own chat scope");
+  assert.match(draw, /privateChat \? ask\?\.hint \?\?/, "only private chats show the pending question hint");
+  assert.match(chat, /if \(a\.kind === "case"\) \{\s*ui\.mode = \{ how: "case", ask: a,/);
+  assert.match(chat, /case: \(\) => \["\/api\/chat\/case", \{ case: plan\.ask\.case, text: words \}\]/);
+  assert.match(chat, /what === "human" \? "everyone"/, "#chat/human redirects to Everyone");
+  assert.match(chat, /ui\.chat !== "everyone" && ui\.chat !== "human" && ui\.section === "chats"/, "auto-assigned tasks never pick the human room");
+  assert.match(chat, /"reply-ask": \(\{ ask: id \}\)/, "the explicit Reply button on an ask card is wired");
+  assert.match(chat, /ask\?\.kind === "case" && ask\.about\.length && !named\.length && !said\.all && privateChat/, "open case cards do not hijack plain Everyone lines");
+  assert.match(chat, /includes\(ask\?\.kind\) && privateChat \? ask\.from : null/, "open question cards do not hijack plain Everyone lines");
+
+  const screens = text("chat-screens.js");
+  assert.match(screens, /const \[everyone, \.\.\.ides\] = v\.chats;/, "the chat list has one Everyone room and no second You room");
+  assert.match(screens, /if \(plan\.room\) return \[face\(\{ ide: "all" \}, "small"\), h\("span", null, "Everyone"\), missing\]/, "plan.room footer says Everyone only");
+  assert.doesNotMatch(screens, /chat\.id === "human"/, "no leftover human room header");
+});
+
+test("the human has the Tabler user icon and a named face in the chat", () => {
+  assert.match(text("icons.svg"), /<symbol id="user" viewBox="0 0 24 24">/, "the user icon is shipped");
+  assert.match(text("chat-dom.js"), /icon\("user"\)/, "the human face uses it");
+  assert.match(text("chat-screens.js"), /class: "you-head"/, "your own words show your face and name");
+  assert.match(text("chat-screens.js"), /data-submit": "save-human"/, "Team has a page-only Human profile form");
+  assert.match(text("home.js"), /face\(\{ ide: "human"/, "Home flow shows the human face");
+});
+
+test("on a narrow window the role badge and the availability badge do not overlap", () => {
+  const src = css("chat.css");
+  const media = /@media \(max-width: 560px\) \{([\s\S]*?)\n\}/.exec(src)?.[1] ?? "";
+  assert.match(media, /\.member \.badge:has\(\+ \.availability-badge\) \{\s*align-self: start;/);
+  assert.match(media, /\.member \.badge \+ \.availability-badge \{\s*align-self: end;/);
 });

@@ -5,23 +5,29 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { postMessage } from "../lib/chat.mjs";
 import { allow } from "../lib/guidance.mjs";
 import { mailMarks, readUnreadForAgent, waitForNewMessages } from "../lib/mail-state.mjs";
-import { situation, waitsFor } from "../lib/obligations.mjs";
+import { closeoutFor, continuePhaseFor, newsFor, plansFor, requestStates, situation, waitsFor } from "../lib/obligations.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
+import { loadPlans, markPhase, writePlan } from "../lib/plans.mjs";
+import { recordReceipt } from "../lib/receipts.mjs";
 import { markSeen, noteWindow, presenceOf, seenAt } from "../lib/presence.mjs";
 import { cliCommand } from "../lib/prompts.mjs";
 import { createSupervisionCommands } from "../lib/supervision-cli.mjs";
 import { rememberTeam } from "../lib/team.mjs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { eventually } from "./helpers.mjs";
-import { TEAM, cli, fakeClock, makeProject, startHub } from "./team-helpers.mjs";
+import { TEAM, cli, fakeClock, git, makeProject, readyPlans, startHub } from "./team-helpers.mjs";
 
 function setup(t, { mode = "guide", lead = "linus", supervision = {} } = {}) {
   const manifest = { ...structuredClone(TEAM), leadership: { lead }, supervision: { mode, ...supervision } };
   const project = makeProject(t, { manifest, files: { "docs/plan.md": "# plan\n" } });
   const ctx = { repoRoot: project.root, storageDir: project.storageDir };
   rememberTeam(ctx);
+  readyPlans(project, manifest);
   const server = () => createMcpStdioHandler({ ...ctx, manifest: project.manifest() });
   const one = server();
   return { ...project, ctx, server, call: one.callTool, handler: one, say: (from, text, more = {}) => postMessage({ ...ctx, manifest: project.manifest(), bus: project.bus() }, { from, text, ...more }) };
@@ -196,6 +202,18 @@ test("a delegator that isn't there yet doesn't make a closed one look disobedien
   assert.deepEqual(kinds, ["moved"], "it moved to Linus, and nobody was held");
 });
 
+test("the asker takes a question back, and the asked IDE owes nothing any more", async (t) => {
+  const p = setup(t);
+  const q = p.say("ada", "@grace which page comes first?", { type: "question" });
+  const before = await p.call("delegator_next", { agent: "grace" });
+  assert.equal(before.step.kind, "answer");
+  p.say("ada", "No answer is needed any more.", { to: "all", asks: false, resolves: [q.id] });
+  const after = await p.call("delegator_next", { agent: "grace" });
+  assert.notEqual(after.step?.kind, "answer");
+  const s = situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+  assert.equal(s.duties.filter((d) => d.kind === "answer" && d.messageId === q.id).length, 0);
+});
+
 test("next lists an unanswered outgoing question instead of only saying nothing waits", async (t) => {
   const p = setup(t);
   const q = p.say("ada", "@linus which login do we keep?", { type: "question" });
@@ -266,4 +284,178 @@ test("mail-state wait can be cancelled, survives a restart, and keeps two consum
   const replay = await waitForNewMessages(p.storageDir, p.root, "grace", { timeoutSec: 1, peek: true });
   assert.equal(replay.timedOut, true);
   assert.deepEqual(replay.messages, []);
+});
+
+test("the lead stays on closeout while accepted work is not integrated", async (t) => {
+  const manifest = { ...structuredClone(TEAM), leadership: { lead: "linus" } };
+  const project = makeProject(t, { manifest, repo: true });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  rememberTeam(ctx);
+  git(project.root, "checkout", "-qb", "feat/ada");
+  project.write("pages/done.txt", "done\n");
+  git(project.root, "add", "pages/done.txt");
+  git(project.root, "commit", "-qm", "ada work");
+  const sha = git(project.root, "rev-parse", "HEAD");
+  assignTask({ ...ctx, sender: "linus", receiver: "ada", taskId: "T9", content: "Finish the page" });
+  deliverAssignment({ ...ctx, agent: "ada", taskId: "T9", sha, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, sender: "linus", taskId: "T9", agent: "ada", verdict: "accepted", content: "Looks right." });
+
+  const call = createMcpStdioHandler({ ...ctx }).callTool;
+  const lead = await call("delegator_next", { agent: "linus" });
+  assert.equal(lead.step?.kind, "closeout");
+  assert.match(lead.step.text, /Closeout is still open/);
+  assert.match(lead.step.text, /await integration/);
+  assert.match(lead.step.text, /Ask the user before any push/);
+  assert.match(lead.step.text, /develop branch only/);
+  assert.doesNotMatch(lead.text ?? "", /Nothing waits for you/);
+  assert.equal(closeoutFor(situation({ ...ctx, bus: project.bus() }), "ada"), null, "builders are not kept on closeout");
+  assert.match((await call("delegator_next", { agent: "grace" })).text, /Nothing waits for you/);
+});
+
+test("Continue names the next open personal phase and the assigned folder boundary", async (t) => {
+  const p = setup(t);
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "grace", title: "Grace", phases: ["Draft the guide", "Edit the guide"], prompt: "Write docs/**." });
+  const look = () => situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+
+  const idle = await p.call("delegator_next", { agent: "ada" });
+  assert.equal(idle.step, null, "finished plans keep the idle next step");
+  assert.match(idle.text, /Nothing waits for you/);
+
+  const hint = continuePhaseFor(look(), "grace");
+  assert.equal(hint.kind, "continue");
+  assert.equal(hint.phase, "p1");
+  assert.deepEqual(hint.folders, ["docs/**"]);
+  assert.match(hint.text, /Continue with your next open phase p1: Draft the guide/);
+  assert.match(hint.text, /docs\/\*\*/);
+
+  const next = await p.call("delegator_next", { agent: "grace" });
+  assert.equal(next.step.kind, "continue");
+  assert.match(next.step.text, /Draft the guide/);
+  assert.match(next.step.text, /docs\/\*\*/);
+  assert.match(next.step.do, /delegator_phase/);
+
+  mkdirSync(join(p.root, ".delegator", "swarms"), { recursive: true });
+  writeFileSync(join(p.root, ".delegator", "swarms", "grace.json"), `${JSON.stringify({ version: 1, agentName: "grace", assignedFolders: ["docs/guide"], workers: [] }, null, 2)}\n`);
+  assert.deepEqual(continuePhaseFor(look(), "grace").folders, ["docs/guide"]);
+
+  p.say("ada", "@grace which page comes first?");
+  assert.equal((await p.call("delegator_next", { agent: "grace" })).step.kind, "answer", "a question still comes first");
+  const asked = p.messages().find((m) => /which page comes first/.test(m.content));
+  await p.call("delegator_reply", { agent: "grace", messageId: asked.id, text: "The start page." });
+
+  assignTask({ ...p.ctx, manifest: p.manifest(), bus: p.bus(), sender: "linus", receiver: "grace", taskId: "T3", content: "Write the guide" });
+  assert.equal((await p.call("delegator_next", { agent: "grace" })).step.kind, "start", "a tracked task still comes first");
+
+  markPhase({ ...p.ctx, manifest: p.manifest() }, { agent: "grace", plan: "grace", phase: "p1" });
+  markPhase({ ...p.ctx, manifest: p.manifest() }, { agent: "grace", plan: "grace", phase: "p2" });
+  assert.equal(continuePhaseFor(look(), "grace"), null);
+});
+
+test("Continue and leftover closeout skip standby and transferred 0-tick plans", (t) => {
+  const p = setup(t);
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "main", title: "Ship", phases: ["Pages"] });
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "grace", title: "Grace's part", phases: ["Mark each phase when done"], prompt: "Write docs/**." });
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "ada", title: "Standby", phases: ["Standby until assigned"], prompt: "Standby." });
+  const look = () => situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+
+  assert.equal(continuePhaseFor(look(), "ada"), null, "a standby plan is not a Continue step");
+  assert.equal(continuePhaseFor(look(), "grace")?.phase, "p1", "a real working plan still continues");
+
+  const close = closeoutFor(look(), "linus");
+  assert.ok(close);
+  assert.match(close.text, /Grace p1/);
+  assert.doesNotMatch(close.text, /Ada p1/);
+
+  const assigned = assignTask({ ...p.ctx, manifest: p.manifest(), bus: p.bus(), sender: "linus", receiver: "ada", taskId: "T9", content: "Write the page" });
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "ada", title: "Ada's part", phases: ["Write the page"], prompt: "Build pages/**." });
+  recordReceipt({ ...p.ctx, assignmentId: assigned.assignmentId, kind: "transferred", by: "linus", source: "recovery", data: { toAgent: "grace" } });
+  assert.equal(continuePhaseFor(look(), "ada"), null, "a transferred 0-tick plan is not a Continue step");
+  const after = closeoutFor(look(), "linus");
+  assert.match(after.text, /Grace p1/);
+  assert.doesNotMatch(after.text, /Ada p1/);
+});
+
+test("leftover closeout skips a previous-wave 0-tick plan even when older accepted work exists", (t) => {
+  const p = setup(t);
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "main", title: "Ship", phases: ["Pages"] });
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "grace", title: "Grace's part", phases: ["Mark each phase when done"], prompt: "Write docs/**." });
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "ada", title: "Ada leftover", phases: ["Old p1", "Old p2", "Old p3"], prompt: "Build pages/**." });
+  const plansPath = join(p.root, ".delegator", "plans.json");
+  const stored = JSON.parse(readFileSync(plansPath, "utf8"));
+  stored.members.ada.writtenAt = "2026-12-01T00:00:00.000Z";
+  if (stored.tracks?.main?.members?.ada) stored.tracks.main.members.ada.writtenAt = "2026-12-01T00:00:00.000Z";
+  writeFileSync(plansPath, `${JSON.stringify(stored, null, 2)}\n`);
+  p.say("linus", "@ada which leftover page is still open?");
+  const look = () => situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+  assert.equal(loadPlans(p.ctx).members.ada.writtenAt, "2026-12-01T00:00:00.000Z");
+  assert.ok((look().duties ?? []).some((d) => d.who === "ada"), "the previous-wave leftover still has an old answer duty");
+  assert.equal(continuePhaseFor(look(), "ada"), null, "a previous-wave 0-tick plan is not a Continue step");
+  const close = closeoutFor(look(), "linus");
+  assert.ok(close);
+  assert.match(close.text, /Grace p1/);
+  assert.doesNotMatch(close.text, /Ada p1/);
+});
+
+test("plansFor and closeoutFor stay on each leader's own track", (t) => {
+  const manifest = { ...structuredClone(TEAM), leadership: { lead: "linus", secondLead: "grace" } };
+  const project = makeProject(t, { manifest, repo: true });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  rememberTeam(ctx);
+  writePlan(ctx, { sender: "linus", for: "main", title: "Main", phases: ["Ship"] });
+  writePlan(ctx, { sender: "linus", for: "ada", title: "Ada", phases: ["Page"], prompt: "Build pages/**." });
+  writePlan(ctx, { sender: "linus", for: "linus", title: "Linus", phases: ["Lead"], prompt: "Lead the main track." });
+  writePlan(ctx, { sender: "grace", for: "main", title: "Second", phases: ["Extra"], track: "second" });
+  writePlan(ctx, { sender: "grace", for: "grace", title: "Grace", phases: ["Lead extra"], prompt: "Lead the second track.", track: "second" });
+  const look = () => situation({ ...ctx, manifest: project.manifest(), bus: project.bus() });
+  assert.equal(plansFor(look(), "ada"), null, "builders are not asked to write the plans");
+  const secondPlans = plansFor(look(), "grace");
+  assert.equal(secondPlans, null, "second-track plans already written");
+  markPhase(ctx, { agent: "linus", plan: "main", phase: "p1" });
+  markPhase(ctx, { agent: "ada", plan: "ada", phase: "p1" });
+  markPhase(ctx, { agent: "linus", plan: "linus", phase: "p1" });
+  git(project.root, "checkout", "-qb", "feat/ada");
+  project.write("pages/done.txt", "done\n");
+  git(project.root, "add", "pages/done.txt");
+  git(project.root, "commit", "-qm", "ada work");
+  const sha = git(project.root, "rev-parse", "HEAD");
+  assignTask({ ...ctx, sender: "linus", receiver: "ada", taskId: "TM", content: "Finish the page", track: "main" });
+  deliverAssignment({ ...ctx, agent: "ada", taskId: "TM", sha, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, sender: "linus", taskId: "TM", agent: "ada", verdict: "accepted", content: "Looks right." });
+  const mainClose = closeoutFor(look(), "linus");
+  assert.ok(mainClose);
+  assert.match(mainClose.text, /await integration/);
+  assert.equal(closeoutFor(look(), "grace")?.text.includes("TM") ?? false, false, "Track A closeout stays with the main delegator");
+  assert.equal(closeoutFor(look(), "ada"), null, "builders are not kept on closeout");
+});
+
+test("UE-01: an unaddressed human Everyone line reaches each IDE once as news, and wakes nobody", async (t) => {
+  const p = setup(t);
+  const line = p.say("human", "Please look at the login page.");
+  assert.equal(line.receiver, "all");
+  const view = situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+  const news = newsFor(view, "ada");
+  assert.equal(news.some((m) => m.id === line.id), true, "ada reads the human line as news");
+  assert.match(news.find((m) => m.id === line.id).content, /Answer only if it is about your work/);
+  const first = await p.call("delegator_next", { agent: "ada" });
+  assert.equal((first.news ?? []).some((m) => m.id === line.id), true);
+  const again = newsFor(situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() }), "ada");
+  assert.equal(again.some((m) => m.id === line.id), false, "the same line is not handed over twice");
+  const lead = await p.call("delegator_next", { agent: "linus" });
+  assert.equal(lead.step?.kind, "answer", "the delegator still owes the answer");
+});
+
+test("chat:human reaches the IDE, and an idle IDE is told to read the Delegator chat", (t) => {
+  const p = setup(t);
+  const asked = p.say("human", "@ada look at the login", { chat: "human" });
+  assert.deepEqual([asked.receiver, asked.metadata.chat, asked.metadata.to], ["ada", "everyone", ["ada"]]);
+  const unread = readUnreadForAgent(p.storageDir, p.root, "ada", { peek: true });
+  assert.equal(unread.some((m) => m.id === asked.id), true, "the IDE sees the human chat");
+  const clock = fakeClock(t);
+  const q = p.say("human", "@ada is the login done?");
+  noteWindow(p.ctx, { agent: "ada", session: "one", turn: "listening" });
+  clock.minutes(4);
+  assert.equal(presenceOf(p.ctx, "ada").state, "idle");
+  const view = situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+  const [row] = requestStates(view, view.requests.find((r) => r.msg.id === q.id));
+  assert.deepEqual([row.who, row.state, row.text, row.detail], ["ada", "waiting", "Not seen yet", "Ada finished its turn. It reads this in the Delegator chat"]);
 });

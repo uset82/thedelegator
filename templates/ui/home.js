@@ -7,7 +7,7 @@
  */
 
 import { face, h, icon } from "./chat-dom.js";
-import { command, lookButton, many, menuButton } from "./chat-screens.js";
+import { command, doneBadge, lookButton, many, menuButton, parallelTracks } from "./chat-screens.js";
 
 const BUILTIN_IDES = [
   { ide: "claude_code", show: "Claude Code" },
@@ -24,7 +24,7 @@ const STEPS = [
     n: "1",
     pic: "users",
     title: "Add any IDE and choose who leads",
-    body: "Type any IDE or agent name on Team, such as OpenCode, Grok, or Cursor. TheDelegator keeps your name as written, finds its real logo online, and lets you pick the delegator, backup, and reviewer.",
+    body: "Type any IDE or agent name on Team, such as OpenCode, Grok, or Cursor. TheDelegator finds its real logo online, lets you pick the delegator, backup, and reviewer, and keeps the conversation in one chat for you and them.",
   },
   {
     n: "2",
@@ -71,8 +71,10 @@ function workspaceSummary(v) {
   const members = v.team?.members ?? [];
   if (!members.length) return "No IDEs added yet";
   const lead = members.find((m) => m.name === v.team.leads);
-  const parts = [many(members.length, "IDE"), lead ? `Delegator: ${lead.show}` : "You decide"];
+  const parts = [`${v.human?.show ?? "You"} and ${many(members.length, "IDE")}`, lead ? `Delegator: ${lead.show}` : "You decide"];
   if (v.plans?.main?.total) parts.push(`${v.plans.main.done}/${v.plans.main.total} main phases`);
+  const forecast = v.plans?.forecast;
+  if (forecast && Number(forecast.mercuryTotal ?? 0) > 0) parts.push(`Execution: ${forecast.mercuryPercent}%`);
   return parts.join(" · ");
 }
 
@@ -89,16 +91,18 @@ function ideTargets(v) {
   return h(
     "div",
     { class: "home-ides" },
-    members.map((m) =>
-      h(
+    members.map((m) => {
+      const done = doneBadge(v, { who: m.name });
+      return h(
         "a",
-        { class: "home-ide", key: m.name, href: `#chat/${m.name}`, title: m.files.length ? m.files.join(", ") : "No files assigned yet" },
+        { class: "home-ide", key: m.name, href: `#chat/${m.name}`, title: m.files.length ? m.files.join(", ") : "No files assigned yet", ...(done ? { data: { doneFor: m.name } } : {}) },
         face(m, "small"),
         h("span", { class: "home-ide-name" }, m.show),
+        done,
         m.role && h("span", { class: "badge" }, m.role),
         !m.role && (m.running || m.model) && h("small", null, m.running || m.model),
-      ),
-    ),
+      );
+    }),
     h("a", { class: "home-ide home-ide-add", href: "#team" }, icon("plus"), h("span", null, "Add IDE")),
   );
 }
@@ -106,6 +110,7 @@ function ideTargets(v) {
 /** The main presentation view, opened whenever the user clicks the top-left logo. */
 export function homePage(ui, v) {
   const cmd = v?.command || "npx thedelegator";
+  const tracks = parallelTracks(v, { compact: true });
   return h(
     "div",
     { class: "sheet home", key: "home" },
@@ -131,11 +136,11 @@ export function homePage(ui, v) {
           ),
         ),
       ),
-      h("h1", { class: "home-title" }, "One chat for every AI IDE on your repository"),
+      h("h1", { class: "home-title" }, "One chat for you and every AI IDE on your repository"),
       h(
         "p",
         { class: "home-intro" },
-        "Run Claude Code, Cursor, Codex, Antigravity, Grok, and any custom IDE side by side without them destroying each other's work. You choose which one leads, each IDE stays inside its own files, and nothing from TheDelegator is ever pushed to the project you are building.",
+        "Talk in one chat with Claude Code, Cursor, Codex, Antigravity, Grok, and any custom IDE, without them destroying each other's work. You choose which one leads, each IDE stays inside its own files, and nothing from TheDelegator is ever pushed to the project you are building.",
       ),
       h(
         "div",
@@ -156,8 +161,8 @@ export function homePage(ui, v) {
         h(
           "div",
           { class: "home-node" },
-          h("span", { class: "face plain", "aria-hidden": "true" }, icon("users")),
-          h("div", null, h("b", null, "You"), h("small", null, "Set the goal, pick the delegator, approve key calls.")),
+          face({ ide: "human", ...(v?.human ?? v?.people?.human ?? { show: "You" }) }),
+          h("div", null, h("b", null, v?.human?.show ?? "You"), h("small", null, "Talk in the chat, pick the delegator, approve key calls.")),
         ),
         icon("chevron-right", "home-arrow"),
         h(
@@ -176,6 +181,8 @@ export function homePage(ui, v) {
       ),
     ),
 
+    tracks && h("h2", null, "Parallel tracks"),
+    tracks,
     h("h2", null, "How it works"),
     h("p", { class: "lead" }, "Four simple rules that let multiple models build on one codebase without stepping on each other."),
     h(
@@ -188,6 +195,30 @@ export function homePage(ui, v) {
           h("div", { class: "home-step-head" }, h("span", { class: "home-num" }, s.n), icon(s.pic)),
           h("h3", null, s.title),
           h("p", null, s.body),
+        ),
+      ),
+    ),
+
+    h("h2", null, "One command to set up a project"),
+    h(
+      "p",
+      { class: "lead" },
+      "One command starts a project: the blueprint, assigned folders, confined swarms, and the built-in REA engine.",
+    ),
+    h(
+      "div",
+      { class: "home-pillars" },
+      [
+        { pic: "folder", title: "Project Blueprint", body: "mainidea.md, agents.md, skills.md, rules.md and MASTER_TASK_PLAN.md — the whole project, in one place." },
+        { pic: "layout-kanban", title: "Assigned Folders", body: "Every IDE works in its own folder, so two agents never touch the same file." },
+        { pic: "users", title: "Confined Swarms", body: "Worker roles stay inside the lanes each IDE owns." },
+        { pic: "tool", title: "Built-in REA Engine", body: "REA checks every commit with real tools, and asks before it changes anything." },
+      ].map((p) =>
+        h(
+          "section",
+          { class: "card home-pillar", key: p.title },
+          h("div", { class: "home-pillar-head" }, icon(p.pic), h("h3", null, p.title)),
+          h("p", null, p.body),
         ),
       ),
     ),

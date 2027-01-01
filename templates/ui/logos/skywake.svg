@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="SkyWake">
+  <title>SkyWake</title>
+  <rect width="24" height="24" rx="6" fill="#14395C"/>
+  <path d="M18 7.4H24V13.4L17.3 11ZM7.4 18V24H13.4L11 17.3ZM14.9 12.7 23.9 19.2A6 6 0 0 1 19.2 23.9L12.7 14.9Z" fill="#F7B844"/>
+  <path d="M3.6 3.6 15.3 7.6 9.5 9.5 7.6 15.3Z" fill="#fff" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>

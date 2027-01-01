@@ -9,7 +9,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { applyPlan, connectionDiagnostics, isConnected, isTemporaryCopy, planHooks } from "../lib/hooks/install.mjs";
+import { applyPlan, connectionDiagnostics, isConnected, isTemporaryCopy, planHooks, setGitRunner } from "../lib/hooks/install.mjs";
+import { opencodePluginSource } from "../lib/hooks/opencode-plugin.mjs";
+import { writeAnswer } from "../lib/hooks/dialects.mjs";
+import { installSwarmFiles } from "../lib/hooks/swarms-dialect.mjs";
+import { usableRea } from "../lib/ide-settings.mjs";
 import { childEnv } from "./helpers.mjs";
 import { CLI, atEnd, cli, git, makeProject, removeDir, stop } from "./team-helpers.mjs";
 
@@ -63,6 +67,7 @@ test("each IDE gets its hooks and tools, and git sees none of it", (t) => {
   for (const path of [
     ".claude/settings.local.json", ".mcp.json", ".codex/hooks.json", ".codex/config.toml", ".agents/hooks.json", ".agents/mcp_config.json",
     ".cursor/hooks.json", ".cursor/mcp.json", ".zcode/config.json", ".codebuddy/settings.local.json",
+    ".workbuddy/settings.local.json",
   ]) assert.ok(p.has(path), path);
   assert.equal(p.status(), "", "git status stays empty");
   for (const name of Object.keys(SIX)) assert.ok(isConnected({ repoRoot: p.root, manifest: p.manifest(), name }), name);
@@ -71,6 +76,38 @@ test("each IDE gets its hooks and tools, and git sees none of it", (t) => {
   assert.deepEqual(p.json(".mcp.json").mcpServers.thedelegator, { command: "node", args: [CLI.replaceAll("\\", "/"), "mcp", `--root=${root}`] });
   assert.deepEqual(p.json(".zcode/config.json").mcp.servers.thedelegator.args.slice(1), ["mcp", `--root=${root}`]);
   assert.match(p.read(".codex/config.toml"), /\[mcp_servers\.thedelegator\]\ncommand = "node"\nargs = \[".*delegator\.mjs", "mcp", "--root=.*"\]/);
+  assert.match(p.read(".agents/rules/delegator-plans.md"), /^---\ntrigger: always_on\n/);
+  assert.match(p.read(".agents/rules/second-leader.md"), /^---\ntrigger: always_on\n/);
+  assert.match(p.read(".agents/rules/second-leader.md"), /Second Leader[\s\S]*parallel `track` in `delegator_plan`/);
+  assert.match(p.read(".cursor/rules/builder-phases.mdc"), /alwaysApply: true/);
+  assert.match(p.read(".claude/rules/delegator-closeout.md"), /origin\/develop/);
+  assert.match(p.read(".codebuddy/rules/delegator-plans.md"), /alwaysApply: true/);
+  assert.match(p.read("AGENTS.md"), /detailed handoff prompt/);
+  assert.match(p.read("AGENTS.md"), /Do not wait to be told/);
+  assert.equal(p.status(), "", "rule files stay out of git too");
+});
+
+test("a tracked AGENTS.md is left unchanged, and the rule text is printed", (t) => {
+  const tracked = "# Project rules\n\nKeep the public API stable.\n";
+  const p = setUp(t, { linus: "codex" }, { files: { "AGENTS.md": tracked } });
+  const env = alone(p.home);
+  const run = cli(p.root, ["install-hooks"], { env });
+  assert.equal(run.code, 0, run.err);
+  assert.equal(p.read("AGENTS.md"), tracked);
+  assert.match(run.out, /AGENTS\.md: git tracks this file/);
+  assert.match(run.out, /detailed handoff prompt/);
+  assert.match(run.out, /Do not wait to be told/);
+  assert.equal(p.status(), "");
+});
+
+test("deepseek and opencode get their own local instruction files", (t) => {
+  const p = setUp(t, { dennis: "dsh", op: "opencode" });
+  p.go();
+  assert.match(p.read("AGENTS.local.md"), /delegator_phase/);
+  assert.match(p.read("AGENTS.md"), /main plan/);
+  assert.equal(p.status(), "");
+  p.go({ remove: true });
+  assert.ok(!p.has("AGENTS.local.md") && !p.has("AGENTS.md"));
 });
 
 test("the lines work as each IDE starts them: in its shell, with its input", (t) => {
@@ -315,9 +352,14 @@ test("opencode reads opencode.json: install, repeat, remove and unrelated keys s
   const run = cli(p.root, ["install-hooks", "--ide=opencode"], { env });
   assert.equal(run.code, 0, run.err);
   assert.match(run.out, /OpenCode/);
-  assert.match(run.out, /wake: poll-only/);
-  assert.match(run.out, /next --agent=op/);
-  assert.match(run.out, /delegator_wait/);
+  assert.match(run.out, /wake: plugin/);
+  assert.ok(p.has(".opencode/plugins/thedelegator.mjs"));
+  assert.match(p.read(".opencode/plugins/thedelegator.mjs"), /hook\.mjs/);
+  assert.match(p.read(".opencode/plugins/thedelegator.mjs"), /--ide=opencode/);
+  assert.match(p.read(".opencode/plugins/thedelegator.mjs"), /session\.idle/);
+  assert.match(p.read(".opencode/plugins/thedelegator.mjs"), /promptAsync/);
+  assert.match(p.read(".opencode/plugins/thedelegator.mjs"), /DELEGATOR_LISTEN/);
+  assert.match(p.exclude(), /\/\.opencode\/plugins\/thedelegator\.mjs/);
   const merged = p.json("opencode.json");
   assert.equal(merged.$schema, "https://opencode.ai/config.json");
   assert.equal(merged.theme, "dark");
@@ -336,11 +378,46 @@ test("opencode reads opencode.json: install, repeat, remove and unrelated keys s
   const again = cli(p.root, ["install-hooks", "--ide=opencode"], { env });
   assert.equal(again.code, 0, again.err);
   assert.match(again.out, /opencode\.json\s+already right/);
+  assert.match(again.out, /thedelegator\.mjs\s+already right/);
 
   const removed = cli(p.root, ["install-hooks", "--remove", "--ide=opencode"], { env });
   assert.equal(removed.code, 0, removed.err);
   assert.equal(p.read("opencode.json"), original, "byte for byte, including unrelated keys");
+  assert.ok(!p.has(".opencode/plugins/thedelegator.mjs"));
   assert.equal(p.status(), before);
+});
+
+test("workbuddy end hook blocks so the session continues, and mirrors settings", (t) => {
+  const blocked = JSON.parse(writeAnswer("workbuddy", "end", { again: "answer first" }).stdout);
+  assert.deepEqual(blocked, { decision: "block", reason: "answer first" });
+  assert.equal(blocked.continue, undefined);
+
+  const p = setUp(t, { barbara: "workbuddy" });
+  mkdirSync(join(p.root, ".workbuddy-ai"), { recursive: true });
+  p.go();
+  for (const path of [".codebuddy/settings.local.json", ".workbuddy/settings.local.json", ".workbuddy-ai/settings.local.json"]) {
+    assert.ok(p.has(path), path);
+    assert.ok(hooksIn(p.json(path)).some((h) => String(h.command).includes("--ide=workbuddy")), path);
+  }
+  assert.equal(p.status(), "");
+  p.go({ remove: true, ide: "workbuddy" });
+  assert.ok(!p.has(".codebuddy/settings.local.json"));
+  assert.ok(!p.has(".workbuddy/settings.local.json"));
+  assert.ok(!p.has(".workbuddy-ai/settings.local.json"));
+});
+
+test("the OpenCode plugin source stays zero-dependency and names the wake path", () => {
+  const source = opencodePluginSource({ pkg: "C:/pkg", root: "C:/project" });
+  assert.match(source, /from "node:child_process"/);
+  assert.match(source, /from "node:fs"/);
+  assert.doesNotMatch(source, /@opencode\/plugin/);
+  assert.match(source, /session\.created/);
+  assert.match(source, /session\.idle/);
+  assert.match(source, /session\.deleted/);
+  assert.match(source, /tool\.execute\.before/);
+  assert.match(source, /promptAsync/);
+  assert.match(source, /client\.session\.prompt/);
+  assert.match(source, /fs\.watch|watch\(MESSAGES/);
 });
 
 test("workbuddy on a git-tracked .mcp.json prints tracked-missing and writes a local fallback", (t) => {
@@ -399,6 +476,231 @@ test("deepseek is labeled poll-only with its explicit fallback", (t) => {
   assert.equal(diag.dennis.wake.canAutoWake, false);
   assert.match(diag.dennis.wake.fallbackCommand, /delegator next --agent=dennis/);
   assert.match(diag.dennis.wake.fallbackCommand, /delegator_wait/);
+});
+
+/** A bundled REA in the test home: its own Node plus the script its installer writes. */
+function bundleRea(p) {
+  const base = join(p.home, ".local", "lib");
+  const script = join(base, "node_modules", "rea-agents", "scripts", "rea.mjs");
+  mkdirSync(dirname(script), { recursive: true });
+  writeFileSync(script, "process.exit(0);\n");
+  writeFileSync(join(dirname(dirname(script)), "package.json"), JSON.stringify({ name: "rea-agents", version: "7.2.0" }));
+  const bundled = join(base, "node-v24.24.0-test");
+  mkdirSync(join(bundled, "bin"), { recursive: true });
+  writeFileSync(join(bundled, "node.exe"), "");
+  writeFileSync(join(bundled, "bin", "node"), "");
+  const command = process.platform === "win32" ? join(bundled, "node.exe") : join(bundled, "bin", "node");
+  return { command, args: [script, "mcp"] };
+}
+
+test("findRea auto-wires REA alongside thedelegator in every IDE config, and --remove takes it back out", (t) => {
+  const ides = { ...SIX, op: "opencode" };
+  const p = setUp(t, ides);
+  const rea = bundleRea(p);
+  const exclude = p.exclude();
+  p.go();
+
+  for (const file of [".mcp.json", ".codex/config.toml", ".agents/mcp_config.json", ".cursor/mcp.json", "opencode.json", ".zcode/config.json"]) assert.ok(p.has(file), file);
+  assert.deepEqual(p.json(".mcp.json").mcpServers.rea, rea);
+  assert.equal(p.json(".mcp.json").mcpServers.thedelegator.command, "node");
+  assert.deepEqual(p.json(".agents/mcp_config.json").mcpServers.rea, rea);
+  assert.deepEqual(p.json(".cursor/mcp.json").mcpServers.rea, rea);
+  assert.deepEqual(p.json(".zcode/config.json").mcp.servers.rea, rea);
+  assert.deepEqual(p.json("opencode.json").mcp.rea, { type: "local", command: [rea.command, ...rea.args], enabled: true });
+  assert.equal(p.json("opencode.json").mcp.thedelegator.type, "local");
+  assert.match(p.read(".codex/config.toml"), /\[mcp_servers\.rea\]\ncommand = .*\nargs = \[.*rea\.mjs", "mcp"\]/);
+  assert.match(p.read(".agents/rules/autonomous-continue.md"), /^---\ntrigger: always_on\n/);
+  assert.match(p.read(".agents/rules/autonomous-continue.md"), /delegator_next[\s\S]*Master Plan[\s\S]*assigned folder/);
+  assert.equal(p.status(), "", "git sees none of the wired configs");
+
+  const record = p.json(".delegator/hooks.json").files;
+  assert.ok(Object.values(record).some((r) => r.path === ".mcp.json" && r.rea), "hooks.json tracks the rea it installed");
+  const diag = connectionDiagnostics(p.manifest(), { repoRoot: p.root, where: p.where, storageDir: p.storageDir });
+  for (const name of Object.keys(ides)) {
+    assert.equal(diag[name].installed.reaOnDisk, true, name);
+    assert.equal(diag[name].reaMode, "direct+gateway", name);
+  }
+
+  p.go({ remove: true });
+  for (const file of [".mcp.json", ".codex/config.toml", ".agents/mcp_config.json", ".cursor/mcp.json", "opencode.json", ".zcode/config.json"]) assert.ok(!p.has(file), `${file} is gone`);
+  assert.equal(p.status(), "");
+  assert.equal(p.exclude(), exclude);
+});
+
+test("a user's own rea server is never overwritten and stays after --remove", (t) => {
+  const p = setUp(t, { ada: "claude_code", alan: "cursor" });
+  const rea = bundleRea(p);
+  const custom = { command: "C:\\Tools\\missing-rea.exe", args: ["--custom", "mcp"] };
+  const claudeBefore = `${JSON.stringify({ mcpServers: { rea: custom, other: { command: "o" } }, permissions: { allow: ["Bash(npm test)"] } }, null, 2)}\n`;
+  p.write(".mcp.json", claudeBefore);
+  const before = p.status();
+  p.go();
+  assert.deepEqual(p.json(".mcp.json").mcpServers.rea, custom, "the user's rea stays as it was");
+  assert.equal(p.json(".mcp.json").mcpServers.thedelegator.command, "node");
+  assert.deepEqual(p.json(".mcp.json").permissions, { allow: ["Bash(npm test)"] });
+  assert.deepEqual(p.json(".cursor/mcp.json").mcpServers.rea, rea, "Cursor gets the REA found on this PC");
+  assert.equal(p.status(), "", "the wired configs stay out of git");
+  p.go({ remove: true });
+  assert.equal(p.read(".mcp.json"), claudeBefore, "byte for byte");
+  assert.ok(!p.has(".cursor/mcp.json"));
+  assert.equal(p.status(), before, "git sees the user's file as it did before");
+
+  const op = setUp(t, { op: "opencode" });
+  const openBefore = `${JSON.stringify(
+    {
+      $schema: "https://opencode.ai/config.json",
+      theme: "dark",
+      mcp: { rea: { type: "local", command: ["my-rea", "mcp"], enabled: true }, pencil: { type: "local", command: ["pencil"], enabled: true } },
+    },
+    null,
+    "\t",
+  )}\n`;
+  op.write("opencode.json", openBefore);
+  const opBefore = op.status();
+  op.go();
+  assert.deepEqual(op.json("opencode.json").mcp.rea, { type: "local", command: ["my-rea", "mcp"], enabled: true });
+  assert.equal(op.json("opencode.json").mcp.thedelegator.type, "local");
+  assert.equal(op.json("opencode.json").$schema, "https://opencode.ai/config.json");
+  assert.equal(op.status(), "");
+  op.go({ remove: true });
+  assert.equal(op.read("opencode.json"), openBefore, "unrelated keys and the user's rea come back byte for byte");
+  assert.equal(op.status(), opBefore);
+});
+
+test("after install, --remove takes out only the rea entry TheDelegator itself installed", (t) => {
+  const p = setUp(t, { alan: "cursor" });
+  bundleRea(p);
+  p.go();
+  const installed = p.json(".cursor/mcp.json");
+  assert.ok(installed.mcpServers.rea);
+  // The user swaps our rea for their own and adds another server.
+  p.write(
+    ".cursor/mcp.json",
+    JSON.stringify({ mcpServers: { thedelegator: installed.mcpServers.thedelegator, rea: { command: "C:\\my\\rea.exe", args: ["x"] }, other: { command: "o" } } }, null, 2),
+  );
+  p.go({ remove: true });
+  const after = p.json(".cursor/mcp.json");
+  assert.equal(after.mcpServers.thedelegator, undefined);
+  assert.deepEqual(after.mcpServers.rea, { command: "C:\\my\\rea.exe", args: ["x"] }, "their rea stays");
+  assert.deepEqual(after.mcpServers.other, { command: "o" });
+  assert.equal(p.status(), "?? .cursor/mcp.json", "the user's remaining file is theirs to track or ignore");
+});
+
+test("rea: false turns auto-wiring off, a host REA still gives gateway diagnostics, and an explicit runtime is used", (t) => {
+  const p = setUp(t, { ada: "claude_code", alan: "cursor" });
+  bundleRea(p);
+  p.go({ rea: false });
+  assert.equal(p.json(".mcp.json").mcpServers.rea, undefined);
+  assert.equal(p.json(".mcp.json").mcpServers.thedelegator.command, "node");
+  assert.equal(p.json(".cursor/mcp.json").mcpServers.rea, undefined);
+  const diag = connectionDiagnostics(p.manifest(), { repoRoot: p.root, where: p.where, storageDir: p.storageDir });
+  assert.equal(diag.ada.reaMode, "gateway");
+  assert.equal(diag.alan.reaMode, "gateway");
+  assert.equal(diag.ada.installed.reaOnDisk, false);
+  p.go({ remove: true });
+
+  const p2 = setUp(t, { alan: "cursor" });
+  p2.go({ rea: { command: "node", args: ["C:/Tools/rea.mjs"] } });
+  assert.deepEqual(p2.json(".cursor/mcp.json").mcpServers.rea, { command: "node", args: ["C:/Tools/rea.mjs", "mcp"] });
+  const wired = connectionDiagnostics(p2.manifest(), { repoRoot: p2.root, where: p2.where, storageDir: p2.storageDir });
+  assert.equal(wired.alan.reaMode, "direct+gateway");
+
+  const p3 = setUp(t, { alan: "cursor" });
+  p3.go({ rea: false });
+  const off = connectionDiagnostics(p3.manifest(), { repoRoot: p3.root, where: p3.where, storageDir: p3.storageDir });
+  assert.equal(off.alan.reaMode, "offline", "no REA on this PC and none wired");
+});
+
+test("REA known to one IDE is wired into the others without duplicating it there", (t) => {
+  const p = setUp(t, { ada: "claude_code", alan: "cursor" });
+  const script = join(p.home, "rea", "node_modules", "rea-agents", "scripts", "rea.mjs");
+  mkdirSync(dirname(script), { recursive: true });
+  writeFileSync(script, "process.exit(0);\n");
+  writeFileSync(join(dirname(dirname(script)), "package.json"), JSON.stringify({ name: "rea-agents", version: "7.2.0" }));
+  const server = { command: process.execPath, args: [script, "mcp"] };
+  writeFileSync(join(p.home, ".claude.json"), JSON.stringify({ mcpServers: { rea: server } }));
+  p.go();
+  assert.ok(p.has(".mcp.json"));
+  assert.equal(p.json(".mcp.json").mcpServers.rea, undefined, "Claude Code already has rea for the whole PC");
+  assert.equal(p.json(".mcp.json").mcpServers.thedelegator.command, "node");
+  assert.deepEqual(p.json(".cursor/mcp.json").mcpServers.rea, server);
+  assert.equal(p.status(), "");
+});
+
+test("a tracked .mcp.json keeps its fallback and snippet wired with REA too", (t) => {
+  const tracked = `${JSON.stringify({ mcpServers: { other: { command: "other" } } }, null, 2)}\n`;
+  const p = setUp(t, { barbara: "workbuddy" }, { files: { ".mcp.json": tracked } });
+  const rea = bundleRea(p);
+  p.go();
+  assert.equal(p.read(".mcp.json"), tracked);
+  assert.deepEqual(p.json(".codebuddy/mcp.json").mcpServers.rea, rea);
+  assert.equal(p.json(".codebuddy/mcp.json").mcpServers.thedelegator.command, "node");
+  assert.deepEqual(p.json(".delegator/mcp-snippet.json").mcpServers.rea, rea);
+  assert.equal(p.status(), "");
+  p.go({ remove: true });
+  assert.equal(p.read(".mcp.json"), tracked);
+  assert.ok(!p.has(".codebuddy/mcp.json") && !p.has(".delegator/mcp-snippet.json"));
+  assert.equal(p.status(), "");
+});
+
+test("usableRea rejects another system's absolute path but keeps a bare name", () => {
+  // A Windows path is not a program on Linux or Mac.
+  assert.equal(usableRea({ command: "C:\\Tools\\missing-rea.exe", args: ["mcp"] }), false);
+  // A bare program name stays usable on every system.
+  assert.equal(usableRea({ command: "rea", args: ["mcp"] }), true);
+  // An absolute path that exists stays usable.
+  assert.equal(usableRea({ command: process.execPath, args: ["mcp"] }), true);
+  // Nothing without a command is usable.
+  assert.equal(usableRea({ args: ["mcp"] }), false);
+  assert.equal(usableRea(null), false);
+});
+
+test("reinstalling hooks keeps swarm files excluded from git", (t) => {
+  const p = setUp(t, { ada: "claude_code" });
+  p.go();
+  const manifest = p.manifest();
+  const swarmsByAgent = { ada: { agentName: "ada", assignedFolders: ["ada/**"], workers: [{ name: "implementer", owns: ["ada/**"] }] } };
+  const installed = installSwarmFiles({ ...p.ctx, manifest, swarmsByAgent });
+  assert.ok(installed.files.some((f) => f.path === ".claude/agents/delegator-ada-implementer.md"));
+  assert.equal(p.status(), "");
+  p.go();
+  assert.equal(p.status(), "", "hooks replan keeps the swarm file out of git");
+  assert.match(p.exclude(), /\.claude\/agents\/delegator-ada-implementer\.md/);
+  p.go({ remove: true });
+  assert.ok(p.has(".claude/agents/delegator-ada-implementer.md"), "hooks removal leaves the swarm file alone");
+  assert.equal(p.status(), "", "and git still leaves it out");
+  installSwarmFiles({ ...p.ctx, manifest, swarmsByAgent, remove: true });
+  assert.ok(!p.has(".claude/agents/delegator-ada-implementer.md"));
+  assert.equal(p.status(), "");
+});
+
+test("git answers are kept for 30 seconds, asked again after install, and never shared across folders", (t) => {
+  const a = setUp(t, { ada: "claude_code" });
+  const b = setUp(t, { ada: "claude_code" });
+  const calls = [];
+  setGitRunner((args, cwd) => {
+    calls.push({ args: [...args], cwd });
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 5000 });
+  });
+  atEnd(t, () => setGitRunner(null));
+  const lsFiles = (root) => calls.filter((c) => c.args[0] === "ls-files" && c.cwd === root).length;
+
+  connectionDiagnostics(a.manifest(), { repoRoot: a.root, where: a.where });
+  const first = lsFiles(a.root);
+  assert.ok(first >= 1, "the first look asks git");
+  connectionDiagnostics(a.manifest(), { repoRoot: a.root, where: a.where });
+  assert.equal(lsFiles(a.root), first, "a second look within 30 seconds starts git once");
+
+  a.go();
+  connectionDiagnostics(a.manifest(), { repoRoot: a.root, where: a.where });
+  assert.ok(lsFiles(a.root) > first, "after installing, git is asked again");
+
+  const beforeB = lsFiles(b.root);
+  connectionDiagnostics(b.manifest(), { repoRoot: b.root, where: b.where });
+  assert.ok(lsFiles(b.root) > beforeB, "another folder asks git for itself");
+  const keptA = lsFiles(a.root);
+  connectionDiagnostics(a.manifest(), { repoRoot: a.root, where: a.where });
+  assert.equal(lsFiles(a.root), keptA, "the first folder still keeps its own answer");
 });
 
 test("delegator open starts one hub for the project, then only opens the page", async (t) => {

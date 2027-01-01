@@ -1,0 +1,99 @@
+name: skywake
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - "lib/skywake/**"
+      - "test/skywake*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: windows live
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Live tests
+        env:
+          SKYWAKE_LIVE: "1"
+          SKYWAKE_PICTURE: ${{ github.workspace }}/skywake-flight.png
+        run: node --test --test-concurrency=1 test/skywake-windows.test.mjs test/skywake-contract.test.mjs
+      - name: Keep the picture of the flight
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skywake-flight-windows
+          path: |
+            skywake-flight.png
+            skywake-flight-*.png
+          if-no-files-found: warn
+
+  ubuntu:
+    name: ubuntu live
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Desktop pieces for a flight of its own
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xdotool python3-xlib python3-dbus python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0 at-spi2-core xvfb openbox
+      - name: Live tests
+        env:
+          SKYWAKE_LIVE: "1"
+          SKYWAKE_PICTURE: ${{ github.workspace }}/skywake-flight.png
+        run: |
+          dbus-run-session -- bash -lc '
+            Xvfb :99 -screen 0 1280x800x24 -ac +extension GLX +render -noreset &
+            export DISPLAY=:99
+            sleep 0.5
+            openbox >/tmp/openbox.log 2>&1 &
+            sleep 0.3
+            node --test --test-concurrency=1 test/skywake-linux.test.mjs test/skywake-contract.test.mjs
+          '
+      - name: Keep the picture of the flight
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skywake-flight-ubuntu
+          path: |
+            skywake-flight.png
+            skywake-flight-*.png
+          if-no-files-found: warn
+
+  macos:
+    name: macos live
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # GitHub's image lets /usr/bin/osascript control other apps.
+      # No keys or secrets are needed.
+      - name: Live tests
+        env:
+          SKYWAKE_LIVE: "1"
+          SKYWAKE_PICTURE: ${{ github.workspace }}/skywake-flight.png
+        run: node --test --test-concurrency=1 test/skywake-mac.test.mjs test/skywake-contract.test.mjs
+      - name: Keep the picture of the flight
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skywake-flight-macos
+          path: |
+            skywake-flight.png
+            skywake-flight-*.png
+          if-no-files-found: warn

@@ -13,7 +13,8 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assignTask, buildAttention, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { deriveAgentLifecycle, extractTaskId } from "../lib/board.mjs";
-import { cancelRequest, postMessage, routeMessage } from "../lib/chat.mjs";
+import { cancelRequest, chatOf, postMessage, routeMessage } from "../lib/chat.mjs";
+import { mentionsIn, partName, whoGets } from "../lib/mentions.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { extractTaskIdFromMessage, loadPersistedTasks, upsertTask } from "../lib/tasks.mjs";
 import { situation, stillOwed } from "../lib/obligations.mjs";
@@ -67,6 +68,8 @@ test("the installers register Claude Code where it reads, and prompts start with
   const body = out.split("\n").filter((l) => l.trim() && !/^[═A-Z]+$/.test(l));
   assert.match(body[0], /read and answer your messages first/i);
   assert.match(out, /next --agent=ada/);
+  const lead = cli(project.root, ["prompts", "linus"]).out;
+  assert.match(lead, /When every tracked delivery is accepted/);
 });
 
 test("a delivery is reviewed by somebody else than its author", (t) => {
@@ -248,6 +251,46 @@ const door = (project, manifest = project.manifest()) => {
   return { ctx, bus, post: (input) => postMessage(ctx, input), route: (body, by) => routeMessage(ctx, body, { by }) };
 };
 const LED = { leadership: { lead: "linus" } };
+
+test("UE-01: an unaddressed human line in Everyone is readable by every IDE, and the delegator owes the answer", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { post } = door(project);
+  const open = post({ from: "human", text: "Please look at the login page." });
+  assert.equal(open.receiver, "all", "every IDE can read an unaddressed human line");
+  assert.deepEqual(open.metadata.to, ["linus"]);
+  assert.equal(open.metadata.toLead, true);
+  assert.equal(open.metadata.chat, "everyone");
+  assert.equal(chatOf({ metadata: { chat: "human" } }, project.manifest()), "everyone");
+  assert.equal(chatOf({ metadata: { chat: "Alex Rivera" } }, { ...project.manifest(), human: { name: "Alex Rivera" } }), "everyone");
+  const asked = post({ from: "ada", text: "@human Which login?", type: "question" });
+  assert.deepEqual(asked.metadata.to, ["human"]);
+  const plain = post({ from: "human", text: "Also check the docs." });
+  assert.equal(plain.receiver, "all", "an open question does not steal a plain Everyone line");
+  assert.deepEqual(plain.metadata.to, ["linus"]);
+  assert.equal(plain.metadata.replyTo, undefined);
+  const report = post({ from: "ada", text: "Login is on the start page" });
+  const back = post({ from: "human", text: "Thanks, I read it.", replyTo: report.id });
+  assert.equal(back.receiver, "ada", "an explicit replyTo on a progress report goes back to the IDE");
+  const yes = post({ from: "human", text: "@ada yes", replyTo: asked.id });
+  assert.deepEqual(yes.metadata.to, [], "answering ada's question with @ada opens no new duty");
+  const askedAgain = post({ from: "ada", text: "@human Which login?", type: "question" });
+  const tagged = post({ from: "human", text: "@grace please check too", replyTo: askedAgain.id });
+  assert.equal(tagged.receiver, "all", "answering ada while tagging grace is readable by every IDE");
+  assert.deepEqual(tagged.metadata.to, ["grace"], "asks grace without re-asking ada");
+  const named = post({ from: "human", text: "@ada look at this" });
+  assert.deepEqual(named.metadata.to, ["ada"]);
+  const ideHuman = post({ from: "ada", chat: "human", text: "Need a decision?", type: "question" });
+  assert.deepEqual([ideHuman.receiver, ideHuman.metadata.chat, ideHuman.metadata.to], ["human", "everyone", ["human"]]);
+  const people = [
+    { name: "ada", show: "Ada" },
+    { name: "linus", show: "Linus" },
+    { name: "grace", show: "Grace" },
+  ];
+  assert.deepEqual(whoGets({ text: "Hi", people, lead: "linus" }), { names: ["linus"], all: false, room: true, answers: false });
+  assert.deepEqual(whoGets({ text: "Yes", people, lead: "linus", asker: "ada" }), { names: ["linus"], all: false, room: true, answers: false }, "an open question does not take a plain Everyone line");
+  assert.deepEqual(whoGets({ text: "Yes", people, lead: "linus", chat: "ada", asker: "ada" }), { names: ["ada"], all: false, answers: true }, "a private chat still answers the asker");
+  assert.deepEqual(whoGets({ text: "Hi", people }), { names: ["ada", "linus", "grace"], all: true, answers: false }, "nobody leads: everybody hears it");
+});
 
 test("naming an IDE with @ asks that one; without a name your delegator answers", (t) => {
   const project = makeProject(t, { manifest: led(LED) });
@@ -439,6 +482,70 @@ test("@supervisor, @delegator and @lead reach the chosen delegator, unless a mem
   assert.deepEqual(vacant.post({ from: "ada", text: "@supervisor which login?", type: "question" }).metadata.to, ["human"]);
 });
 
+test("the configured human name is a real mention, and chat:human keeps anti-forgery", (t) => {
+  const project = makeProject(t, { manifest: led({ ...LED, human: { name: "Alex Rivera" } }) });
+  const { post, route } = door(project, project.manifest());
+  assert.deepEqual(post({ from: "ada", text: "@Alex Rivera please look", type: "question" }).metadata.to, ["human"]);
+  assert.deepEqual(post({ from: "ada", text: "for you", to: "Alex Rivera", type: "question" }).metadata.to, ["human"]);
+  assert.deepEqual(post({ from: "ada", text: "@you please look", type: "question" }).metadata.to, ["human"]);
+  const asked = post({ from: "ada", chat: "human", text: "Need a decision?", type: "question" });
+  assert.deepEqual([asked.receiver, asked.metadata.chat, asked.metadata.to], ["human", "everyone", ["human"]]);
+  const reply = post({ from: "human", chat: "human", replyTo: asked.id, text: "Use the blue one." });
+  assert.deepEqual([reply.receiver, reply.metadata.chat, reply.metadata.to], ["ada", "everyone", []]);
+  const open = post({ from: "human", chat: "human", text: "What next?" });
+  assert.deepEqual([open.receiver, open.metadata.chat, open.metadata.to], ["all", "everyone", ["linus"]]);
+  const named = post({ from: "human", chat: "human", text: "@grace look at this" });
+  assert.deepEqual(named.metadata.to, ["grace"]);
+  assert.equal(post({ from: "grace", chat: "ada", text: "Me too" }).metadata.chat, "everyone", "private IDE chats stay closed");
+  assert.throws(() => route({ sender: "human", content: "ship it" }), /Only the user writes as the user/);
+  assert.throws(() => route({ sender: "Alex Rivera", content: "ship it" }), /Nobody here is called "Alex Rivera"/);
+  assert.throws(() => route({ sender: "you", content: "ship it" }), /Nobody here is called "you"/);
+  const moved = post({ from: "delegator", chat: "human", to: "linus", text: "This question moved to Linus." });
+  assert.deepEqual([moved.receiver, moved.metadata.chat, moved.metadata.to], ["linus", "everyone", []]);
+  const people = [
+    { name: "ada", show: "Ada" },
+    { name: "human", show: "Alex Rivera", kind: "human", aliases: ["alex rivera", "alexrivera"] },
+  ];
+  const partial = partName("@Al", people);
+  assert.equal(partial.hits.filter((h) => h.name === "human").length, 1, "one human autocomplete row");
+  assert.equal(partial.hits.find((h) => h.name === "human").show, "Alex Rivera");
+  assert.equal(partName("@Alex Rivera", people), null, "a finished human name closes the popup");
+  const cjk = [
+    { name: "ada", show: "张三" },
+    { name: "human", show: "You", kind: "human", aliases: ["李四"] },
+  ];
+  assert.deepEqual(mentionsIn("@李四 please", cjk).names, ["human"], "a non-Latin human alias is not treated as taken");
+  assert.deepEqual(mentionsIn("@张三 please", cjk).names, ["ada"]);
+});
+
+test("@second-lead, @second-leader and @segundo-lider reach the Second Leader", (t) => {
+  const project = makeProject(t, { manifest: led({ leadership: { lead: "linus", secondLead: "grace" } }) });
+  const { post } = door(project);
+  const to = (text, extra = {}) => post({ from: "ada", text, type: "question", ...extra }).metadata.to;
+  assert.deepEqual(to("@second-lead which login?"), ["grace"]);
+  assert.deepEqual(to("@second-leader which login?"), ["grace"]);
+  assert.deepEqual(to("@segundo-lider which login?"), ["grace"]);
+  assert.deepEqual(to("need a decision", { to: "second-lead" }), ["grace"]);
+  assert.deepEqual(to("@supervisor which login?"), ["linus"], "the main delegator still gets @supervisor");
+});
+
+test("an unaddressed builder question on the Second Leader's task goes to the Second Leader", (t) => {
+  const manifest = led({
+    leadership: { lead: "linus", secondLead: "grace" },
+    agents: { ...led().agents, nia: { role: "builder", branch: "main", owns: ["review/**"], title: "Idle builder" } },
+  });
+  const project = makeProject(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  assignTask({ ...ctx, sender: "linus", receiver: "ada", taskId: "TA", content: "main track page", track: "main" });
+  assignTask({ ...ctx, sender: "grace", receiver: "nia", taskId: "TB", content: "second track page", track: "second" });
+  const { post } = door(project, project.manifest());
+  const mainQ = post({ from: "ada", text: "Which login for the main page?", type: "question", taskId: "TA" });
+  const secondQ = post({ from: "nia", text: "Which login for the extra page?", type: "question", taskId: "TB" });
+  assert.deepEqual([mainQ.receiver, mainQ.metadata.to, mainQ.metadata.toLead], ["linus", ["linus"], true]);
+  assert.deepEqual([secondQ.receiver, secondQ.metadata.to, secondQ.metadata.toSecondLead], ["grace", ["grace"], true]);
+  assert.equal(secondQ.metadata.toLead, undefined);
+});
+
 test("guidance opens no reply duty and closes no open question", (t) => {
   const project = makeProject(t, { manifest: led(LED) });
   const { post, bus } = door(project);
@@ -457,6 +564,49 @@ test("guidance opens no reply duty and closes no open question", (t) => {
   assert.deepEqual(waiting(), [first.id, second.id]);
   const s = situation({ repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest(), bus });
   assert.equal(s.duties.filter((d) => d.kind === "answer" && d.messageId === none.id).length, 0);
+});
+
+test("the asker takes a question back, and a stranger reads why it stays open", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { post, bus } = door(project);
+  const team = { lead: "linus", members: ["ada", "linus", "grace"] };
+  const of = (id) => requestsIn(bus.messages, team).find((r) => r.msg.id === id);
+  const q = post({ from: "ada", text: "@grace which page comes first?", type: "question" });
+  assert.deepEqual(of(q.id).waiting, ["grace"]);
+
+  const back = post({ from: "ada", text: "No answer is needed any more.", to: "all", asks: false, resolves: [q.id] });
+  assert.equal(of(q.id).cancelled, true);
+  assert.deepEqual(of(q.id).waiting, []);
+  assert.equal(of(q.id).answers.ada, undefined, "taking it back is not an answer");
+  assert.equal(back.metadata.resolves[0], q.id);
+
+  const open = post({ from: "ada", text: "@linus which login?", type: "question" });
+  const before = bus.messages.length;
+  assert.throws(() => post({ from: "grace", text: "Never mind.", to: "ada", resolves: [open.id] }), /stays open/);
+  assert.throws(() => post({ from: "grace", text: "Never mind.", to: "ada", resolves: [open.id] }), /Ada|the user|Linus/);
+  assert.throws(() => post({ from: "ada", text: "x", to: "linus", resolves: ["msg_missing"] }), /no question/);
+  assert.equal(bus.messages.length, before, "a refused close writes nothing");
+  assert.deepEqual(of(open.id).waiting, ["linus"]);
+
+  const byAsked = post({ from: "ada", text: "@grace is the guide ready?", type: "question" });
+  post({ from: "grace", text: "Yes.", to: "ada", resolves: [byAsked.id] });
+  assert.deepEqual(of(byAsked.id).waiting, []);
+  assert.equal(of(byAsked.id).cancelled, false);
+
+  const byLead = post({ from: "ada", text: "@grace which tests?", type: "question" });
+  post({ from: "linus", text: "npm test.", to: "ada", resolves: [byLead.id] });
+  assert.deepEqual(of(byLead.id).waiting, []);
+
+  const byUser = post({ from: "ada", text: "@grace which colour?", type: "question" });
+  post({ from: "human", text: "Blue.", to: "ada", resolves: [byUser.id] });
+  assert.deepEqual(of(byUser.id).waiting, []);
+
+  const closed = post({ from: "ada", text: "@grace one more?", type: "question" });
+  post({ from: "grace", text: "Done.", to: "ada", resolves: [closed.id] });
+  const n = bus.messages.length;
+  const silent = post({ from: "linus", text: "Already closed.", to: "ada", resolves: [closed.id] });
+  assert.equal(bus.messages.length, n, "already closed stays silent");
+  assert.ok(silent.id);
 });
 
 test("resolves closes only the named questions, and a repeat writes nothing new", (t) => {
@@ -479,4 +629,32 @@ test("resolves closes only the named questions, and a repeat writes nothing new"
   const assigned = route({ sender: "linus", receiver: "ada", type: "task_assign", taskId: "DS-CH2", content: "Build the chapter", resolves: [other.id] });
   assert.deepEqual(assigned.message.metadata.resolves, [other.id]);
   assert.deepEqual(waiting(), []);
+});
+
+test("the lead prompt and next step keep closeout open after acceptance", async (t) => {
+  const project = makeProject(t, { manifest: led({ leadership: { lead: "linus", backup: "grace" } }), repo: true });
+  const { out } = cli(project.root, ["prompts", "linus"]);
+  assert.match(out, /stay alert/);
+  assert.match(out, /Ask the user before any push/);
+  assert.match(out, /designated develop branch only/);
+  assert.match(out, /Never push\s+main unless the user names main/);
+  assert.match(out, /Nothing waits for you as done/);
+  assert.match(out, /Do not wait to be told/);
+  assert.match(out, /detailed handoff prompt/);
+  assert.match(out, /each IDE that will collaborate/);
+  assert.match(out, /--prompt/);
+
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  git(project.root, "checkout", "-qb", "feat/ada");
+  project.write("pages/done.txt", "done\n");
+  git(project.root, "add", "pages/done.txt");
+  git(project.root, "commit", "-qm", "ada work");
+  const sha = git(project.root, "rev-parse", "HEAD");
+  assignTask({ ...ctx, sender: "linus", receiver: "ada", taskId: "T20", content: "work" });
+  deliverAssignment({ ...ctx, agent: "ada", taskId: "T20", sha, tests: { command: "npm test", result: "passed" } });
+  decideDelivery({ ...ctx, sender: "linus", taskId: "T20", agent: "ada", verdict: "accepted", content: "ok" });
+  const next = await tools(project).callTool("delegator_next", { agent: "linus" });
+  assert.equal(next.step?.kind, "closeout");
+  assert.match(next.step.text, /await integration/);
+  assert.doesNotMatch(next.text ?? "", /Nothing waits for you/);
 });

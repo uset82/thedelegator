@@ -3,6 +3,15 @@
 How tracked work is proven, from the assignment to the review. For the chat, the
 team you choose and the control, read [supervisor.md](supervisor.md). Since then
 "the lead" in this file means the delegator you chose, or you while nobody leads.
+Update 19 puts the human in the chat: `@human` and the configured human name
+reach you, `#chat/human` opens Everyone, and an idle IDE reads the Delegator chat.
+An unaddressed human line in Everyone is readable by every IDE, and the delegator
+owes the answer.
+A Second Leader you appoint on **#team**, with delegator team second-lead, or
+with a natural chat line such as "ahora tú serás el segundo leader", runs
+parallel project tracks. Unaddressed questions on that track go to the Second
+Leader. Idle-lane leases open an available teammate's files for that track.
+Each leader reviews and closes out only their own track.
 
 One document for the two improvement plans written after the StrudelAI run:
 
@@ -107,7 +116,7 @@ the owner (`delegator consent …`), never by an agent.
 ```json
 { "agents": { "codex": {
   "autoStart": true, "connector": "codex-app-server",
-  "project": "C:/Users/carlos/PROYECTOS/thedelegator",
+  "project": "C:/work/demo",
   "threadId": "019…", "grantedAt": "…", "pausedAt": null, "revokedAt": null } } }
 ```
 
@@ -209,7 +218,92 @@ delegator deliver --agent=codex --task=G1 --sha=HEAD --test-cmd="npx playwright 
 
 # anyone
 delegator receipts                 # needs you · waiting for the delegator · team, with the last signal of each
+
+# built-in REA engine: status, catalog search, and a gated tool call
+delegator rea status
+delegator rea search inspect --read-only
+delegator rea call analyze_web_bundle --agent=codex --args='{"path":"dist"}' --task=G1
+
+# SETTINGUP bootstrap and confined swarms
+delegator bootstrap --spec=setup.json
+delegator bootstrap --spec=setup.json --track-blueprint --worktrees
+delegator swarm list
 ```
+
+`delegator_rea`, `delegator_bootstrap` and `delegator_swarm` are the same
+operations over MCP. A read-only `delegator_rea` call records `checked`
+evidence. In `block`, a tool that acts waits for your permission card.
+`install-hooks` can register REA next to TheDelegator.
+
+## Always-awake hooks
+
+WorkBuddy's end hook answers `{ decision: "block", reason }` when the turn is
+not finished. `continue: false` stopped the session.
+
+OpenCode is woken by `.opencode/plugins/thedelegator.mjs`, written by
+`install-hooks`. The plugin calls `bin/hook.mjs --ide=opencode` on
+`session.created`, `session.idle`, `session.deleted`, and tool execute
+before/after. On idle it watches `.delegator/messages` unless
+`DELEGATOR_LISTEN=0`, then wakes that session with
+`client.session.promptAsync`.
+
+WorkBuddy hooks are written to `.codebuddy/settings.local.json` and
+`.workbuddy/settings.local.json`, and to `.workbuddy-ai/settings.local.json`
+when that folder exists.
+
+## SkyWake 2.0
+
+SkyWake 2.0 is TheDelegator's own hands on Windows, Mac and Linux: every IDE has
+its own pointer, your mouse, keyboard and front window stay yours, and waking
+tries SkyWake first with code only as the reserve for a closed window. The user
+guide is [supervisor.md](supervisor.md#skywake-20); the agreement is
+[skywake.md](skywake.md).
+
+The Second Leader watches its own track, reports stuck IDEs, and leaves the
+Main Plan with the main delegator.
+
+## Plan thermometer
+
+**Tasks** and **Home** show plan progress as an execution mercury. The live
+percent comes from collaborating IDEs marking their own personal phases:
+
+```powershell
+delegator phase p1 --agent=codex
+delegator phase p1 --agent=codex --undo
+```
+
+`delegator_phase` is the same mark over MCP. A done phase raises the mercury.
+Reopening it with `--undo` or `done=false` lowers the mercury. Standby plans
+with no build work stay out of the denominator. `#tasks/plan/main` shows only
+actively working IDEs; an idle IDE needs no placeholder standby plan. When a
+proposal is accepted, official IDE logos, including VS Code, sync automatically.
+
+The Main Plan overlay is a second number. The delegator marks a main-plan
+phase only after checking the exact SHA and tests. If the mercury and that
+overlay diverge, review is pending. Neither percent is remote Git integration.
+
+When an IDE finishes every personal-plan phase (`complete` on that
+`planForecast().perIde` row: `total > 0` and `done === total`), **Tasks** and
+**Home** show green **Done** on the personal-plan card, the per-IDE
+thermometer row, and the Home chip. A one-shot CSS confetti burst plays only
+when an open page sees unfinished become finished. Reload keeps **Done** and
+does not replay the burst. Reopening a phase with `--undo` or `done=false`
+hides **Done**. `prefers-reduced-motion` keeps **Done** and skips the burst.
+Empty plans stay without **Done**. This is plan completion, never Git
+integration.
+
+Estimates stay labeled as estimates:
+
+- **Elapsed** is wall time since the plan started, or until the last `doneAt`
+  when execution is complete.
+- **Time left** is the median duration of completed personal phases times the
+  remaining phases, and only after at least two phases have `doneAt`.
+- **Token forecast** is `tokensSpent / (mercuryPercent / 100)` when the mercury
+  is above 0. It counts tokens only, never USD. Missing usage is `no data`.
+  Incomplete usage is `partial`.
+
+The assigned forecast helper is `planForecast`, with `mercuryPercent`,
+`verifiedPercent`, `tokensSpent`, `tokensForecast` and `coverage`.
 
 ## Review of v2 (`526ddb7`, `928c901`)
 

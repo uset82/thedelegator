@@ -12,11 +12,13 @@ import { situation, stepsFor } from "../lib/obligations.mjs";
 import { buildAssignmentsSnapshot, recordReceipt, reserveStart } from "../lib/receipts.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
 import { changeTeam, leadershipOf, undoTeamChange } from "../lib/team.mjs";
-import { TEAM, fakeClock, git, makeProject } from "./team-helpers.mjs";
+import { TEAM, fakeClock, git, makeProject, readyPlans } from "./team-helpers.mjs";
 
 function still(t, { repo = false } = {}) {
   fakeClock(t);
-  const project = makeProject(t, { repo, manifest: { ...structuredClone(TEAM), leadership: { lead: "linus", backup: "" } } });
+  const manifest = { ...structuredClone(TEAM), leadership: { lead: "linus", backup: "" } };
+  const project = makeProject(t, { repo, manifest });
+  readyPlans(project, manifest);
   const ctx = { repoRoot: project.root, storageDir: project.storageDir };
   const now = () => ({ ...ctx, manifest: project.manifest(), bus: project.bus() });
   return {

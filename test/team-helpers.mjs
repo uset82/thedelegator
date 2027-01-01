@@ -12,7 +12,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MessageBus } from "../lib/bus.mjs";
 import { Orchestrator } from "../lib/orchestrator.mjs";
+import { markPhase, writePlan } from "../lib/plans.mjs";
 import { createBridgeServer } from "../lib/server.mjs";
+import { leadershipOf, memberNames } from "../lib/team.mjs";
 import { childEnv } from "./helpers.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -97,6 +99,19 @@ export const git = (cwd, ...args) =>
       GIT_CONFIG_SYSTEM: join(cwd, ".none"),
     },
   }).trim();
+
+/** Finished plans, so a test about something else is not asked to write them. */
+export function readyPlans(project, manifest = project.manifest()) {
+  const lead = leadershipOf(manifest).lead;
+  if (!lead) return;
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest };
+  writePlan(ctx, { sender: lead, for: "main", title: "Ready", phases: ["Done"] });
+  markPhase(ctx, { agent: lead, plan: "main", phase: "p1" });
+  for (const name of memberNames(manifest)) {
+    writePlan(ctx, { sender: lead, for: name, title: name, phases: ["Done"], prompt: `${name} does its own files.` });
+    markPhase(ctx, { agent: name, plan: name, phase: "p1" });
+  }
+}
 
 /** A scratch project with a team file, and git when asked for. */
 export function makeProject(t, { manifest = TEAM, files = {}, repo = false, prefix = "delegator-team-" } = {}) {

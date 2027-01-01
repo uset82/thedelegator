@@ -84,7 +84,7 @@ export const SPEAKS = {
     ...likeClaude,
     base: (root) => ({ ...likeClaude.base(root), generation_id: "g1" }),
     end: { stop_hook_active: false },
-    again: (j) => j?.continue === false && j.reason,
+    again: (j) => j?.decision === "block" && j.reason,
     refused: (j) => j?.continue === false && j.stopReason,
   },
   dsh: { ...likeClaude },
@@ -222,7 +222,7 @@ export class Window {
 
 /** `delegator chat` as you start it, and your page in a browser. */
 export async function realHub(t, root) {
-  const child = spawn(process.execPath, [CLI, "chat", "--port=0", "--no-telemetry-logs"], { cwd: root, env: cleanEnv(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  const child = spawn(process.execPath, [CLI, "chat", "--port=0", "--no-telemetry-logs"], { cwd: root, env: { ...cleanEnv(), DELEGATOR_DISABLE_PULSE: "1" }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   atEnd(t, () => stop(child));
   let out = "";
   const url = await new Promise((done, fail) => {

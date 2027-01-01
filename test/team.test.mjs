@@ -14,25 +14,41 @@ import { createMcpServer } from "../lib/mcp.mjs";
 import { Orchestrator, createAutoOrchestrator } from "../lib/orchestrator.mjs";
 import { buildTaskLedger } from "../lib/tasks.mjs";
 import {
+  HUMAN,
   acceptTeamFile,
   activeLead,
+  activeLeaders,
   applyApproved,
   changeTeam,
   displayName,
   findMember,
+  humanAliases,
+  humanOf,
+  isHumanAlias,
+  isLeader,
   isYourTerminal,
+  keepApprovedTeam,
   leadershipOf,
   loadTeam,
+  memberNames,
   modelMatches,
   openProposals,
+  parseHumanLeadershipDirective,
   proposeTeamChange,
+  readApproved,
   rememberTeam,
+  secondLeadOf,
   setStandIn,
   settleProposal,
   supervisionOf,
+  teamDir,
   teamFileNotice,
   undoTeamChange,
 } from "../lib/team.mjs";
+import { writeJson } from "../lib/store.mjs";
+import { createTeamCommands, parseTeamWords } from "../lib/team-cli.mjs";
+import { logoFile, logoUrl } from "../lib/logos.mjs";
+import { buildPrompt } from "../lib/prompts.mjs";
 import { noteWindow } from "../lib/presence.mjs";
 import { childEnv, eventually } from "./helpers.mjs";
 import { CLI, TEAM, atEnd, cli, makeProject, startHub, stop } from "./team-helpers.mjs";
@@ -212,7 +228,7 @@ test("you choose the team, everybody hears about it, and you can undo it", (t) =
   assert.deepEqual(project.manifest().agents.ada.owns, ["pages/**"]);
   assert.equal(leadershipOf(project.manifest()).lead, "grace");
   undoTeamChange(ctx);
-  assert.deepEqual(leadershipOf(project.manifest()), { lead: "linus", backup: "grace", reviewer: null, chosen: true });
+  assert.deepEqual(leadershipOf(project.manifest()), { lead: "linus", secondLead: null, backup: "grace", reviewer: null, chosen: true });
   assert.equal(project.manifest().agents.linus.role, "architect");
   undoTeamChange(ctx);
   assert.equal(leadershipOf(project.manifest()).lead, null);
@@ -373,4 +389,297 @@ test("an agent can't switch its own control off by editing the team file", (t) =
   acceptTeamFile(ctx);
   assert.equal(supervisionOf(loadTeam(ctx)).mode, "off");
   assert.equal(teamFileNotice(loadTeam(ctx)), null);
+});
+
+test("secondLead contract, team-cli aliases, and human Spanish/English leadership directives", (t) => {
+  const project = makeProject(t);
+  const ctx = ctxOf(project);
+
+  changeTeam({ ...ctx, change: { lead: "linus", secondLead: "grace", backup: "ada" } });
+  assert.equal(secondLeadOf(loadTeam(ctx)), "grace");
+  assert.deepEqual(activeLeaders(loadTeam(ctx), ctx), { primary: "linus", second: "grace", all: ["linus", "grace"] });
+  assert.equal(isLeader("linus", loadTeam(ctx), ctx), true);
+  assert.equal(isLeader("grace", loadTeam(ctx), ctx), true);
+  assert.equal(isLeader("ada", loadTeam(ctx), ctx), false);
+
+  // Unapproved disk edits to secondLead are ignored until approved.
+  editFile(project, (m) => (m.leadership.secondLead = "ada"));
+  assert.equal(secondLeadOf(loadTeam(ctx)), "grace");
+  assert.equal(teamFileNotice(loadTeam(ctx)).says.secondLead, "ada");
+  changeTeam({ ...ctx, change: { secondLead: "grace" } }); // keep
+
+  // Cannot equal lead; promoting secondLead to lead clears secondLead.
+  assert.throws(() => changeTeam({ ...ctx, change: { secondLead: "linus" } }), /already the delegator/);
+  changeTeam({ ...ctx, change: { lead: "grace" } });
+  assert.equal(leadershipOf(loadTeam(ctx)).lead, "grace");
+  assert.equal(secondLeadOf(loadTeam(ctx)), null);
+
+  // team-cli aliases
+  const m = loadTeam(ctx);
+  assert.deepEqual(parseTeamWords(["second-lead", "ada"], m), { secondLead: "ada" });
+  assert.deepEqual(parseTeamWords(["second-leader", "linus"], m), { secondLead: "linus" });
+  assert.deepEqual(parseTeamWords(["segundo-lider", "none"], m), { secondLead: "" });
+
+  // Natural-language Spanish & English human directives
+  assert.deepEqual(parseHumanLeadershipDirective("ahora tú serás el segundo leader", { targetAgent: "linus", manifest: m }), {
+    kind: "secondLead",
+    action: "appoint",
+    agent: "linus",
+    change: { secondLead: "linus" },
+  });
+  assert.deepEqual(parseHumanLeadershipDirective("@ada ahora tu eres el segundo lider!", { manifest: m }), {
+    kind: "secondLead",
+    action: "appoint",
+    agent: "ada",
+    change: { secondLead: "ada" },
+  });
+  assert.deepEqual(parseHumanLeadershipDirective("You are the second leader", { targetAgent: "ada", manifest: m }), {
+    kind: "secondLead",
+    action: "appoint",
+    agent: "ada",
+    change: { secondLead: "ada" },
+  });
+  assert.deepEqual(parseHumanLeadershipDirective("make linus second leader", { manifest: m }), {
+    kind: "secondLead",
+    action: "appoint",
+    agent: "linus",
+    change: { secondLead: "linus" },
+  });
+  assert.deepEqual(parseHumanLeadershipDirective("ya no eres el segundo leader", { targetAgent: "linus", manifest: m }), {
+    kind: "secondLead",
+    action: "revoke",
+    agent: null,
+    change: { secondLead: "" },
+  });
+  assert.deepEqual(parseHumanLeadershipDirective("you are no longer second leader", { targetAgent: "linus", manifest: m }), {
+    kind: "secondLead",
+    action: "revoke",
+    agent: null,
+    change: { secondLead: "" },
+  });
+  assert.deepEqual(parseHumanLeadershipDirective("you are the main delegator now", { targetAgent: "ada", manifest: m }), {
+    kind: "lead",
+    action: "appoint",
+    agent: "ada",
+    change: { lead: "ada" },
+  });
+
+  // Rejects questions, code fences, and unknown names
+  assert.equal(parseHumanLeadershipDirective("ahora tu seras el segundo leader?", { targetAgent: "linus", manifest: m }), null);
+  assert.equal(parseHumanLeadershipDirective("```\nYou are the second leader\n```", { targetAgent: "linus", manifest: m }), null);
+  assert.equal(parseHumanLeadershipDirective("make nobody second leader", { manifest: m }), null);
+});
+
+test("appointing secondLead on an unchosen team persists in approved state and survives non-leadership changes", (t) => {
+  // Case A: fresh unchosen team with no lead at all
+  const emptyLeadProject = makeProject(t);
+  const emptyCtx = ctxOf(emptyLeadProject);
+  assert.equal(leadershipOf(loadTeam(emptyCtx)).chosen, false);
+  assert.equal(secondLeadOf(loadTeam(emptyCtx)), null);
+
+  changeTeam({ ...emptyCtx, change: { secondLead: "grace" } });
+  assert.equal(emptyLeadProject.manifest().leadership.secondLead, "grace");
+  assert.equal(secondLeadOf(loadTeam(emptyCtx)), "grace");
+  assert.equal(leadershipOf(loadTeam(emptyCtx)).secondLead, "grace");
+
+  // Subsequent non-leadership edits keep secondLead intact
+  changeTeam({ ...emptyCtx, change: { members: { ada: { job: "Frontend builder" } } } });
+  assert.equal(secondLeadOf(loadTeam(emptyCtx)), "grace");
+
+  // Case B: legacy unchosen team (shared.owner = "ada", rememberTeam pinned chosen:false)
+  const legacyProject = makeProject(t, { manifest: led() });
+  const legacyCtx = ctxOf(legacyProject);
+  rememberTeam(legacyCtx);
+  assert.equal(leadershipOf(loadTeam(legacyCtx)).chosen, false);
+  assert.equal(leadershipOf(loadTeam(legacyCtx)).lead, "ada");
+
+  changeTeam({ ...legacyCtx, change: { secondLead: "grace" } });
+  assert.equal(secondLeadOf(loadTeam(legacyCtx)), "grace");
+  assert.equal(leadershipOf(loadTeam(legacyCtx)).lead, "ada");
+  assert.equal(leadershipOf(loadTeam(legacyCtx)).chosen, false, "appointing secondLead does not fabricate a primary lead choice");
+
+  // Agent CLI still cannot self-promote on an unchosen team (only proposes, exit code 3)
+  const unchosen2 = makeProject(t);
+  const asked = cli(unchosen2.root, ["team", "second-lead", "grace", "--by=grace"]);
+  assert.equal(asked.code, 3, asked.err);
+  assert.equal(secondLeadOf(loadTeam(ctxOf(unchosen2))), null);
+});
+
+test("UP19-01: manifest.human profile, aliases, collision guards, anti-tamper, CLI refusal, undo, and chat-first prompts", (t) => {
+  const project = makeProject(t);
+  const ctx = ctxOf(project);
+
+  // Defaults stay backward compatible when unnamed.
+  const initial = loadTeam(ctx);
+  assert.deepEqual(humanOf(initial), { id: HUMAN, name: "", show: "You", role: "", logoSource: "", configured: false });
+  assert.equal(displayName(HUMAN, initial), "the user");
+  assert.deepEqual(humanAliases(initial), ["human", "you", "user", "owner"]);
+  assert.equal(isHumanAlias("@you", initial), true);
+  assert.equal(isHumanAlias("Alex", initial), false);
+  assert.equal(memberNames(initial).includes(HUMAN), false, "HUMAN stays out of manifest.agents");
+
+  // Unconfigured prompt still reinforces Delegator-chat-first workflow.
+  const defaultPrompt = buildPrompt("ada", initial, ctx);
+  assert.match(defaultPrompt, /TheDelegator chat/);
+  assert.match(defaultPrompt, /instead of asking them to type in an IDE window/);
+
+  // User sets human profile via changeTeam: name, role, avatar.
+  const set = changeTeam({ ...ctx, change: { human: { name: "Alex Rivera", role: "Product Owner", logoSource: "/ui/mark.svg" } } });
+  assert.equal(set.changed.length, 3);
+  const updated = loadTeam(ctx);
+  assert.deepEqual(humanOf(updated), {
+    id: HUMAN,
+    name: "Alex Rivera",
+    show: "Alex Rivera",
+    role: "Product Owner",
+    logoSource: "/ui/mark.svg",
+    configured: true,
+  });
+  assert.equal(displayName(HUMAN, updated), "Alex Rivera");
+  assert.equal(memberNames(updated).includes(HUMAN), false, "configuring human never adds HUMAN to manifest.agents");
+  assert.ok(humanAliases(updated).includes("alex rivera"));
+  assert.ok(humanAliases(updated).includes("alexrivera"));
+  assert.equal(isHumanAlias("@Alex Rivera", updated), true);
+  assert.equal(isHumanAlias("alexrivera", updated), true);
+  assert.equal(isHumanAlias("ada", updated), false);
+
+  // Prompt names the human participant so IDEs talk directly to them in chat.
+  const namedPrompt = buildPrompt("ada", updated, ctx);
+  assert.match(namedPrompt, /The human on this team is Alex Rivera \(Product Owner\)/);
+  assert.match(namedPrompt, /@Alex Rivera or @human/);
+
+  // Collision and validation guards.
+  assert.throws(() => changeTeam({ ...ctx, change: { human: { name: "Ada" } } }), /already used by Ada/);
+  assert.throws(() => changeTeam({ ...ctx, change: { human: { name: "delegator" } } }), /reserved name/);
+  assert.throws(() => changeTeam({ ...ctx, change: { human: { name: "everyone" } } }), /reserved name/);
+  assert.throws(() => changeTeam({ ...ctx, change: { human: { logoSource: "http://insecure.example/a.png" } } }), /Avatar URL must be an https:\/\/ link or a local \/ui\//);
+  assert.throws(() => changeTeam({ ...ctx, change: { members: { "Alex Rivera": {} } } }), /already used by the human profile/);
+  assert.throws(() => changeTeam({ ...ctx, change: { members: { ada: { label: "Alex Rivera" } } } }), /already used by the human profile/);
+
+  // Agents cannot propose or run team human changes, and disk tampering is ignored until accepted.
+  assert.throws(() => proposeTeamChange({ ...ctx, by: "ada", change: { human: { name: "Hijack" } } }), /Only the user sets their own name/);
+  const agentCli = cli(project.root, ["team", "human", "--name=Hijack"]);
+  assert.equal(agentCli.code, 2, "non-TTY/agent shell cannot change human profile");
+  assert.equal(humanOf(loadTeam(ctx)).name, "Alex Rivera");
+
+  editFile(project, (m) => (m.human = { name: "Tampered" }));
+  assert.equal(humanOf(loadTeam(ctx)).name, "Alex Rivera", "unapproved disk edit to manifest.human is ignored");
+  assert.equal(teamFileNotice(loadTeam(ctx)).says.human.name, "Tampered");
+  acceptTeamFile(ctx);
+  assert.equal(humanOf(loadTeam(ctx)).name, "Tampered");
+  undoTeamChange(ctx);
+  assert.equal(humanOf(loadTeam(ctx)).name, "Alex Rivera");
+
+  // Undo restores empty human profile cleanly.
+  undoTeamChange(ctx);
+  assert.equal(humanOf(loadTeam(ctx)).configured, false);
+  assert.equal(displayName(HUMAN, loadTeam(ctx)), "the user");
+  assert.equal(project.manifest().human, undefined);
+
+  // CLI word parser supports flags, positional name, and --clear.
+  assert.deepEqual(parseTeamWords(["human"], initial, { name: "Sam", role: "Owner", avatar: "/ui/mark.svg" }), {
+    human: { name: "Sam", role: "Owner", logoSource: "/ui/mark.svg" },
+  });
+  assert.deepEqual(parseTeamWords(["human", "Sam"], initial, {}), { human: { name: "Sam" } });
+  assert.deepEqual(parseTeamWords(["human"], initial, { clear: true }), { human: null });
+  assert.deepEqual(parseTeamWords(["human", "clear"], initial, {}), { human: null });
+});
+
+test("UP19-01 consistency: final team rejects ide/undo collisions with human name and CLI team undo clears cached human avatar", async (t) => {
+  // (1) Setting human name "Codex (ada)" then setting members.ada.ide = "codex" would collide on displayName("ada").
+  const p1 = makeProject(t);
+  const ctx1 = ctxOf(p1);
+  changeTeam({ ...ctx1, change: { human: { name: "Codex (ada)" } } });
+  assert.equal(isHumanAlias("Codex (ada)", loadTeam(ctx1)), true);
+  assert.throws(() => changeTeam({ ...ctx1, change: { members: { ada: { ide: "codex" } } } }), /already used by Codex \(ada\)/);
+  assert.equal(loadTeam(ctx1).agents.ada.ide, undefined, "colliding ide change was rejected");
+  assert.equal(isHumanAlias("Codex (ada)", loadTeam(ctx1)), true, "human alias stays intact");
+
+  // (2) Set human Alex -> rename to Sam -> set ada.label = Alex -> undo rename by id must fail instead of creating collision.
+  const p2 = makeProject(t);
+  const ctx2 = ctxOf(p2);
+  changeTeam({ ...ctx2, change: { human: { name: "Alex" } } });
+  const rename = changeTeam({ ...ctx2, change: { human: { name: "Sam" } } });
+  changeTeam({ ...ctx2, change: { members: { ada: { label: "Alex" } } } });
+  assert.throws(() => undoTeamChange({ ...ctx2, id: rename.id }), /already used by Alex/);
+  assert.equal(humanOf(loadTeam(ctx2)).name, "Sam", "failed undo left manifest untouched");
+  assert.equal(isHumanAlias("Sam", loadTeam(ctx2)), true);
+
+  // (3) CLI `team human --avatar=/ui/mark.svg` then `team undo` clears cached /logo/human.
+  const p3 = makeProject(t);
+  const ctx3 = ctxOf(p3);
+  const cmds = createTeamCommands({
+    loadManifest: () => ({ root: p3.root, manifest: loadTeam(ctx3) }),
+    yours: () => true,
+  });
+  await cmds.team(["human", "--avatar=/ui/mark.svg"]);
+  assert.equal(logoUrl(ctx3, HUMAN), "/logo/human");
+  assert.ok(logoFile(ctx3, HUMAN));
+  await cmds.team(["undo"]);
+  assert.equal(humanOf(loadTeam(ctx3)).logoSource, "");
+  assert.equal(logoUrl(ctx3, HUMAN), null, "team undo clears cached /logo/human when logoSource becomes empty");
+  assert.equal(logoFile(ctx3, HUMAN), null);
+});
+
+test("UP19-01 approval pinning: rememberTeam, approveAndSave empty baseline, and legacy approval records pin human against disk tampering", (t) => {
+  // (1) Initial empty baseline via rememberTeam writes explicit human: null and blocks disk injection.
+  const pEmpty = makeProject(t);
+  const ctxEmpty = ctxOf(pEmpty);
+  assert.equal(rememberTeam(ctxEmpty), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(readApproved(ctxEmpty), "human"), true, "rememberTeam persists explicit human key");
+  assert.equal(readApproved(ctxEmpty).human, null);
+  editFile(pEmpty, (m) => (m.human = { name: "Injected" }));
+  assert.equal(humanOf(loadTeam(ctxEmpty)).configured, false, "disk injection is ignored after empty rememberTeam");
+  assert.equal(teamFileNotice(loadTeam(ctxEmpty)).says.human.name, "Injected");
+  assert.equal(teamFileNotice(loadTeam(ctxEmpty)).approved.human, null);
+  keepApprovedTeam(ctxEmpty);
+  assert.equal(pEmpty.manifest().human, undefined, "keepApprovedTeam strips unapproved human from disk");
+  assert.equal(teamFileNotice(loadTeam(ctxEmpty)), null);
+
+  // (2) Initial configured profile via rememberTeam writes that profile and pins edits or deletions.
+  const pNamed = makeProject(t, { manifest: { ...structuredClone(TEAM), human: { name: "Jordan", role: "Owner" } } });
+  const ctxNamed = ctxOf(pNamed);
+  assert.equal(rememberTeam(ctxNamed), true);
+  assert.deepEqual(readApproved(ctxNamed).human, { name: "Jordan", role: "Owner" });
+  editFile(pNamed, (m) => (m.human = { name: "Spoof" }));
+  assert.equal(humanOf(loadTeam(ctxNamed)).name, "Jordan", "tampered human edit is pinned back to remembered profile");
+  assert.equal(teamFileNotice(loadTeam(ctxNamed)).says.human.name, "Spoof");
+  editFile(pNamed, (m) => delete m.human);
+  assert.equal(humanOf(loadTeam(ctxNamed)).name, "Jordan", "unapproved human deletion is pinned back to remembered profile");
+
+  // (3) approveAndSave (non-human changeTeam on empty baseline) persists explicit human: null and pins disk injection.
+  const pSave = makeProject(t);
+  const ctxSave = ctxOf(pSave);
+  changeTeam({ ...ctxSave, change: { lead: "ada" } });
+  assert.equal(Object.prototype.hasOwnProperty.call(readApproved(ctxSave), "human"), true, "approveAndSave persists explicit human: null on empty baseline");
+  assert.equal(readApproved(ctxSave).human, null);
+  editFile(pSave, (m) => (m.human = { name: "Sneaky" }));
+  assert.equal(humanOf(loadTeam(ctxSave)).configured, false, "disk injection is ignored after non-human changeTeam");
+  assert.equal(teamFileNotice(loadTeam(ctxSave)).says.human.name, "Sneaky");
+
+  // (4) Legacy pre-Update 19 approval record (omits human key) produces no false notice when clean, and pins disk injection to null.
+  const pLegacy = makeProject(t);
+  const ctxLegacy = ctxOf(pLegacy);
+  writeJson(join(teamDir(ctxLegacy), "current.json"), {
+    version: 1,
+    lead: "ada",
+    secondLead: null,
+    backup: null,
+    reviewer: null,
+    chosen: true,
+    control: supervisionOf(pLegacy.manifest()),
+    controlSince: "2026-01-01T00:00:00.000Z",
+    at: "2026-01-01T00:00:00.000Z",
+    by: HUMAN,
+    via: "page",
+  });
+  editFile(pLegacy, (m) => (m.leadership = { lead: "ada", backup: "" }));
+  assert.equal(teamFileNotice(loadTeam(ctxLegacy)), null, "clean legacy approval record triggers no false notice");
+  editFile(pLegacy, (m) => (m.human = { name: "LegacyHijack" }));
+  assert.equal(humanOf(loadTeam(ctxLegacy)).configured, false, "legacy approval record without human key still pins disk injection to null");
+  assert.equal(teamFileNotice(loadTeam(ctxLegacy)).says.human.name, "LegacyHijack");
+  assert.equal(teamFileNotice(loadTeam(ctxLegacy)).approved.human, null);
+  acceptTeamFile(ctxLegacy);
+  assert.equal(humanOf(loadTeam(ctxLegacy)).name, "LegacyHijack", "acceptTeamFile explicitly approves the edited human profile");
+  assert.deepEqual(readApproved(ctxLegacy).human, { name: "LegacyHijack" });
 });

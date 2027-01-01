@@ -5,10 +5,11 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { changeTeam } from "../lib/team.mjs";
-import { iconsIn, isSquareEnough, logoFile, logoUrl, rememberLogo } from "../lib/logos.mjs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { HUMAN, changeTeam } from "../lib/team.mjs";
+import { clearLogo, iconsIn, isSquareEnough, logoFile, logoUrl, rememberLogo, rememberLogos, ensureLocalTeamLogos, ensureTeamLogos, needsTeamLogos } from "../lib/logos.mjs";
 import { chatView } from "../lib/chat-view.mjs";
 import { TEAM, makeProject, startHub } from "./team-helpers.mjs";
 
@@ -130,4 +131,122 @@ test("wide social banners are rejected in favor of square icons, and custom logo
   const served = await hub.call("GET", "/logo/grok");
   assert.equal(served.status, 200);
   assert.equal(served.headers["cache-control"], "no-cache");
+});
+
+test("VSC and VS Code members automatically get the official square VS Code vector logo via ensureTeamLogos", async (t) => {
+  const base = {
+    ...structuredClone(TEAM),
+    agents: {
+      antigravity: { role: "builder", branch: "feat/antigravity", owns: ["lib/**"] },
+      cursor: { role: "builder", branch: "feat/cursor", owns: ["docs/**"] },
+    },
+    leadership: { lead: "antigravity", backup: "cursor" },
+  };
+  const project = makeProject(t, { manifest: base });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  assert.equal(needsTeamLogos(ctx, project.manifest()), false, "built-in shipped IDEs need no extra logo download");
+
+  const { manifest } = changeTeam({
+    ...ctx,
+    change: {
+      members: {
+        vsc: { label: "VSC", model: "grok", owns: [] },
+      },
+      reviewer: "vsc",
+    },
+  });
+
+  assert.equal(needsTeamLogos(ctx, manifest), true);
+  const savedLocal = ensureLocalTeamLogos(ctx, manifest);
+  assert.deepEqual(savedLocal, ["vsc"]);
+  assert.equal(needsTeamLogos(ctx, manifest), false);
+  assert.equal(logoUrl(ctx, "vsc"), "/logo/vsc");
+
+  const savedAll = await ensureTeamLogos(ctx, manifest);
+  assert.deepEqual(savedAll, []);
+
+  const view = chatView({ ...ctx, manifest, bus: project.bus() });
+  const vsc = view.team.members.find((m) => m.name === "vsc");
+  assert.equal(vsc.show, "VSC");
+  assert.equal(vsc.logo, "/logo/vsc");
+
+  const hub = await startHub(t, project);
+  const hit = await hub.call("GET", "/logo/vsc");
+  assert.equal(hit.status, 200);
+  assert.match(hit.headers["content-type"], /image\/svg\+xml/);
+  assert.match(hit.text, /<svg\b/);
+});
+
+test("the original SkyWake mark ships as a bundled square logo and is served with the page", async (t) => {
+  const file = join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "ui", "logos", "skywake.svg");
+  assert.ok(existsSync(file), "templates/ui/logos/skywake.svg is bundled");
+  const svg = readFileSync(file, "utf8");
+  assert.match(svg, /viewBox="0 0 24 24"/);
+  assert.match(svg, /<title>SkyWake<\/title>/);
+  assert.doesNotMatch(svg, /gradient|filter|<script|href="http/i, "flat, self-contained vector mark");
+  assert.doesNotMatch(svg, /chatgpt|openai|grok|xai|opensky|nimwing/i, "original art, not a borrowed product logo");
+
+  const project = makeProject(t, { manifest: TEAM });
+  const hub = await startHub(t, project);
+  const hit = await hub.call("GET", "/ui/logos/skywake.svg");
+  assert.equal(hit.status, 200);
+  assert.match(hit.headers["content-type"], /image\/svg\+xml/);
+  assert.match(hit.text, /<title>SkyWake<\/title>/);
+});
+
+test("UP19-01: human avatar caches locally under /logo/human, clears cleanly, never scrapes without URL, and keeps SSRF guard", async (t) => {
+  const project = makeProject(t, { manifest: TEAM });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+
+  // Without an explicit logoSource, rememberLogo for human never hits the network.
+  let fetches = 0;
+  const noFetch = await rememberLogo(ctx, HUMAN, {
+    manifest: project.manifest(),
+    force: true,
+    fetchImpl: async () => {
+      fetches++;
+      throw new Error("should not fetch");
+    },
+  });
+  assert.equal(noFetch, null);
+  assert.equal(fetches, 0, "human without avatar URL never scrapes the web");
+
+  // Local /ui/ asset caches to .delegator/logos/human.svg and serves at /logo/human.
+  const { manifest } = changeTeam({ ...ctx, change: { human: { name: "Alex", logoSource: "/ui/mark.svg" } } });
+  assert.equal(needsTeamLogos(ctx, manifest), true);
+  const local = ensureLocalTeamLogos(ctx, manifest);
+  assert.ok(local.includes(HUMAN));
+  assert.equal(logoUrl(ctx, HUMAN), "/logo/human");
+  assert.ok(logoFile(ctx, HUMAN)?.endsWith("human.svg"));
+
+  const hub = await startHub(t, project);
+  const served = await hub.call("GET", "/logo/human");
+  assert.equal(served.status, 200);
+  assert.match(served.headers["content-type"], /image\/svg\+xml/);
+  assert.match(served.text, /<svg\b/);
+
+  // Clearing human logoSource removes the cached file.
+  await rememberLogos({ ...ctx, manifest: project.manifest() }, { human: { logoSource: "" } });
+  assert.equal(logoUrl(ctx, HUMAN), null);
+  assert.equal(logoFile(ctx, HUMAN), null);
+
+  // Explicit https:// avatar is fetched with SSRF check intact.
+  const saved = await rememberLogo(ctx, HUMAN, {
+    manifest: project.manifest(),
+    logoSource: "https://example.com/avatar.png",
+    force: true,
+    fetchImpl: site({ image: pngOf(128, 128) }),
+    resolve: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+  assert.equal(saved, "/logo/human");
+  assert.equal(clearLogo(ctx, HUMAN), true);
+  assert.equal(logoUrl(ctx, HUMAN), null);
+
+  const blocked = await rememberLogo(ctx, HUMAN, {
+    manifest: project.manifest(),
+    logoSource: "https://127.0.0.1/avatar.png",
+    force: true,
+    fetchImpl: site({ image: pngOf(128, 128) }),
+  });
+  assert.equal(blocked, null, "private IP avatar URL is still refused");
 });

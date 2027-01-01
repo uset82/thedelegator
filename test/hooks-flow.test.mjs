@@ -5,20 +5,24 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setPaused } from "../lib/cases.mjs";
 import { postMessage } from "../lib/chat.mjs";
 import { correct } from "../lib/guidance.mjs";
 import { modelInLog, run } from "../lib/hooks/run.mjs";
+import { RULES, ruleFiles } from "../lib/hooks/rules.mjs";
 import { commandIn, teamLine, youAreThere } from "../lib/hooks/team-line.mjs";
 import { listPermissions, openPermission } from "../lib/permissions.mjs";
 import { presenceOf, readWindow, seenAt } from "../lib/presence.mjs";
 import { situation } from "../lib/obligations.mjs";
+import { writePlan } from "../lib/plans.mjs";
 import { nextStep } from "../lib/supervision-tools.mjs";
-import { changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
-import { cli, makeProject } from "./team-helpers.mjs";
+import { logoFile } from "../lib/logos.mjs";
+import { changeTeam, leadershipOf, loadTeam, proposeTeamChange, rememberTeam } from "../lib/team.mjs";
+import { eventually } from "./helpers.mjs";
+import { cli, makeProject, readyPlans } from "./team-helpers.mjs";
 
 const ATTENDED = { CLAUDE_CODE_SESSION_ATTENDED: "1" };
 const later = (ms, fn) => new Promise((done) => setTimeout(() => done(fn()), ms));
@@ -46,8 +50,10 @@ function team(t, { mode = "block", ides = { ada: "claude_code", linus: "codex", 
   for (const [name, ide] of Object.entries(ides)) manifest.agents[name].ide = ide;
   for (const [name, cfg] of Object.entries(agents)) manifest.agents[name] = { ...manifest.agents[name], ...cfg };
   const p = makeProject(t, { manifest, files: { "engine/a.js": "1\n" } });
-  const ctx = { repoRoot: p.root, storageDir: p.storageDir };
+  const ctx = { repoRoot: p.root, storageDir: p.storageDir, manifest };
   rememberTeam(ctx);
+  // These turns are about listening and closeout, not about writing the plans.
+  readyPlans(p, manifest);
   const inputs = {
     claude_code: (s) => ({ session_id: s, cwd: p.root }),
     codex: (s) => ({ session_id: s, cwd: p.root }),
@@ -224,11 +230,10 @@ test("poll-only sessions get an explicit fallback reminder and never enter liste
   assert.notEqual(p.window("ada", "d1")?.turn, "listening");
 
   const open = text(await p.hook("opencode", "start", {}, { session: "o1" }));
-  assert.match(open, /poll-only/);
-  assert.match(open, /next --agent=linus/);
-  assert.match(open, /delegator_wait/);
+  assert.match(open, /Wake mode: plugin/);
+  assert.match(open, /automatic wake on/);
   assert.equal(text(await p.hook("opencode", "end", { last_assistant_message: "Done." }, { session: "o1" })), "");
-  assert.notEqual(p.window("linus", "o1")?.turn, "listening");
+  assert.equal(p.window("linus", "o1")?.turn, "listening", "the plugin watches after an idle end");
 
   // Hooked IDEs still hear the deferral boundary and can be woken.
   const claude = text(await p.hook("claude_code", "start", {}, { session: "c1" }));
@@ -240,13 +245,15 @@ test("poll-only sessions get an explicit fallback reminder and never enter liste
 
 test("an IDE that finished listens, and a message for it is its next turn", async (t) => {
   const p = team(t);
+  const listenMs = 20000;
   const from = Date.now();
-  const heard = p.hook("codex", "end", { last_assistant_message: "Done." }, { listenMs: 4000 });
-  await later(400, () => assert.equal(presenceOf(p.ctx, "linus").state, "listening"));
+  const heard = p.hook("codex", "end", { last_assistant_message: "Done." }, { listenMs });
+  await eventually(() => presenceOf(p.ctx, "linus").state === "listening");
+  assert.equal(presenceOf(p.ctx, "linus").state, "listening");
   p.say("grace", "Just so everybody knows: the guide is done");
   await later(700, () => p.say("ada", "@linus may I change the engine?"));
   assert.match(text(await heard), /this came in for you:[\s\S]*may I change the engine\?/);
-  assert.ok(Date.now() - from < 3000, "right away, not at the end of the waiting time");
+  assert.ok(Date.now() - from < 12000, "right away, not at the end of the waiting time");
   assert.equal(p.window("linus", "codex-1").turn, "working");
 
   // Its own question is answered while it listens.
@@ -293,10 +300,10 @@ test("Claude Code listens beside its chat, after its own check", async (t) => {
   assert.deepEqual([quiet.code, quiet.stderr], [0, ""]);
 
   // Nobody sits there: a script gets its result, not ten minutes of silence.
-  const from = Date.now();
   await p.hook("claude_code", "end", { prompt_id: "p3", stop_hook_active: true }, { env: { CLAUDE_CODE_SESSION_ATTENDED: "0" }, session: "script" });
   await p.hook("codex", "end", {}, { env: { DELEGATOR_LISTEN: "0" }, session: "script" });
-  assert.ok(Date.now() - from < 1000);
+  assert.equal(p.window("ada", "script").turn, "idle", "nobody listens beside a script");
+  assert.equal(p.window("linus", "script").listener, undefined, "nobody listened inside it");
 });
 
 test("two windows of one IDE: each message goes to one of them", async (t) => {
@@ -397,9 +404,10 @@ test("REA reads freely, and what starts a program waits for your answer", async 
   const nobody = await p.hook("codex", "before", act);
   assert.match(text(nobody), /The user decides about “Start a Frida session” first/);
   assert.equal(listPermissions(p.ctx, "linus").length, 1);
+  const waitForYou = 8000;
   const from = Date.now();
-  await p.hook("codex", "before", act);
-  assert.ok(Date.now() - from < 700, "it waits for you once, not at every try");
+  await p.hook("codex", "before", act, { waitForYou });
+  assert.ok(Date.now() - from < 4000, "it waits for you once, not at every try");
   assert.doesNotMatch(JSON.stringify(p.messages()), /token=abc/);
 });
 
@@ -413,6 +421,10 @@ test("only the exact form is a command, everything else is a message", (t) => {
   };
   assert.deepEqual(is("team: lead linus"), { lead: "linus" });
   assert.deepEqual(is("TEAM:  lead nobody "), { lead: "" });
+  assert.deepEqual(is("team: second-lead grace"), { secondLead: "grace" });
+  assert.deepEqual(is("team: second-leader grace"), { secondLead: "grace" });
+  assert.deepEqual(is("team: segundo-lider none"), { secondLead: "" });
+  assert.equal(is("team: second-lead a test"), null);
   assert.deepEqual(is("team: control guide"), { supervision: { mode: "guide" } });
   assert.deepEqual(is("team: files ada pages/**, menu/**"), { members: { ada: { owns: ["pages/**", "menu/**"] } } });
   assert.deepEqual(is("team: model ada sonnet 5.6"), { members: { ada: { model: "sonnet 5.6" } } });
@@ -456,4 +468,127 @@ test("what a hook says to do works as it is written", async (t) => {
   const done = cli(p.root, [verb, id, agent, "--text=The login page"]);
   assert.equal(done.code, 0, done.err);
   assert.equal((await p.hook("claude_code", "end")).stdout, "");
+});
+
+test("the lead stop hook keeps closeout open while a plan phase is still open", async (t) => {
+  const p = team(t, { ides: { ada: "claude_code", linus: "antigravity", grace: "cursor" } });
+  writePlan({ ...p.ctx, manifest: p.manifest() }, { sender: "linus", for: "main", title: "Ship", phases: ["Pages"] });
+  const start = text(await p.hook("antigravity", "start", {}, { session: "ag-lead" }));
+  assert.match(start, /stay alert/);
+  assert.match(start, /Ask the user before any push/);
+  const first = text(await p.hook("antigravity", "end", { last_assistant_message: "Done." }, { session: "ag-lead" }));
+  assert.match(first, /Closeout is still open/);
+  assert.doesNotMatch(first, /Nothing waits for you/);
+  assert.equal(nextStep(situation(p.at()), "linus").step.kind, "closeout");
+});
+
+test("team: second-lead changes the team at once, aliases included", async (t) => {
+  const p = team(t);
+  const line = (prompt) => p.hook("claude_code", "prompt", { prompt }, { env: ATTENDED });
+  const sent = await line("team: second-lead grace");
+  assert.equal(leadershipOf(p.manifest()).secondLead, "grace");
+  assert.match(text(sent), /second leader/i);
+
+  const none = await line("team: segundo-lider none");
+  assert.equal(leadershipOf(p.manifest()).secondLead, null);
+  assert.ok(text(none));
+
+  await line("team: second-leader ada");
+  assert.equal(leadershipOf(p.manifest()).secondLead, "ada");
+
+  // A sentence is still a message, not a command.
+  await line("team: second-lead add a test");
+  assert.equal(leadershipOf(p.manifest()).secondLead, "ada");
+});
+
+test("a human team: add or accepted proposal copies the official IDE logo", async (t) => {
+  const p = team(t);
+  const line = (prompt) => p.hook("claude_code", "prompt", { prompt }, { env: ATTENDED });
+
+  await line("team: add zcode");
+  assert.ok(loadTeam(p.ctx).agents.zcode);
+
+  const proposal = proposeTeamChange({ ...p.ctx, by: "grace", change: { members: { vsc: {} } }, reason: "Need VS Code", bus: p.bus() });
+  await line(`team: accept ${proposal.id}`);
+  assert.ok(loadTeam(p.ctx).agents.vsc);
+  await eventually(() => logoFile(p.ctx, "vsc"));
+  assert.equal(existsSync(logoFile(p.ctx, "vsc")), true);
+});
+
+test("a human leadership directive applies at once from a person's own IDE and never from an agent shell", async (t) => {
+  const p = team(t);
+  const lead = (prompt, ide = "claude_code", env = ATTENDED) => p.hook(ide, "prompt", { prompt }, { env });
+
+  const appointed = await lead("You are the second leader");
+  assert.equal(leadershipOf(p.manifest()).secondLead, "ada");
+  const said = text(appointed);
+  assert.match(said, /You are now the Second Leader/);
+  assert.match(said, /`track` in `delegator_plan`/);
+
+  await lead("make grace second leader");
+  assert.equal(leadershipOf(p.manifest()).secondLead, "grace");
+
+  await lead("you are no longer second leader");
+  assert.equal(leadershipOf(p.manifest()).secondLead, null);
+
+  // An agent-started shell never changes leadership, even with the exact phrase.
+  const spoof = await lead("You are the second leader", "claude_code", { ...ATTENDED, DELEGATOR_AGENT: "1", CLAUDE_CODE_SESSION_ATTENDED: "0" });
+  assert.equal(leadershipOf(p.manifest()).secondLead, null);
+  assert.doesNotMatch(text(spoof), /You are now the Second Leader/);
+  await lead("make grace second leader", "codex", { CODEX_SANDBOX: "1" });
+  assert.equal(leadershipOf(p.manifest()).secondLead, null);
+  const teamSpoof = await lead("team: second-lead grace", "claude_code", { ...ATTENDED, CLAUDE_CODE_SESSION_ATTENDED: "0" });
+  assert.equal(leadershipOf(p.manifest()).secondLead, null);
+  assert.match(text(teamSpoof), /no person typed it/);
+
+  // The human can still change the main delegator from their own window.
+  await lead("you are the main delegator now");
+  assert.equal(leadershipOf(p.manifest()).lead, "ada");
+});
+
+test("session intro shows the Second Leader and parallel track rules", async (t) => {
+  const p = team(t);
+  changeTeam({ ...p.ctx, change: { secondLead: "grace" } });
+
+  const graceIntro = text(await p.hook("cursor", "start", {}, { session: "g-second" }));
+  assert.match(graceIntro, /You are the Second Leader/);
+  assert.match(graceIntro, /`track` in `delegator_plan`/);
+
+  const adaIntro = text(await p.hook("claude_code", "start", {}, { session: "a-other" }));
+  assert.match(adaIntro, /Cursor \(grace\) is the Second Leader/);
+  assert.match(adaIntro, /`track` in `delegator_plan`/);
+
+  const rule = RULES.find((r) => r.id === "second-leader");
+  assert.ok(rule, "standing second-leader rule exists");
+  assert.match(rule.body, /Second Leader/);
+  assert.match(rule.body, /parallel `track` in `delegator_plan`/);
+  assert.match(ruleFiles("codex").find((f) => f.path === "AGENTS.md").text, /Second Leader/);
+  assert.match(ruleFiles("antigravity").find((f) => f.path === ".agents/rules/second-leader.md").text, /^---\ntrigger: always_on\n/);
+});
+
+test("the autonomous-continue rule tells an IDE to resume from its plans inside its assigned folder", () => {
+  const rule = RULES.find((r) => r.id === "autonomous-continue");
+  assert.ok(rule, "standing rule autonomous-continue exists");
+  assert.match(rule.body, /"Continue"/);
+  assert.match(rule.body, /delegator_next/);
+  assert.match(rule.body, /Master Plan/);
+  assert.match(rule.body, /personal plan/);
+  assert.match(rule.body, /dependencies are met/);
+  assert.match(rule.body, /assigned folder/);
+  assert.match(rule.body, /delegator check --staged --agent=<your name>/);
+  assert.match(rule.body, /Do not hallucinate/);
+
+  for (const [ide, path, front] of [
+    ["antigravity", ".agents/rules/autonomous-continue.md", /^---\ntrigger: always_on\n/],
+    ["cursor", ".cursor/rules/autonomous-continue.mdc", /alwaysApply: true/],
+    ["workbuddy", ".codebuddy/rules/autonomous-continue.md", /alwaysApply: true/],
+    ["claude_code", ".claude/rules/autonomous-continue.md", null],
+  ]) {
+    const file = ruleFiles(ide).find((f) => f.path === path);
+    assert.ok(file, `${ide} emits ${path}`);
+    if (front) assert.match(file.text, front);
+    assert.match(file.text, /delegator_phase/);
+  }
+  assert.match(ruleFiles("codex").find((f) => f.path === "AGENTS.md").text, /autonomous-continue|Continue where you stopped/);
+  assert.match(ruleFiles("dsh").find((f) => f.path === "AGENTS.local.md").text, /delegator_next/);
 });

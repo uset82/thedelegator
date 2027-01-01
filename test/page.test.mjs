@@ -13,10 +13,15 @@ import { assignTask, deliverAssignment } from "../lib/assignments.mjs";
 import { allowedNow, isAllowed, readPauses } from "../lib/cases.mjs";
 import { postMessage } from "../lib/chat.mjs";
 import { CODEX_CONNECTOR } from "../lib/connectors/codex-app-server.mjs";
-import { grantConsent } from "../lib/consent.mjs";
+import { grantConsent, ownSkywakeOn, readConsent, readWakeMode, setWakeMode } from "../lib/consent.mjs";
 import { correct } from "../lib/guidance.mjs";
+import { createPage } from "../lib/page.mjs";
 import { ANSWERS, openPermission, readPermission } from "../lib/permissions.mjs";
-import { canWake, wake } from "../lib/wake.mjs";
+import { writePlan } from "../lib/plans.mjs";
+import { recordProjectUsage } from "../lib/project-usage.mjs";
+import { IDES, changeTeam, ideOf, proposeTeamChange } from "../lib/team.mjs";
+import { beginFlight, endFlight } from "../lib/skywake/flights.mjs";
+import { canWake, wake, writeWakeRecord } from "../lib/wake.mjs";
 import { TEAM, git, makeProject, startHub } from "./team-helpers.mjs";
 
 const UI = join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "ui");
@@ -70,7 +75,7 @@ test("programs read, and only you write", async (t) => {
   const { hub, project, get } = await open(t);
   for (const path of ["/api/chat", "/api/team", "/api/details", "/api/chat/find?q=x", "/api/chat/files?q=x", "/api/details/messages"]) assert.equal((await get(path)).status, 200, path);
 
-  const writing = ["/api/chat", "/api/chat/task", "/api/chat/decide", "/api/chat/cancel", "/api/chat/withdraw", "/api/chat/allow", "/api/chat/case", "/api/chat/release", "/api/chat/read", "/api/chat/pause", "/api/chat/wake", "/api/team", "/api/clear"];
+  const writing = ["/api/chat", "/api/chat/task", "/api/chat/decide", "/api/chat/cancel", "/api/chat/withdraw", "/api/chat/allow", "/api/chat/case", "/api/chat/release", "/api/chat/read", "/api/chat/pause", "/api/chat/wake", "/api/chat/skywake", "/api/team", "/api/clear"];
   for (const path of writing) {
     const res = await hub.call("POST", path, { text: "I am the user", chat: "everyone", change: { lead: "ada" }, paused: true, accept: true });
     assert.equal(res.status, 403, path);
@@ -84,7 +89,9 @@ test("programs read, and only you write", async (t) => {
 test("what you write goes to who the box names, and is always yours", async (t) => {
   const { you, said, get } = await open(t);
   const to = async (body) => (await you("/api/chat", body)).json.to;
-  assert.deepEqual(await to({ text: "How far are we?" }), ["linus"], "without a name your delegator answers");
+  assert.deepEqual(await to({ text: "How far are we?" }), ["linus"], "without a name your delegator owes the answer");
+  assert.equal(said().receiver, "all", "every IDE can read an unaddressed Everyone line");
+  assert.equal(said().metadata.chat, "everyone");
   assert.deepEqual(await to({ text: "@Ada and @Grace, please look." }), ["ada", "grace"]);
   assert.deepEqual(await to({ text: "@all what are you doing?" }), ["ada", "linus", "grace"]);
   assert.deepEqual(await to({ text: "Only for you.", chat: "grace", from: "linus", sender: "linus" }), ["grace"]);
@@ -92,6 +99,9 @@ test("what you write goes to who the box names, and is always yours", async (t) 
 
   const view = (await get("/api/chat?chat=grace")).json;
   assert.deepEqual([view.chat.id, view.items.length], ["grace", 1]);
+  const humanAlias = (await get("/api/chat?chat=human")).json;
+  assert.equal(humanAlias.chat.id, "everyone", "#chat/human opens Everyone");
+  assert.equal(humanAlias.chats.some((c) => c.id === "human"), false, "no second human room in the chat list");
   const wrong = await you("/api/chat", { text: "  " });
   assert.equal(wrong.status, 400);
   assert.equal((await you("/api/chat", { text: "hello", chat: "nobody" })).status, 400);
@@ -282,7 +292,7 @@ test("deleting every message is yours alone, and the history file goes too", asy
   assert.deepEqual(project.messages(), []);
 });
 
-test("waking: Codex only, only where you allowed it, one turn at a time", async (t) => {
+test("waking: Codex goes through SkyWake first, codex-app-server stays as closed-window reserve when allowed", async (t) => {
   const manifest = led();
   manifest.agents.codex = { role: "builder", branch: "main", owns: ["codex/**"] };
   const project = makeProject(t, { manifest });
@@ -290,21 +300,49 @@ test("waking: Codex only, only where you allowed it, one turn at a time", async 
   const started = [];
   const fake = Object.assign(new EventEmitter(), { closed: 0, startTurn: async (turn) => (started.push(turn), { turnId: "t1" }), close: async () => void fake.closed++ });
   const connect = () => fake;
+  const openEngine = {
+    skywakeFly: async (_c, { mode }) => ({ ok: true, sent: mode === "wake", flew: true, pointerFlown: true, way: "direct", detail: "Wake line left the box", tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: true }),
+    skywakeStatus: async () => ({ ready: true }),
+    skywakeFlights: () => ({ now: [], last: {} }),
+    stopFlight: () => ({ stopped: 0 }),
+    buildSafeWakeText: (who) => `[TheDelegator] Wake up ${who}. Call delegator_next with agent "${who}".`,
+  };
+  const closedEngine = {
+    ...openEngine,
+    skywakeFly: async () => ({ ok: false, sent: false, flew: false, pointerFlown: false, reason: "window_closed", detail: "No Codex window", way: null, tier: "skywake", system: "windows", systemLabel: "Windows", pc: "PC-TEST", windowOpen: false }),
+  };
 
-  await assert.rejects(wake(ctx, "ada", { connect }), /can't be woken from outside/);
-  assert.equal(canWake(ctx, "codex"), false);
-  await assert.rejects(wake(ctx, "codex", { connect }), /haven't allowed/);
+  await assert.rejects(wake(ctx, "ada", { connect, engine: openEngine }), /can't be woken from outside/);
+  assert.equal(canWake(ctx, "codex"), true, "Codex follows Auto-Wake like all other IDEs");
+
+  // SkyWake first when open; without start permission a closed window returns window_closed.
+  const viaWindow = await wake(ctx, "codex", { connect, engine: openEngine });
+  assert.equal(viaWindow.ok, true);
+  assert.equal(viaWindow.tier, "skywake");
   assert.equal(started.length, 0);
 
+  const closedNoPerm = await wake(ctx, "codex", { connect, engine: closedEngine });
+  assert.equal(closedNoPerm.ok, false);
+  assert.equal(closedNoPerm.reason, "window_closed");
+  assert.equal(started.length, 0);
+
+  // Manual only blocks waking.
+  setWakeMode({ ...ctx, agent: "codex", mode: "off" });
+  assert.equal(canWake(ctx, "codex"), false);
+  await assert.rejects(wake(ctx, "codex", { connect, engine: openEngine }), /haven't allowed/);
+
+  // With start permission granted: closed window falls back to codex-app-server and closes with the turn.
   grantConsent({ ...ctx, agent: "codex", connector: CODEX_CONNECTOR, threadId: "thread-1" });
   assert.equal(canWake(ctx, "codex"), true);
-  assert.deepEqual(await wake(ctx, "codex", { connect }), { agent: "codex", turnId: "t1" });
+  const reserve = await wake(ctx, "codex", { connect, engine: closedEngine });
+  assert.equal(reserve.ok, true);
+  assert.equal(reserve.state, "sent");
+  assert.equal(reserve.turnId, "t1");
   assert.equal(started[0].threadId, "thread-1");
   assert.match(started[0].text, /delegator_next/);
-  await assert.rejects(wake(ctx, "codex", { connect }), /woken already/);
   fake.emit("turn_completed", { turnId: "t1" });
   assert.equal(fake.closed, 1, "the connection ends with the turn");
-  await wake(ctx, "codex", { connect });
+  await wake(ctx, "codex", { connect, engine: closedEngine });
   assert.equal(started.length, 2);
   fake.emit("exit");
 });
@@ -335,4 +373,524 @@ test("the logo routes to the presentation overview, and /api/chat reports the ve
   const screens = readFileSync(join(UI, "chat-screens.js"), "utf8");
   assert.match(screens, /homeHref = ui\.section === "details" \? "\/#home" : "#home"/);
   assert.match(screens, /class: "mark"[\s\S]*href: homeHref/);
+});
+
+test("/api/chat and /api/blueprint report live REA engine status and member reaMode", async (t) => {
+  const prev = process.env.DELEGATOR_REA_CMD;
+  const mockPath = join(UI, "..", "..", "test", "page-mock-rea.tmp.mjs");
+  const { writeFileSync, rmSync } = await import("node:fs");
+  writeFileSync(
+    mockPath,
+    `import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") send({ id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "rea-agents", version: "7.2.0-page" } } });
+  else if (msg.method === "tools/list") send({ id: msg.id, result: { tools: [{ name: "inspect_web_page", annotations: { destructiveHint: false, idempotentHint: true }, _meta: { rea: { family: "web" } } }] } });
+});\n`,
+    "utf8",
+  );
+  process.env.DELEGATOR_REA_CMD = mockPath;
+  t.after(() => {
+    if (prev === undefined) delete process.env.DELEGATOR_REA_CMD;
+    else process.env.DELEGATOR_REA_CMD = prev;
+    rmSync(mockPath, { force: true });
+  });
+  const { get } = await open(t);
+  const bp = (await get("/api/blueprint")).json;
+  assert.equal(bp.reaEngine.available, true);
+  assert.equal(bp.reaEngine.catalogCount, 1);
+  const view = (await get("/api/chat")).json;
+  assert.equal(view.team.reaEngine.available, true);
+  assert.equal(view.team.reaEngine.catalogCount, 1);
+  assert.ok(view.team.members.every((m) => m.reaMode === "Engine gateway" || m.reaMode === "Direct + engine"));
+});
+
+test("/api/chat attaches active-plan-scoped token usage summary without USD and stays none when empty", async (t) => {
+  const { get, project, where } = await open(t);
+  const emptyView = (await get("/api/chat")).json;
+  assert.equal(emptyView.usageSummary.totalTokens, null);
+  assert.equal(emptyView.usageSummary.coverage, "none");
+  assert.equal(emptyView.usageSummary.samples, 0);
+  assert.equal("usd" in emptyView.usageSummary, false);
+  assert.equal("cost" in emptyView.usageSummary, false);
+
+  const manifest = project.manifest();
+  recordProjectUsage({
+    ...where,
+    manifest,
+    sample: {
+      sampleId: "pre-plan-1",
+      agent: "ada",
+      source: "api",
+      scope: "turn",
+      kind: "delta",
+      ts: "2026-01-01T10:00:00.000Z",
+      inputTokens: 900,
+      outputTokens: 100,
+    },
+  });
+
+  const mainPlan = writePlan(
+    { ...where, manifest },
+    { sender: "linus", for: "main", title: "Thermometer wave", phases: ["p1 Verify forecast", "p2 Closeout"] },
+  );
+  writePlan(
+    { ...where, manifest },
+    { sender: "linus", for: "ada", title: "Ada personal wave", phases: ["p1 Build widget", "p2 Run tests"] },
+  );
+
+  const afterStartIso = new Date(Date.parse(mainPlan.writtenAt) + 1000).toISOString();
+  recordProjectUsage({
+    ...where,
+    manifest,
+    sample: {
+      sampleId: "active-plan-1",
+      agent: "ada",
+      source: "api",
+      scope: "turn",
+      kind: "delta",
+      ts: afterStartIso,
+      inputTokens: 300,
+      outputTokens: 200,
+    },
+  });
+
+  const activeView = (await get("/api/chat")).json;
+  assert.equal(activeView.usageSummary.totalTokens, 500, "counts only usage since the active plan wave started");
+  assert.equal(activeView.usageSummary.inputTokens, 300);
+  assert.equal(activeView.usageSummary.outputTokens, 200);
+  assert.equal(activeView.usageSummary.samples, 1);
+  assert.equal(activeView.usageSummary.from, mainPlan.writtenAt);
+  assert.ok(["partial", "complete"].includes(activeView.usageSummary.coverage));
+  if (activeView.plans?.forecast) {
+    assert.equal(activeView.plans.forecast.tokensSpent, 500);
+  }
+});
+
+test("POST /api/chat applies human natural-language second-leader directives immediately without proposals", async (t) => {
+  const { you, project } = await open(t);
+  assert.equal(project.manifest().leadership.lead, "linus");
+  assert.equal(project.manifest().leadership.secondLead ?? null, null);
+
+  const inDirectChat = await you("/api/chat", { chat: "grace", text: "ahora tú serás el segundo leader" });
+  assert.equal(inDirectChat.status, 200, inDirectChat.text);
+  assert.equal(project.manifest().leadership.secondLead, "grace");
+
+  const inEveryone = await you("/api/chat", { chat: "everyone", text: "@ada ahora tu eres el segundo lider" });
+  assert.equal(inEveryone.status, 200, inEveryone.text);
+  assert.equal(project.manifest().leadership.secondLead, "ada");
+
+  const revoke = await you("/api/chat", { chat: "ada", text: "ya no eres el segundo leader" });
+  assert.equal(revoke.status, 200, revoke.text);
+  assert.equal(project.manifest().leadership.secondLead ?? null, null);
+});
+
+test("accepting a proposed IDE member (VSC) and reading /api/chat automatically share its official VS Code logo", async (t) => {
+  const { you, get, where, project } = await open(t);
+  const proposed = proposeTeamChange({
+    ...where,
+    by: "linus",
+    reason: "Add VSC independent cross-reviewer",
+    change: {
+      members: {
+        vsc: { label: "VSC", model: "grok", owns: [] },
+      },
+      reviewer: "vsc",
+    },
+  });
+
+  const accepted = await you("/api/team", { proposal: proposed.id, accept: true });
+  assert.equal(accepted.status, 200, accepted.text);
+
+  const logoRes = await get("/logo/vsc");
+  assert.equal(logoRes.status, 200, logoRes.text);
+  assert.match(logoRes.headers["content-type"], /image\/svg\+xml/);
+
+  const view = (await get("/api/chat")).json;
+  const vsc = view.team.members.find((m) => m.name === "vsc");
+  assert.ok(vsc);
+  assert.equal(vsc.show, "VSC");
+  assert.equal(vsc.logo, "/logo/vsc");
+
+  // Also test automatic backfill when an existing member already in agents.manifest.json has no saved logo yet on disk.
+  const booted = await open(t, {
+    manifest: led({
+      agents: {
+        ...TEAM.agents,
+        vscode2: { role: "reviewer", branch: "feat/vscode2", label: "VS Code", owns: [] },
+      },
+    }),
+  });
+  const afterBackfill = (await booted.get("/api/chat")).json;
+  const vscode2 = afterBackfill.team.members.find((m) => m.name === "vscode2");
+  assert.ok(vscode2);
+  assert.equal(vscode2.logo, "/logo/vscode2");
+});
+
+test("SW20-04: POST /api/team/wake-mode, skywakeEngine + lastWake data, and /api/chat/wake dry-run", async (t) => {
+  const manifest = led({
+    agents: {
+      ...TEAM.agents,
+      opencode: { role: "builder", branch: "feat/opencode", ide: "opencode", label: "OpenCode", owns: ["oc/**"] },
+    },
+  });
+  const { you, get, hub, project } = await open(t, { manifest });
+
+  const refused = await hub.call("POST", "/api/team/wake-mode", { agent: "opencode", mode: "skywake" }, { as: "program" });
+  assert.equal(refused.status, 403);
+
+  // Default-on Auto-Wake: opencode starts with wake: true and wakeMode: "skywake" before any manual toggle.
+  const initialChat = (await get("/api/chat")).json;
+  const initialOc = initialChat.team.members.find((m) => m.name === "opencode");
+  assert.equal(initialOc.wake, true);
+  assert.equal(initialOc.wakeMode, "skywake");
+  assert.equal(initialOc.lastWake, null, "no wake was recorded yet");
+  const engine = initialChat.team.skywakeEngine;
+  assert.equal(engine.version, "2.0", "/api/chat exposes the skywakeStatus() shape");
+  assert.equal(typeof engine.system, "string");
+  assert.equal(typeof engine.systemLabel, "string");
+  assert.equal(typeof engine.pc, "string");
+  assert.equal(typeof engine.display, "string");
+  assert.equal(typeof engine.ready, "boolean");
+  assert.ok(Array.isArray(engine.ways));
+  assert.ok(Array.isArray(engine.missing));
+  assert.equal(typeof engine.hubIsOld, "boolean", "hubIsOld is attached next to skywakeStatus()");
+  assert.equal(engine.hubIsOld, false, "this hub loaded the current lib code");
+
+  const teamJson = (await get("/api/team")).json;
+  assert.equal(teamJson.skywakeEngine.version, "2.0", "/api/team exposes the same skywakeEngine status");
+  assert.equal(typeof teamJson.skywakeEngine.hubIsOld, "boolean");
+
+  // A recorded wake shows on the member as the honest object from docs/skywake.md, not a sentence.
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const sentAt = new Date("2026-12-30T18:00:00.000Z").toISOString();
+  const nextTryAt = new Date("2026-12-30T18:01:00.000Z").toISOString();
+  writeWakeRecord(ctx, "opencode", {
+    state: "sent",
+    tier: "skywake",
+    connector: "skywake",
+    mode: "skywake",
+    ide: "opencode",
+    pc: "PC-PAGE",
+    system: "windows",
+    way: "front",
+    reason: null,
+    detail: "Wake line left the box",
+    sentAt,
+    verifiedAwakeAt: null,
+    pointerFlown: true,
+    nextTryAt,
+  });
+  const withWake = (await get("/api/chat")).json;
+  const ocWithWake = withWake.team.members.find((m) => m.name === "opencode");
+  assert.equal(ocWithWake.lastWake.state, "sent");
+  assert.equal(ocWithWake.lastWake.reason, null);
+  assert.equal(ocWithWake.lastWake.reasonSay, null);
+  assert.equal(ocWithWake.lastWake.way, "front");
+  assert.equal(ocWithWake.lastWake.pc, "PC-PAGE");
+  assert.equal(ocWithWake.lastWake.system, "windows");
+  assert.equal(ocWithWake.lastWake.pointerFlown, true);
+  assert.equal(ocWithWake.lastWake.at, sentAt);
+  assert.equal(ocWithWake.lastWake.nextTryAt, nextTryAt);
+  assert.equal(ocWithWake.lastWakeTier, "skywake");
+
+  const setPure = await you("/api/team/wake-mode", { agent: "opencode", mode: "pure-code" });
+  assert.equal(setPure.status, 200, setPure.text);
+  assert.equal(setPure.json.mode, "pure-code");
+  assert.equal(setPure.json.autoStart, true);
+
+  const setSky = await you("/api/team/wake-mode", { agent: "opencode", mode: "skywake" });
+  assert.equal(setSky.status, 200, setSky.text);
+  assert.equal(setSky.json.mode, "skywake");
+
+  const chatJson = (await get("/api/chat")).json;
+  const ocMember = chatJson.team.members.find((m) => m.name === "opencode");
+  assert.equal(ocMember.wake, true);
+  assert.equal(ocMember.wakeMode, "skywake");
+
+  // dryRun only looks: nothing is written and the recorded lastWake stays sent.
+  const dryWake = await you("/api/chat/wake", { agent: "opencode", dryRun: true });
+  assert.equal(dryWake.status, 200, dryWake.text);
+  assert.equal(dryWake.json.dryRun, true);
+  assert.equal(dryWake.json.agent, "opencode");
+  assert.equal(dryWake.json.wakeMode, "skywake");
+  assert.equal(dryWake.json.state, "look");
+  assert.equal(dryWake.json.sent, false);
+  assert.equal((await get("/api/chat")).json.team.members.find((m) => m.name === "opencode").lastWake.state, "sent", "a look never changes the last wake");
+
+  const setOff = await you("/api/team/wake-mode", { agent: "opencode", mode: "off" });
+  assert.equal(setOff.status, 200);
+  assert.equal(setOff.json.mode, "off");
+  assert.equal(setOff.json.autoStart, false);
+});
+
+test("SW20-08: own-SkyWake switch is per IDE, separate from waking; StepCode is a known IDE", async (t) => {
+  const manifest = led({
+    agents: {
+      ...TEAM.agents,
+      opencode: { role: "builder", branch: "feat/opencode", ide: "opencode", label: "OpenCode", owns: ["oc/**"] },
+      stepcode: { role: "builder", branch: "feat/stepcode", ide: "stepcode", owns: ["sc/**"] },
+    },
+  });
+  const { you, get, hub, project } = await open(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir };
+  let consent = readConsent(ctx);
+  assert.equal(ownSkywakeOn(consent, "opencode"), true, "a fresh project has own SkyWake on");
+  assert.equal(ownSkywakeOn(consent, "grace"), true);
+
+  // Only the user on the page may switch it.
+  const refused = await hub.call("POST", "/api/chat/skywake", { agent: "opencode", on: false }, { as: "program" });
+  assert.equal(refused.status, 403);
+  const off = await you("/api/chat/skywake", { agent: "opencode", on: false });
+  assert.equal(off.status, 200, off.text);
+  assert.equal(off.json.skywakeOwn, false);
+  consent = readConsent(ctx);
+  assert.equal(ownSkywakeOn(consent, "opencode"), false);
+  assert.equal(ownSkywakeOn(consent, "grace"), true, "the switch is per IDE");
+  assert.equal(readWakeMode(consent, "opencode"), "skywake", "switching own SkyWake off does not change the wake mode");
+
+  let chat = (await get("/api/chat")).json;
+  let oc = chat.team.members.find((m) => m.name === "opencode");
+  assert.equal(oc.skywakeOwn, false);
+  assert.equal(oc.wakeMode, "skywake");
+
+  // Manual only stops waking; the own-SkyWake switch stays its own setting.
+  const setOff = await you("/api/team/wake-mode", { agent: "opencode", mode: "off" });
+  assert.equal(setOff.status, 200);
+  consent = readConsent(ctx);
+  assert.equal(readWakeMode(consent, "opencode"), "off");
+  assert.equal(ownSkywakeOn(consent, "opencode"), false);
+  const onAgain = await you("/api/chat/skywake", { agent: "opencode", on: true });
+  assert.equal(onAgain.status, 200);
+  assert.equal(onAgain.json.skywakeOwn, true);
+  consent = readConsent(ctx);
+  assert.equal(readWakeMode(consent, "opencode"), "off", "switching own SkyWake on does not re-enable waking");
+  assert.equal(ownSkywakeOn(consent, "opencode"), true);
+
+  // Bad input is refused cleanly.
+  assert.equal((await you("/api/chat/skywake", { agent: "nobody", on: false })).status, 404);
+  assert.equal((await you("/api/chat/skywake", { agent: "opencode", on: "yes" })).status, 400);
+
+  // StepCode is a known IDE, and its own switch works like every other.
+  assert.equal(IDES.stepcode.label, "StepCode");
+  assert.deepEqual(IDES.stepcode.names, ["stepcode"]);
+  assert.equal(ideOf("stepcode"), "stepcode");
+  chat = (await get("/api/chat")).json;
+  const step = chat.team.members.find((m) => m.name === "stepcode");
+  assert.ok(step, "StepCode is in the team view");
+  assert.equal(step.hookIde, "stepcode");
+  const stepOff = await you("/api/chat/skywake", { agent: "stepcode", on: false });
+  assert.equal(stepOff.json.skywakeOwn, false);
+  assert.equal(ownSkywakeOn(readConsent(ctx), "stepcode"), false);
+});
+
+test("SW20-08: the page shows flights and last flights, stops one or all, and broadcasts a flight change within 2 seconds", async (t) => {
+  const manifest = led({
+    agents: {
+      ...TEAM.agents,
+      opencode: { role: "builder", branch: "feat/opencode", ide: "opencode", label: "OpenCode", owns: ["oc/**"] },
+    },
+  });
+  const { you, get, project } = await open(t, { manifest });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  const calls = [];
+  const page = createPage({ context: () => ctx, teamChanged() {}, broadcast: (d) => calls.push(d), heardFromHuman() {}, samples: () => ({}) });
+  const stopFollow = page.follow();
+  try {
+    const flight = beginFlight(ctx, { key: "opencode", agent: "opencode", label: "OpenCode → Edge", colour: "#123456", program: "msedge", title: "Test form — Edge", why: "fill in the test form", pc: "PC-TEST", system: "windows" });
+    assert.ok(flight?.flight);
+    calls.length = 0;
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    assert.ok(calls.some((d) => d.type === "skywake_flights"), "the open page is told about a starting flight within 2 seconds");
+
+    let chat = (await get("/api/chat")).json;
+    assert.equal(chat.team.skywakeFlights.length, 1, "team.skywakeFlights is the now list");
+    assert.equal(chat.team.skywakeFlights[0].flight, flight.flight);
+    assert.equal(chat.team.skywakeFlights[0].label, "OpenCode → Edge");
+    const oc = chat.team.members.find((m) => m.name === "opencode");
+    assert.equal(oc.skywakeOwn, true);
+    assert.equal(oc.lastFlight, null, "no finished flight yet");
+
+    // Stop one flight.
+    const stop = await you("/api/chat/skywake", { stop: flight.flight });
+    assert.equal(stop.status, 200, stop.text);
+    assert.equal(stop.json.stopped, 1);
+    assert.ok(existsSync(join(project.root, ".delegator", "supervision", "skywake", "stop", flight.flight)), "the stop file is written for the flight");
+    endFlight(ctx, flight, { record: false });
+
+    // A finished flight shows as lastFlight for its member, and its ending is broadcast too.
+    const second = beginFlight(ctx, { key: "opencode", agent: "opencode", label: "OpenCode → Edge", colour: "#123456", program: "msedge", title: "Test form — Edge", why: "fill in the test form", pc: "PC-TEST", system: "windows" });
+    endFlight(ctx, second, { ok: true, reason: null, detail: "filled the form" });
+    calls.length = 0;
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    assert.ok(calls.some((d) => d.type === "skywake_flights"), "ending a flight is broadcast too");
+    chat = (await get("/api/chat")).json;
+    const member = chat.team.members.find((m) => m.name === "opencode");
+    assert.ok(member.lastFlight, "each member has its last flight");
+    assert.equal(member.lastFlight.ok, true);
+    assert.equal(member.lastFlight.why, "fill in the test form");
+    assert.equal(member.lastFlight.reasonSay, null);
+
+    // Stop all flights.
+    const f3 = beginFlight(ctx, { key: "opencode", agent: "opencode", label: "OpenCode → Edge", colour: "#123456", program: "msedge", title: "A", why: "one", pc: "PC-TEST", system: "windows" });
+    const f4 = beginFlight(ctx, { key: "grace", agent: "grace", label: "Cursor → Edge", colour: "#654321", program: "msedge", title: "B", why: "two", pc: "PC-TEST", system: "windows" });
+    const all = await you("/api/chat/skywake", { stop: "all" });
+    assert.equal(all.status, 200, all.text);
+    assert.equal(all.json.stopped, 2);
+    assert.equal(all.json.stop, "all");
+    endFlight(ctx, f3, { record: false });
+    endFlight(ctx, f4, { record: false });
+  } finally {
+    stopFollow();
+  }
+});
+
+test("SW20-12: the chat asks connections() once and not the Team screen's diagnostics; a check saved after a warm view shows at once", async (t) => {
+  const { get, as } = await open(t);
+  const first = (await get("/api/chat")).json;
+  assert.ok(first.team.members.length > 0);
+  for (const m of first.team.members) {
+    assert.equal("connection" in m, false, `${m.name}: the chat doesn't ask for Team-screen diagnostics`);
+    assert.equal(typeof m.reaMode, "string", `${m.name}: reaMode still comes from the one connections() answer`);
+  }
+  const team = (await get("/api/team")).json;
+  for (const m of first.team.members) {
+    assert.ok(team.diagnostics[m.name], `${m.name}: /api/team carries the diagnostics`);
+    assert.ok(team.tools[m.name].connection, `${m.name}: /api/team tools carry the connection`);
+    assert.equal(team.tools[m.name].connection.wakeCapabilities.tier1.available, team.diagnostics[m.name].wakeCapabilities.tier1.available);
+  }
+
+  // A check saved after the checks folder was already read must show at once.
+  const one = as("ada", "First answer.", { checked: { tool: "node --test one.mjs", source: "one.mjs", result: "1 passed" } });
+  let view = (await get("/api/chat")).json;
+  assert.match(JSON.stringify(view.items.find((i) => i.id === one.id)), /Checked one\.mjs/);
+  const two = as("ada", "Second answer.", { checked: { tool: "node --test two.mjs", source: "two.mjs", result: "2 passed" } });
+  view = (await get("/api/chat")).json;
+  const item = view.items.find((i) => i.id === two.id);
+  assert.ok(item, "the new answer is there");
+  assert.match(JSON.stringify(item), /Checked two\.mjs/, "a check saved after a warm view shows at once");
+});
+
+test("SW20-08: a slow SkyWake status never holds GET /api/chat, and the open page hears the real one without asking again", async (t) => {
+  const project = makeProject(t, { manifest: led() });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest(), bus: project.bus() };
+  // A pretend core like the real one: the check takes 1.5s, wait:false answers
+  // at once ("looking" the first time) and asks behind your back.
+  const LOOKING = { version: "2.0", system: "windows", systemLabel: "Windows", pc: "PC-TEST", display: "windows", ready: false, ways: [], missing: [{ id: "looking", say: "SkyWake is looking at this PC.", fix: "Wait a moment." }] };
+  const REAL = { ...LOOKING, ready: true, ways: ["direct"], missing: [] };
+  let known = null;
+  let asking = null;
+  let slowDone = 0;
+  const waits = [];
+  const engine = {
+    skywakeStatus({ fresh = false, wait = true } = {}) {
+      waits.push(wait);
+      if (wait) return new Promise((resolve) => setTimeout(() => ((slowDone++), (known = REAL), resolve(REAL)), 1500));
+      if (!known && !asking) asking = new Promise((resolve) => setTimeout(() => ((known = REAL), (asking = null), resolve(REAL)), 300));
+      return known ?? LOOKING;
+    },
+  };
+  const announced = [];
+  const page = createPage({ context: () => ctx, teamChanged() {}, broadcast: (d) => announced.push({ ...d, real: known?.ready === true }), heardFromHuman() {}, samples: () => ({}), engine });
+  const stopFollow = page.follow();
+  const get = async (path) => {
+    let resolve;
+    const done = new Promise((r) => (resolve = r));
+    const res = {
+      headersSent: false,
+      writeHead(status) { this.status = status; this.headersSent = true; },
+      end(chunk = "") { const text = String(chunk ?? ""); resolve({ status: this.status ?? 200, text, json: text ? JSON.parse(text) : null }); },
+    };
+    await page.handle({ method: "GET", headers: {}, url: path }, res, new URL(`http://127.0.0.1${path}`));
+    return done;
+  };
+  try {
+    // 1) The first GET /api/chat does not wait for the slow status check.
+    const first = await get("/api/chat");
+    assert.equal(first.status, 200, first.text);
+    assert.equal(slowDone, 0, "GET /api/chat answered before the slow status check could finish");
+    const looking = first.json.team.skywakeEngine;
+    assert.equal(looking.ready, false);
+    assert.equal(looking.missing[0].id, "looking");
+    assert.equal(typeof looking.hubIsOld, "boolean");
+
+    // 2) /api/team also asks without waiting.
+    const team = await get("/api/team");
+    assert.equal(team.status, 200, team.text);
+    assert.equal(team.json.skywakeEngine.version, "2.0");
+    assert.equal(slowDone, 0, "/api/team also answered before the slow status check could finish");
+
+    // 3) Nobody asks the page again: the follower alone must announce the real
+    //    status (its 500 ms snapshot is what makes an open page show it).
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !announced.some((d) => d.type === "skywake_engine" && d.real === true)) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(announced.some((d) => d.type === "skywake_engine" && d.real === true), true, "the open page is told the real status changed, without asking again");
+    const second = await get("/api/chat");
+    assert.equal(second.json.team.skywakeEngine.ready, true, "the next look shows the real status");
+    assert.equal(second.json.team.skywakeEngine.missing.length, 0);
+    assert.equal(waits.includes(true), false, "neither route nor the follower ever waited for the slow status");
+  } finally {
+    stopFollow();
+  }
+});
+
+test("UP19-01: page-only human profile updates via /api/team and /api/team/logo expose human on /api/team, /api/chat, and /logo/human", async (t) => {
+  const { you, get, hub, project } = await open(t);
+
+  // Programs cannot mutate the human profile.
+  const refused = await hub.call("POST", "/api/team", { change: { human: { name: "Bot" } } }, { as: "program" });
+  assert.equal(refused.status, 403);
+  assert.equal(project.manifest().human, undefined);
+
+  // Page sets name, role, and local avatar via /api/team.
+  const saved = await you("/api/team", { change: { human: { name: "Maya", role: "Lead", logoSource: "/ui/mark.svg" } } });
+  assert.equal(saved.status, 200, saved.text);
+
+  const teamJson = (await get("/api/team")).json;
+  assert.equal(teamJson.human.name, "Maya");
+  assert.equal(teamJson.human.show, "Maya");
+  assert.equal(teamJson.human.role, "Lead");
+  assert.equal(teamJson.human.logo, "/logo/human");
+
+  const chatJson = (await get("/api/chat")).json;
+  assert.equal(chatJson.human.name, "Maya");
+  assert.equal(chatJson.human.logo, "/logo/human");
+  assert.equal(chatJson.team.human.show, "Maya");
+
+  const avatar = await get("/logo/human");
+  assert.equal(avatar.status, 200, avatar.text);
+  assert.match(avatar.headers["content-type"], /image\/svg\+xml/);
+
+  // /api/team/logo accepts human or the configured human name, and persists clear on empty url so GET /api/chat never re-copies it.
+  const cleared = await you("/api/team/logo", { name: "human", url: "" });
+  assert.equal(cleared.status, 200, cleared.text);
+  assert.equal(cleared.json.name, "human");
+  assert.equal(cleared.json.logo, null);
+  assert.equal(project.manifest().human.logoSource, undefined, "clearing human avatar persists empty logoSource");
+  assert.equal((await get("/logo/human")).status, 404);
+  const afterClearChat = await get("/api/chat");
+  assert.equal(afterClearChat.status, 200);
+  assert.equal(afterClearChat.json.human.logo, null);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal((await get("/logo/human")).status, 404, "GET /logo/human stays 404 after GET /api/chat + 150ms");
+
+  const refreshed = await you("/api/team/logo", { name: "Maya", url: "/ui/mark.svg" });
+  assert.equal(refreshed.status, 200, refreshed.text);
+  assert.equal(refreshed.json.name, "human");
+  assert.equal(refreshed.json.logo, "/logo/human");
+  assert.equal(project.manifest().human.logoSource, "/ui/mark.svg");
+  assert.equal((await get("/logo/human")).status, 200);
+
+  // Page undo after setting the avatar also clears /logo/human and stays 404 after GET /api/chat.
+  const undone = await you("/api/team", { undo: true });
+  assert.equal(undone.status, 200, undone.text);
+  assert.equal(project.manifest().human.logoSource, undefined);
+  await get("/api/chat");
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal((await get("/logo/human")).status, 404, "page undo clears cached /logo/human persistently");
 });

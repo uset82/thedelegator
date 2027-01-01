@@ -1,0 +1,48 @@
+SkyWake is part of TheDelegator (see LICENSE in the project's main folder).
+Parts of it were adapted from the open projects below. Each file that uses
+such a part names it in its first lines.
+
+------------------------------------------------------------------------
+Opensky  https://github.com/saadkamal/opensky
+The eyes: numbered buttons and fields of a window, on all three systems.
+In windows/, mac/ and linux/.
+MIT License. Copyright (c) 2026 Saad Kamal and Opensky contributors
+
+------------------------------------------------------------------------
+cua-driver  https://github.com/trycua/cua  (libs/cua-driver)
+Working in a window that isn't in front, and the pointer just above it.
+In windows/, mac/ and linux/.
+MIT License. Copyright (c) 2026 Cua AI, Inc.
+
+------------------------------------------------------------------------
+Freefall  https://github.com/walidboulanouar/freefall
+and Nimwing, which builds on it  https://github.com/uset82/nimwing
+The risky words in rules.mjs (src/freefall/decide/local.py), and the flying
+pointer (overlay.py) in windows/.
+MIT License. Copyright (c) 2026 Freefall contributors
+
+------------------------------------------------------------------------
+OpenSkydive  https://github.com/nafisfaysal/OpenSkydive
+The panel of the pointer in mac/ (Sources/OpenSkydive/Overlay.swift).
+MIT License. Copyright (c) 2026 Nafis Faysal
+
+------------------------------------------------------------------------
+The MIT License, for all of them:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -151,6 +151,51 @@ export function shorten(blocks) {
   return out;
 }
 
+// ── what the page says about a wake ──────────────────────────────────────────
+
+/** How the hub names the way a wake went, for the toast. Old receipts show as SkyWake. */
+function wakeVia(tier) {
+  const t = String(tier ?? "").trim().toLowerCase();
+  if (!t) return "";
+  if (t.includes("opensky") || ["skywake", "sky-wake", "skywake-win32", "tier-3", "tier3", "win32", "uia"].includes(t)) return " via SkyWake";
+  if (["pure-code", "purecode", "tier-2", "tier2", "ide-wake"].includes(t)) return " via code";
+  if (["codex-app-server", "codex"].includes(t)) return " via Codex app-server";
+  return ` via ${t}`;
+}
+
+/**
+ * What a "Wake now" or "Show me" answer honestly means.
+ *
+ * Show me only claims a flight when the hub says the pointer flew (`flew` or
+ * `pointerFlown` is true). Without a pointer it says what really happened: the
+ * hub's `detail` when there is one, otherwise plain words. "Wake now" reports
+ * the wake itself and never calls it a flight.
+ *
+ * @param {string} show  the member's name as the page shows it
+ * @param {object} said  the answer of POST /api/chat/wake
+ * @param {{ dryRun?: boolean, demo?: boolean }} [options]
+ */
+export function wakeSaid(show, said, { dryRun = false, demo = false } = {}) {
+  const result = said?.result ?? said ?? {};
+  const state = String(result.state ?? result.status ?? "").toLowerCase();
+  const tier = result.tier ?? said?.tier;
+  const reasonSay = typeof result.reasonSay === "string" ? result.reasonSay : "";
+  const help = [result.help, said?.help].find((h) => typeof h === "string" && h.trim())?.trim() ?? "";
+  const why = reasonSay ? `: ${reasonSay[0].toLowerCase()}${reasonSay.slice(1)}` : "";
+  if (dryRun || said?.dryRun) return `Test only: ${show} would be woken${wakeVia(tier)}`;
+  if (demo || result.demo || state === "demo") {
+    if (result.ok === false || ["failed", "deferred"].includes(state)) return `Show me didn't finish for ${show}${why}${help ? `. ${help}` : ""}`;
+    if (result.flew === true || result.pointerFlown === true) return `${show} is flying its pointer`;
+    const detail = [result.detail, result !== said ? said?.detail : null].find((d) => typeof d === "string" && d.trim());
+    return detail ? detail.trim() : `${show} got there, but no pointer was drawn`;
+  }
+  if (state === "verified_awake" || state === "verified") return `${show} is awake`;
+  if (state === "sent" || state === "sending") return `Wake sent to ${show}${wakeVia(tier)} (awaiting reply)`;
+  if (state === "failed") return `Couldn't wake ${show}${why}${help ? `. ${help}` : ""}`;
+  if (state === "deferred") return `Wake for ${show} is waiting${why}${help ? `. ${help}` : ""}`;
+  return `${show} is reading its messages`;
+}
+
 // ── on the page ──────────────────────────────────────────────────────────────
 
 /** A link says where it goes, so nobody is sent to a place they can't see. */

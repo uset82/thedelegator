@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SkyWake 2.0
+
+SkyWake 2.0 is TheDelegator's own hands on Windows, Mac and Linux; nothing extra
+is installed for it on Windows or on a Mac. Every IDE flies its own pointer,
+with its name and colour, and your mouse, keyboard and front window stay yours.
+
+- **Waking** goes through SkyWake first, for every IDE; code is only the reserve
+  for a closed IDE window. Tries come after 1, 2, 5 and 10 minutes, then every
+  15 minutes while the task is open; after three failed tries you get one plain
+  warning. Awake only when the IDE read or answered.
+- **A closed IDE is opened by itself**, behind your window, never one that is
+  set to **Manual only**. After three failed tries in a row, an open question
+  or a review goes to your delegator.
+- **The Team page** shows whether SkyWake can fly here, who is flying and why,
+  Stop and Stop all, each IDE's own SkyWake switch, wake-up choice, last wake
+  and last flight, Wake now and Show me. "Manual only" stops waking; old wake
+  receipts stay readable and show as SkyWake.
+- **Each IDE's own hands:** look at a window, act by numbered controls; risky
+  steps ask you first and some are never done. `delegator skywake look`, `act`,
+  `stop` and `status` do the same for an IDE without tools.
+- **Limits:** no IDE has been woken on a real Mac yet. The Mac hands passed
+  their tests with real windows on GitHub's Mac, but animations are switched
+  off there, so nobody has seen the pointer fly on a real Mac, and a Retina
+  screen wasn't tried. The hands on Linux with X11 passed with real windows
+  there too. GNOME and Hyprland were tried with simulated answers only, and the
+  GNOME portal helper hasn't run against a real portal yet. WorkBuddy shows its
+  chat box only when started with one option.
+
+### One chat for you and your IDEs, and more
+
+- **You are in the chat**, with your own name and picture. A line you write
+  without a name can be read by every IDE, and your delegator owes the answer.
+- **A Second Leader** you appoint runs a project of its own beside the main
+  plan, on its own track, and writes its own plans.
+- **Plans with phases to tick:** one main plan, and a personal plan with a
+  handoff prompt for each IDE that collaborates.
+- **A whole project from one idea:** `delegator bootstrap` writes the blueprint
+  files, the folders each IDE owns and the workers inside them.
+- **REA built in**, for checking with real tools: web pages, installed apps,
+  packages, builds, databases and screenshots. `delegator rea` shows it and
+  asks you before anything changes.
+
 ## [0.4.0] — 2026-12-25
 
 The first version on npm with the team chat: one page where you write to your IDEs

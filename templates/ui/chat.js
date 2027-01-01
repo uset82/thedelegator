@@ -5,12 +5,12 @@
  * duties, reviews or the team. It asks again after every change it hears of.
  */
 
-import { $, face, fill, fillPart, h, icon } from "./chat-dom.js";
+import { $, doneBurst, face, fill, fillPart, h, icon } from "./chat-dom.js";
 import { askCard, chatList, chips, head, planTalk, settingsPage, sidePanel, strip, talk, taskList, teamPage, toLine } from "./chat-screens.js";
 import { homePage } from "./home.js";
 import { copy, hub, kept, listen, look, menu, toast } from "./common.js";
 import { YOU, mentionsIn, partName, whoGets } from "./mentions.mjs";
-import { read, shorten } from "./chat-text.js";
+import { read, shorten, wakeSaid } from "./chat-text.js";
 
 const ui = {
   section: "chats",
@@ -79,7 +79,7 @@ async function load() {
     if (goTo || older) ui.from = v.from;
     if (more) extra = more;
     const people = v.team.members.map(({ name, show }) => ({ name, show }));
-    ui.find = (words) => mentionsIn(words, people).spots;
+    ui.find = (words) => mentionsIn(words, people, v.human).spots;
     $("offline").hidden = true;
     $("start").textContent = `${v.command} open`;
     render();
@@ -148,38 +148,46 @@ function askNow() {
   return { asks, ask: asks[ui.ask] ?? null };
 }
 
+const isPrivateChat = () => ui.section === "chats" && ui.chat !== "everyone" && ui.chat !== "human";
+
 /** What Send does right now, and who gets it. */
 function planFor(words) {
   const people = v.team.members.map(({ name, show }) => ({ name, show }));
   if (!people.length) return { how: "say", names: [], problem: "Nobody is in the team yet" };
-  const said = mentionsIn(words, people);
+  const said = mentionsIn(words, people, v.human);
   const named = said.names.filter((n) => n !== YOU);
   // Not while you are still typing the name.
   const unknown = over.kind === "names" ? null : (said.unknown[0] ?? null);
   const { ask } = askNow();
+  const privateChat = isPrivateChat();
   if (ui.mode?.how === "changes") return { how: "changes", names: [ui.mode.who] };
+  if (ui.mode?.how === "case") return { how: "case", names: ui.mode.names ?? [], ask: ui.mode.ask };
   if (ui.mode?.how === "task") {
-    const who = ui.mode.who ?? (named.length === 1 ? named[0] : ui.chat !== "everyone" && ui.section === "chats" ? ui.chat : null);
+    const who = ui.mode.who ?? (named.length === 1 ? named[0] : ui.chat !== "everyone" && ui.chat !== "human" && ui.section === "chats" ? ui.chat : null);
     return { how: "task", names: who ? [who] : [], problem: who ? null : "Pick who gets the task" };
   }
   if (ui.replyTo && !named.length && !said.all) return { how: "say", names: [ui.replyTo.by], unknown };
-  if (ask?.kind === "case" && ask.about.length && !named.length && !said.all) return { how: "case", names: ask.about, ask };
+  if (ask?.kind === "case" && ask.about.length && !named.length && !said.all && privateChat) return { how: "case", names: ask.about, ask };
   const task = ui.section === "tasks" ? v.tasks.find((t) => t.id === ui.task) : null;
-  const asker = ["question", "permission", "files"].includes(ask?.kind) ? ask.from : null;
-  const who = whoGets({ text: words, people, lead: task && !asker ? task.who : v.team.leads, chat: ui.section === "chats" ? ui.chat : "everyone", asker });
+  const asker = ["question", "permission", "files"].includes(ask?.kind) && privateChat ? ask.from : null;
+  const who = whoGets({ text: words, people, lead: task && !asker ? task.who : v.team.leads, chat: ui.section === "chats" ? ui.chat : "everyone", asker, human: v.human });
   return { ...who, how: who.answers ? "answer" : "say", ask, unknown, task };
 }
 
 function drawBox() {
   if (!v) return;
+  const privateChat = isPrivateChat();
   const { ask } = askNow();
   const plan = planFor(text.value);
   const lead = v.people[v.team.leads]?.show;
   text.placeholder =
     ui.mode?.how === "changes" ? "Write what should change"
     : ui.mode?.how === "task" ? "Describe the task: what should be true when it's done"
+    : ui.mode?.how === "case" ? "Write your call"
     : ui.replyTo ? "Write your reply"
-    : (ask?.hint ?? (ui.section === "tasks" && plan.task ? `Write to ${plan.task.show} about ${plan.task.id}` : ui.section === "chats" && ui.chat !== "everyone" ? `Write to ${v.chat.show}` : lead ? "Write to the team, or @ to pick one" : "Write to the team, or @ to pick one of them"));
+    : privateChat ? ask?.hint ?? `Write to ${v.chat.show}`
+    : ui.section === "tasks" && plan.task ? `Write to ${plan.task.show} about ${plan.task.id}`
+    : lead ? "Write to the team, or @ to pick one" : "Write to the team, or @ to pick one of them";
   fill($("to"), [toLine(v, plan)].flat());
   fill($("chips"), chips(ui, v));
   $("send").disabled = !text.value.trim() || Boolean(plan.problem);
@@ -198,8 +206,34 @@ const sizeNow = () => `${scroll.scrollHeight} ${scroll.clientHeight}`;
 let size = "";
 let shownLast = null;
 
+/** The finished personal plans this open page already knows about, so reload never replays. */
+let seenDone = null;
+function checkDoneBursts(view) {
+  const perIde = Array.isArray(view?.plans?.forecast?.perIde) ? view.plans.forecast.perIde : [];
+  const done = new Set();
+  for (const ide of perIde) {
+    const complete = typeof ide?.complete === "boolean"
+      ? ide.complete
+      : Number(ide?.total ?? 0) > 0 && Number(ide?.done ?? 0) === Number(ide?.total ?? 0);
+    if (!complete) continue;
+    const who = String(ide?.who ?? ide?.id ?? "").trim().toLowerCase();
+    if (who) done.add(who);
+  }
+  if (seenDone === null) {
+    seenDone = done;
+    return;
+  }
+  for (const who of done) {
+    if (seenDone.has(who)) continue;
+    const anchor = document.querySelector(`[data-done-for="${who}"]`);
+    if (anchor) doneBurst(anchor);
+  }
+  seenDone = done;
+}
+
 function render() {
   if (!v) return;
+  queueMicrotask(() => checkDoneBursts(v));
   const { section } = ui;
   const screen = section === "home" || section === "team" || section === "settings";
   document.body.dataset.section = section;
@@ -299,7 +333,7 @@ function goWhere() {
   ui.drafts.set(draftKey(), text.value);
   ui.section = ["home", "tasks", "team", "settings"].includes(section) ? section : "chats";
   ui.task = section === "tasks" ? (what === "plan" && message ? `plan:${message}` : what || null) : null;
-  if (ui.section === "chats") ui.chat = what || "everyone";
+  if (ui.section === "chats") ui.chat = what === "human" ? "everyone" : what || "everyone";
   ui.goTo = section === "chat" && message ? message : null;
   // In a narrow window the tasks are in the menu, so it stays until you pick one.
   if (ui.section !== "tasks" || ui.task) document.body.classList.remove("menu");
@@ -337,7 +371,7 @@ function drawOver() {
   const option = (n, act, data, ...inside) => h("button", { type: "button", class: "row", id: `over-${n}`, role: over.kind === "plus" ? "menuitem" : "option", "aria-selected": over.kind === "plus" ? null : String(n === over.at), tabindex: over.kind === "plus" ? null : "-1", act, data, key: `${over.kind}-${data?.name ?? data?.file ?? n}` }, inside);
   el.setAttribute("role", over.kind === "plus" ? "menu" : "listbox");
   el.setAttribute("aria-label", { plus: "Add to the message", names: "Who", files: "Files" }[over.kind]);
-  if (over.kind === "names") fill(el, over.hits.map((p, n) => option(n, "take-name", { name: p.show }, faceOf(p.name), h("span", { class: "row-name" }, p.name === "all" ? "Everyone" : p.show), h("small", null, p.name === "all" ? "each one answers" : (v.team.members.find((m) => m.name === p.name)?.role ?? "")))));
+  if (over.kind === "names") fill(el, over.hits.map((p, n) => option(n, "take-name", { name: p.show }, faceOf(p.name), h("span", { class: "row-name" }, p.name === "all" ? "Everyone" : p.show), h("small", null, p.name === "all" ? "each one answers" : p.name === "human" ? (v.human?.role || "You") : (v.team.members.find((m) => m.name === p.name)?.role ?? "")))));
   if (over.kind === "plus") fill(el, [option(0, "make-task", null, icon("list-check"), h("span", { class: "row-name" }, "Make it a task", h("small", null, "One IDE gets it, with a review at the end"))), option(1, "name-file", null, icon("file"), h("span", { class: "row-name" }, "Name a file", h("small", null, "The IDE sees which one you mean")))]);
   if (over.kind === "files") fill(el, [h("label", { class: "search", key: "file-search" }, icon("search"), h("input", { type: "search", id: "file-words", placeholder: "Search a project file", "aria-label": "Search a project file", autocomplete: "off", spellcheck: "false" })), ...over.hits.map((f, n) => option(n, "take-file", { file: f }, icon("file"), h("span", { class: "row-name" }, f))), over.asked && !over.hits.length && h("p", { class: "hint", key: "no-file" }, "No file is called that.")]);
   if (over.kind === "names") text.setAttribute("aria-activedescendant", `over-${over.at}`);
@@ -349,7 +383,7 @@ const faceOf = (name) => {
 };
 
 function lookForName() {
-  const part = v ? partName(text.value.slice(0, text.selectionStart), v.team.members) : null;
+  const part = v ? partName(text.value.slice(0, text.selectionStart), v.team.members, v.human) : null;
   if (!part) {
     if (over.kind === "names") closeOver();
     return;
@@ -415,7 +449,7 @@ const again = () => (render(), undefined);
 const ACTS = {
   toggle: ({ what }) => (ui.open.has(what) ? ui.open.delete(what) : ui.open.add(what), again()),
   "toggle-folder": ({ folder }) => (ui.shut.has(folder) ? ui.shut.delete(folder) : ui.shut.add(folder), again()),
-  "toggle-phase": ({ plan, phase, done }) => act("/api/chat/phase", { plan, phase, done: done === "true" }),
+  "toggle-phase": ({ plan, phase, done, track }) => act("/api/chat/phase", { plan, phase, done: done === "true", ...(track ? { track } : {}) }),
   "refresh-logo": ({ name }) => act("/api/team/logo", { name }, { at: `member:${name}`, done: "Looked up the logo" }),
   look: () => setLook(ui.dark ? "light" : "dark"),
   menu,
@@ -460,7 +494,10 @@ const ACTS = {
   },
   cancel: ({ id }) => act("/api/chat/cancel", { id }),
   withdraw: ({ task, agent }) => act("/api/chat/withdraw", { task, agent }, { done: `${v.people[agent]?.show ?? "It"} no longer has ${task}` }),
-  wake: ({ agent }) => act("/api/chat/wake", { agent }, { done: `${v.people[agent].show} is reading its messages` }),
+  wake: ({ agent }) => flyWake(agent, { agent }),
+  demo: ({ agent }) => flyWake(agent, { agent, demo: true }),
+  "stop-flight": ({ flight }) => act("/api/chat/skywake", { stop: flight }, { done: "Flight stopped" }),
+  "stop-all-flights": () => act("/api/chat/skywake", { stop: "all" }, { done: "All flights stopped" }),
   "go-on": ({ agent }) => act("/api/chat/release", { agent }),
   reply({ id }) {
     const item = v.items.find((i) => i.id === id);
@@ -468,6 +505,21 @@ const ACTS = {
     const line = item.text.replace(/\s+/g, " ").trim();
     ui.replyTo = { id, by: item.by, text: line.length > 60 ? `${line.slice(0, 60)}…` : line };
     ui.mode = null;
+    again();
+    text.focus();
+  },
+  "reply-ask": ({ ask: id }) => {
+    const a = asksHere().find((x) => x.id === id);
+    if (!a) return;
+    if (a.kind === "case") {
+      ui.mode = { how: "case", ask: a, names: a.about ?? [] };
+      ui.replyTo = null;
+    } else {
+      const line = String(a.text ?? "").replace(/\s+/g, " ").trim();
+      ui.replyTo = { id: a.id, by: a.from, text: line.length > 60 ? `${line.slice(0, 60)}…` : line };
+      ui.mode = null;
+    }
+    ui.ask = 0;
     again();
     text.focus();
   },
@@ -544,6 +596,30 @@ const ACTS = {
 
 const teamChange = (change) => act("/api/team", { change }, { at: "team", done: ({ changed }) => changed.join(" ") });
 
+/** How the hub shows a member's name, for the wake toasts. */
+function wakeShow(agent) {
+  return v?.team.members.find((m) => m.name === agent)?.show ?? v?.people?.[agent]?.show ?? agent;
+}
+
+/** Wake an IDE or show its pointer flying; the pressed button says Flying... until the hub answers. */
+async function flyWake(agent, body) {
+  const which = body.demo ? "demo" : "wake";
+  ui.flying = { agent, act: which };
+  again();
+  try {
+    await act("/api/chat/wake", body, {
+      at: `member:${agent}`,
+      done: (said) => {
+        ui.flying = null;
+        return wakeSaid(wakeShow(agent), said, { dryRun: Boolean(body.dryRun), demo: Boolean(body.demo) });
+      },
+    });
+  } finally {
+    if (ui.flying?.agent === agent) ui.flying = null;
+    again();
+  }
+}
+
 function setLook(which) {
   look.choose(which);
   again();
@@ -551,10 +627,13 @@ function setLook(which) {
 
 const CHANGES = {
   lead: (el) => teamChange({ lead: el.value || null }),
+  secondLead: (el) => teamChange({ secondLead: el.value || null }),
   backup: (el) => teamChange({ backup: el.value || null }),
   reviewer: (el) => teamChange({ reviewer: el.value || null }),
   sharedOwner: (el) => teamChange({ sharedOwner: el.value || null }),
   mode: (el) => teamChange({ supervision: { mode: el.value } }),
+  "wake-mode": (el) => act("/api/team/wake-mode", { agent: el.dataset.agent, mode: el.value }, { at: `member:${el.dataset.agent}`, done: "Wake-up saved" }),
+  "skywake-own": (el) => act("/api/chat/skywake", { agent: el.dataset.agent, on: el.checked }, { at: `member:${el.dataset.agent}`, done: el.checked ? "Own SkyWake is on" : "Own SkyWake is off" }),
   look: (el) => setLook(el.value),
   activity(el) {
     ui.activity = el.value;
@@ -577,6 +656,12 @@ const CHANGES = {
 };
 
 const SUBMITS = {
+  async "save-human"(form) {
+    const said = Object.fromEntries(new FormData(form));
+    const change = { human: { name: said.name.trim(), role: said.role.trim(), logoSource: said.logoSource.trim() } };
+    if (await act("/api/team", { change }, { at: "human", done: ({ changed }) => (changed.length ? changed.join(" ") : "Nothing changed") })) ui.editing = null;
+    again();
+  },
   async "save-member"(form) {
     const { name } = form.dataset;
     const said = Object.fromEntries(new FormData(form));

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { checkAgentScope } from "../lib/verifier.mjs";
 import { inspectTeamStatus, stageAgentLane } from "../lib/status-check.mjs";
 import { judgeCommit } from "../lib/commit-rules.mjs";
+import { allowFiles } from "../lib/cases.mjs";
 
 /** The disjoint manifest shape used across the TD-03 regressions. */
 const m = {
@@ -289,6 +290,63 @@ test("stageAgentLane stages only workbuddy files when peer dirty files share the
   assert.ok(real.skipped.some((s) => s.path === "AGENTS.md" && s.owner === "antigravity"));
   assert.ok(real.skipped.some((s) => s.path === "claims/opencode.md" && s.owner === "opencode"));
   assert.ok(real.unclaimed.includes("README.md"));
+});
+
+test("an active idle-lane lease lets an available IDE stage, commit and pass --staged / --sha", (t) => {
+  const dir = makeRepo(t);
+  write(dir, "lib/verifier.mjs", "mine\n");
+  write(dir, "AGENTS.md", "leased peer file\n");
+  write(dir, "bin/delegator.mjs", "still a peer file\n");
+
+  // Without a lease, the peer file is refused everywhere.
+  git(dir, "add", "lib/verifier.mjs", "AGENTS.md");
+  const before = checkAgentScope({ agentName: "workbuddy", manifest: m, cwd: dir, mode: "staged" });
+  assert.equal(before.passed, false);
+  assert.ok(before.violations.some((v) => v.path === "AGENTS.md"));
+  git(dir, "reset", "-q");
+  const refused = stageAgentLane({ cwd: dir, agentName: "workbuddy", manifest: m, dryRun: true });
+  assert.deepEqual(refused.staged, ["lib/verifier.mjs"]);
+  assert.ok(refused.skipped.some((s) => s.path === "AGENTS.md" && s.owner === "antigravity"));
+  let judged = judgeCommit({ repoRoot: dir, manifest: m, agent: "workbuddy", cwd: dir, command: 'git add -A && git commit -m "work"' });
+  assert.equal(judged.ok, false);
+
+  // Lease the idle teammate's file for 60 minutes (same store as delegator allow).
+  const lease = allowFiles({ repoRoot: dir }, { agent: "workbuddy", files: ["AGENTS.md"], by: "grok", reason: "SL-04 idle lane lease" });
+  assert.equal(lease.agent, "workbuddy");
+
+  const stagedDry = stageAgentLane({ cwd: dir, agentName: "workbuddy", manifest: m, dryRun: true });
+  assert.equal(stagedDry.ok, true);
+  assert.deepEqual(stagedDry.staged.sort(), ["AGENTS.md", "lib/verifier.mjs"]);
+  assert.deepEqual(stagedDry.leased, ["AGENTS.md"]);
+  assert.equal(git(dir, "diff", "--cached", "--name-only"), "", "dryRun must not touch the index");
+
+  const stagedReal = stageAgentLane({ cwd: dir, agentName: "workbuddy", manifest: m });
+  assert.equal(stagedReal.ok, true, stagedReal.summary);
+  assert.deepEqual(git(dir, "diff", "--cached", "--name-only").split("\n").filter(Boolean).sort(), ["AGENTS.md", "lib/verifier.mjs"]);
+
+  const scoped = checkAgentScope({ agentName: "workbuddy", manifest: m, cwd: dir, mode: "staged" });
+  assert.equal(scoped.passed, true, scoped.summary);
+  assert.deepEqual(scoped.violations, []);
+  assert.deepEqual(scoped.leasedFiles, ["AGENTS.md"]);
+  assertUnchanged(dir, snapshot(dir), "leased staged check");
+
+  judged = judgeCommit({ repoRoot: dir, manifest: m, agent: "workbuddy", cwd: dir, command: 'git commit -m "leased work"' });
+  assert.equal(judged.ok, true, JSON.stringify(judged.problems));
+
+  const sha = commitAs(dir, "WorkBuddy", "workbuddy@example.com", "leased work");
+  const bySha = checkAgentScope({ agentName: "workbuddy", manifest: m, cwd: dir, mode: "sha", sha });
+  assert.equal(bySha.passed, true, bySha.summary);
+  assert.deepEqual(bySha.violations, []);
+  assert.deepEqual(bySha.leasedFiles, ["AGENTS.md"]);
+  assertUnchanged(dir, snapshot(dir), "leased sha check");
+
+  // An expired lease grants nothing.
+  allowFiles({ repoRoot: dir }, { agent: "workbuddy", files: ["bin/delegator.mjs"], minutes: -1, by: "grok" });
+  write(dir, "bin/delegator.mjs", "unleased peer edit\n");
+  git(dir, "add", "bin/delegator.mjs");
+  const expired = checkAgentScope({ agentName: "workbuddy", manifest: m, cwd: dir, mode: "staged" });
+  assert.equal(expired.passed, false);
+  assert.ok(expired.violations.some((v) => v.path === "bin/delegator.mjs"));
 });
 
 test("inspectTeamStatus attributes shared-branch commits by lane and folds in active assignments", (t) => {
