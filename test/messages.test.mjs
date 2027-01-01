@@ -18,7 +18,7 @@ import { mentionsIn, partName, whoGets } from "../lib/mentions.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { extractTaskIdFromMessage, loadPersistedTasks, upsertTask } from "../lib/tasks.mjs";
 import { situation, stillOwed } from "../lib/obligations.mjs";
-import { requestsIn } from "../lib/threads.mjs";
+import { askFirstFor, askFirstWaits, requestsIn } from "../lib/threads.mjs";
 import { verifyAgentWork } from "../lib/verifier.mjs";
 import { childEnv } from "./helpers.mjs";
 import { CLI, TEAM, atEnd, cli, git, makeProject, removeDir, startHub, stop } from "./team-helpers.mjs";
@@ -26,6 +26,78 @@ import { CLI, TEAM, atEnd, cli, git, makeProject, removeDir, startHub, stop } fr
 const HERE = dirname(fileURLToPath(import.meta.url));
 const led = (extra = {}) => ({ ...structuredClone(TEAM), shared: { owner: "linus", paths: ["package.json"] }, ...extra });
 const tools = (project) => createMcpStdioHandler({ repoRoot: project.root, manifest: project.manifest(), storageDir: project.storageDir });
+
+const first = (id, sender, metadata = {}, receiver = "human", type = "progress_report") =>
+  ({ id, sender, receiver, type, metadata });
+const request = first("ask", "human", { askFirst: true, chat: "ada", to: ["ada"] }, "ada", "human_input");
+const assignment = first("work", "human", { askFirst: true, taskId: "UI-1" }, "ada", "task_assign");
+
+test("CM-00: only a human can require approval from a single IDE", () => {
+  const history = [first("fake", "ada", { askFirst: true }, "linus"), first("string", "human", { askFirst: "true" }, "ada"), request];
+  assert.deepEqual(askFirstFor(history, " ADA "), [
+    { askFirstId: "ask", agent: "ada", taskId: null, isTask: false, chat: "ada", msg: request, plan: null, waitingOnUser: false },
+  ]);
+  assert.deepEqual(askFirstWaits(history), askFirstFor(history, "ada"));
+  assert.deepEqual(askFirstFor(history, "linus"), []);
+});
+
+test("CM-00: feedback asks for another plan and only explicit human approval releases it", () => {
+  const plan = first("plan", "ada", { replyTo: "ask" });
+  const history = [request, plan];
+  const check = (expected) => {
+    const [lock] = askFirstWaits(history);
+    assert.equal(lock.plan, expected);
+    assert.equal(lock.waitingOnUser, Boolean(expected));
+  };
+  check(plan);
+  history.push(first("feedback", "human", { replyTo: "plan" }, "ada"));
+  check(null);
+  const revision = first("revision", "ada", { replyTo: "feedback" }, "human", "question");
+  history.push(revision, first("noise", "ada", { chat: "ada" }, "human", "system_event"));
+  check(revision);
+  history.push(first("fake", "ada", { approvedAskFirst: "ask", chat: "ada" }));
+  check(revision);
+  history.push(first("yes", " HUMAN ", { approvedAskFirst: " ASK " }));
+  assert.deepEqual(askFirstWaits(history), []);
+});
+
+test("CM-00: a chat lock follows handover, ignores unrelated replies and ends on human cancellation", () => {
+  const moved = first("move", "delegator", { handover: { message: "ask", from: "ada", to: "grace" } }, "grace", "system_event");
+  const history = [request, first("old", "ada", { chat: "ada" }), moved, first("late", "ada", { replyTo: "ask" }),
+    first("other", "grace", { chat: "ada", replyTo: "elsewhere" }), first("fake", "grace", { cancels: "ask" })];
+  assert.deepEqual(askFirstFor(history, "ada"), []);
+  assert.equal(askFirstFor(history, "grace")[0].plan, null);
+  const plan = first("new", "grace", { chat: "ada" });
+  history.push(plan);
+  assert.equal(askFirstWaits(history)[0].plan, plan);
+  history.push(first("stop", "human", { cancels: "ask" }));
+  assert.deepEqual(askFirstWaits(history), []);
+});
+
+test("CM-00: task locks survive chat cancellation and follow the replacement assignment", () => {
+  const history = [assignment, first("stop", "human", { cancels: "work" }),
+    first("replace", "linus", { taskId: "ui-1", supersedes: "work" }, "grace", "task_assign"),
+    first("old", "human", { taskId: "UI-1" }, "ada", "task_cancel")];
+  assert.equal(askFirstWaits(history.slice(0, 2))[0].agent, "ada");
+  assert.deepEqual(askFirstFor(history, "ada"), []);
+  const plan = first("plan", "grace", { taskId: "UI-1" });
+  history.push(plan);
+  assert.deepEqual(askFirstFor(history, "grace"), [
+    { askFirstId: "work", agent: "grace", taskId: "ui-1", isTask: true, chat: "everyone", msg: assignment, plan, waitingOnUser: true },
+  ]);
+  history.push(first("withdraw", "human", { taskId: "UI-1" }, "grace", "task_cancel"));
+  assert.deepEqual(askFirstWaits(history), []);
+});
+
+test("CM-00: withdrawal and cancelled receipts apply only to the active assignment", () => {
+  const receipt = { assignmentId: "work", kind: "cancelled" };
+  assert.deepEqual(askFirstWaits([assignment, receipt]), []);
+  const replacement = first("next", "linus", { taskId: "UI-1" }, "grace", "task_assign");
+  assert.equal(askFirstWaits([assignment, receipt, replacement])[0].agent, "grace");
+  assert.equal(askFirstWaits([assignment, replacement, receipt])[0].agent, "grace");
+  const withdrawn = first("withdraw", "human", { kind: "withdrawn", taskId: "UI-1", to: [] }, "ada", "human_input");
+  assert.deepEqual(askFirstWaits([assignment, withdrawn]), []);
+});
 
 test("two IDEs in separate git folders share one mailbox", (t) => {
   const project = makeProject(t, { manifest: led(), repo: true });
