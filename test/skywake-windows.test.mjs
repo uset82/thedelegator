@@ -448,6 +448,10 @@ test("SW20-52 windows: quiet focus avoids the notification and leaves covered fi
   const own = cs.slice(cs.indexOf("StepResult OwnStep("), cs.indexOf("int SendUnicode("));
   assert.match(own, /if \(!ClickPoint\(hwnd, row, rows, true, res, out pt\)\) return res;\s*OwnActivate\(hwnd\);/);
   assert.match(own, /if \(!ClickPoint\(hwnd, row, rows, false, res, out pt\)\) return res;\s*OwnActivate\(hwnd\);/);
+  const press = own.slice(own.indexOf('if (doWhat == "press")'));
+  assert.match(press, /if \(!ClickPoint\(hwnd, row, rows, row.role == "field", res, out pt\)\) return res;\s*OwnClickAt\(hwnd, pt.X, pt.Y\);/);
+  const front = cs.slice(cs.indexOf("StepResult FrontStep("), cs.indexOf("Dictionary<string, object> Step("));
+  assert.match(front, /if \(!ClickPoint\(hwnd, row, fresh, true, res, out pt\)\) return res;\s*OwnActivate\(hwnd\);\s*try \{ OwnClickAt\(hwnd, pt.X, pt.Y\);/);
   // Exercise the helper's own way-selection rules without sending a click.
   const decision = cs.slice(cs.indexOf("lastAtt = att;"), cs.indexOf("guard.WatchOn(stepDeadline);", cs.indexOf("lastAtt = att;")));
   const probe = cs.replace("if (Native.ScreenToClient(hwnd, ref pt))", "if (hwnd == IntPtr.Zero)")
@@ -456,14 +460,22 @@ test("SW20-52 windows: quiet focus avoids the notification and leaves covered fi
       UiRow box = field ? new UiRow { role = "field", sx = 223, sy = 549, sw = 257, sh = 40 } :
                           new UiRow { role = "button", sx = 0, sy = 0, sw = 34, sh = 34 };
       UiRow other = new UiRow { role = role, sx = x, sy = y, sw = w, sh = h, order = 1 };
+      List<UiRow> rows = new List<UiRow> { box, other };
+      if (field) {
+        // Antigravity exposes an overflowing line before the grey placeholder.
+        rows.Add(new UiRow { role = "text", sx = box.sx - 1, sy = box.sy + 39, sw = 324, sh = 19, order = 130 });
+        rows.Add(new UiRow { role = "text", sx = box.sx + 8, sy = box.sy + 10, sw = 239, sh = 19, order = 131 });
+      }
+      IntPtr hwnd = role == "gone" ? new IntPtr(1) : IntPtr.Zero;
       StepResult chosen = null, lastAtt = null;
       string lastDetail = "";
       foreach (string way in new string[] { "own", "direct" }) {
         StepResult att = new StepResult { way = way };
         Native.POINT p;
         if (way == "direct") att.did = true;
-        else if (ClickPoint(IntPtr.Zero, box, new List<UiRow> { box, other }, field, att, out p))
+        else if (ClickPoint(hwnd, box, rows, field, att, out p))
           return Json.Stringify(new int[] { p.X, p.Y });
+        else if (att.reason != null) return Json.Stringify(new object[] { att.reason, att.hardStop });
         ${decision}
       return Json.Stringify(new string[] { chosen.way, lastDetail });
     }
@@ -477,11 +489,14 @@ test("SW20-52 windows: quiet focus avoids the notification and leaves covered fi
     [SkyWake.Helper]::Probe($true, "text", 231, 559, 239, 19)
     [SkyWake.Helper]::Probe($false, "button", 7, 7, 20, 20)
     [SkyWake.Helper]::Probe($false, "picture", 7, 7, 20, 20)
+    [SkyWake.Helper]::Probe($true, "gone", 0, 0, 1, 1)
   `);
   assert.deepEqual(points, [
-    [469, 569], ["direct", "Something covers the chat box, so nothing was clicked."],
+    // The protruding line occupies the bottom pixel of the 40-pixel strip.
+    [469, 568], ["direct", "Something covers the chat box, so nothing was clicked."],
     [351, 569], [351, 569], [351, 569], [351, 569],
     ["direct", "Something covers the button, so nothing was clicked."], [17, 17],
+    ["window_closed", true],
   ]);
 });
 

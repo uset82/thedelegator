@@ -2881,6 +2881,9 @@ namespace SkyWake
           // their owner. A separate action (e.g. Upgrade) is never decoration.
           if (other == field) { inside = true; continue; }
           Rectangle cover = new Rectangle(other.sx, other.sy, other.sw, other.sh);
+          // A field's placeholder can follow a line that extends outside it.
+          // The notification's list and buttons still block their own bounds.
+          if (field.role == "field" && other.role == "text" && box.Contains(cover)) continue;
           if (!box.Contains(cover)) inside = false;
           if (inside && (other.role == "picture" || other.role == "text" ||
               other.role == "group" || other.role == "document" || other.role == "item")) continue;
