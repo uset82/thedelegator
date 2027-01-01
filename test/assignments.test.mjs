@@ -25,6 +25,7 @@ import {
   assignmentsNeedingWake,
   buildAttention,
   cancelAssignment,
+  classifyDeliveryTier,
   decideDelivery,
   decidesAs,
   deliverAssignment,
@@ -863,5 +864,57 @@ test("CM-05 stop: after the user withdraws L1 the same IDE can deliver its other
     } finally {
       r.cleanup();
     }
+  }
+});
+
+test("IM-02: Tier 1 green deliveries go to the human, Tier 2 to an independent IDE; askFirst holds either until yes", () => {
+  const r = repo();
+  try {
+    mkdirSync(join(r.root, "docs"), { recursive: true });
+    writeFileSync(join(r.root, "docs", "im02.md"), "routine work\n");
+    r.git("add", "--", "docs/im02.md");
+    r.git("commit", "-qm", "docs: routine");
+    const routine = r.git("rev-parse", "HEAD");
+    assert.deepEqual(classifyDeliveryTier(["docs/im02.md"]), { tier: "tier1", reasons: [] });
+    assert.equal(classifyDeliveryTier(["lib/skywake/engine.mjs"]).tier, "tier2");
+
+    const ctx = { repoRoot: r.root, storageDir: r.storageDir, manifest };
+    const gate = (sha) => ({ passed: true, sha, commands: ["node --test test/assignments.test.mjs"], summary: "isolated gate passed" });
+
+    // Tier 1 + Tier 0 green -> the human. A builder cannot close its own review.
+    let a = assignTask({ ...ctx, sender: "claude", receiver: "codex", taskId: "IM1", content: "Routine docs" });
+    let delivered = deliverAssignment({ ...ctx, agent: "codex", assignmentId: a.assignmentId, taskId: "IM1", sha: routine, tests: { command: "node --test test/assignments.test.mjs", result: "passed" }, tier0: gate(routine) });
+    assert.equal(delivered.receiver, "human");
+    assert.equal(new MessageBus({ storageDir: r.storageDir }).messages.find((m) => m.id === delivered.deliveryId).metadata.reviewTier, "tier1");
+    assert.throws(() => decideDelivery({ ...ctx, sender: "codex", taskId: "IM1", agent: "codex", verdict: "accepted" }), /own delivery/);
+    const accepted = decideDelivery({ ...ctx, sender: "human", taskId: "IM1", agent: "codex", verdict: "accepted" });
+    assert.deepEqual([accepted.verdict, accepted.decidedAs], ["accepted", "user"]);
+
+    // Tier 2 (a skywake file) + Tier 0 green -> an independent IDE, never the author.
+    mkdirSync(join(r.root, "lib", "skywake"), { recursive: true });
+    writeFileSync(join(r.root, "lib", "skywake", "im02-probe.mjs"), "export const probe = true;\n");
+    r.git("add", "--", "lib/skywake/im02-probe.mjs");
+    r.git("commit", "-qm", "feat: probe");
+    const risky = r.git("rev-parse", "HEAD");
+    a = assignTask({ ...ctx, sender: "claude", receiver: "codex", taskId: "IM2", content: "Routine docs" });
+    delivered = deliverAssignment({ ...ctx, agent: "codex", assignmentId: a.assignmentId, taskId: "IM2", sha: risky, tests: { command: "node --test test/assignments.test.mjs", result: "passed" }, tier0: gate(risky) });
+    assert.equal(delivered.receiver, "claude");
+    assert.notEqual(delivered.receiver, "codex");
+    assert.notEqual(delivered.receiver, "human");
+    const meta2 = new MessageBus({ storageDir: r.storageDir }).messages.find((m) => m.id === delivered.deliveryId).metadata;
+    assert.equal(meta2.reviewTier, "tier2");
+    assert.match(meta2.tierReasons.join(" "), /lib\/skywake\/im02-probe\.mjs/);
+
+    // Ask me first still holds delivery, even with green Tier 0 evidence; the human's yes lets it route.
+    const locked = assignTask({ ...ctx, sender: "human", receiver: "codex", taskId: "IM3", content: "Plan first", askFirst: true });
+    assert.throws(
+      () => deliverAssignment({ ...ctx, agent: "codex", assignmentId: locked.assignmentId, taskId: "IM3", sha: routine, tests: { command: "node --test test/assignments.test.mjs", result: "passed" }, tier0: gate(routine) }),
+      /Ask me first is still waiting for the user's yes\./,
+    );
+    new MessageBus({ storageDir: r.storageDir }).publish({ sender: "human", receiver: "codex", role: "human", type: "human_input", content: "yes", metadata: { chat: "everyone", approvedAskFirst: locked.assignmentId } });
+    const after = deliverAssignment({ ...ctx, agent: "codex", assignmentId: locked.assignmentId, taskId: "IM3", sha: routine, tests: { command: "node --test test/assignments.test.mjs", result: "passed" }, tier0: gate(routine) });
+    assert.equal(after.receiver, "human");
+  } finally {
+    r.cleanup();
   }
 });
