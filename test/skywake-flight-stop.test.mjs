@@ -643,6 +643,9 @@ test("FS-02B: a helper killed mid-gesture leaves cleanup uncertain and is never 
     [false, "failed", true, null, null, false, "uncertain", true, false],
   );
   assert.equal(desk.list("record").length, 1);
+  assert.equal(desk.list("unclean").length, 1, "landing leaves the uncertain target remembered");
+  assert.deepEqual(stopFlight(desk.ctx, { flight: air.flight.flight, by: "human" }), { stopped: 0, freed: 1 }, "a person Stop on that flight opens the window again");
+  assert.equal(desk.list("unclean").length, 0);
 });
 
 test("FS-02B: an unconfirmed release is reported as not released and never retried", async (t) => {
@@ -731,6 +734,7 @@ test("FS-02B: an uncertain release stays with its target across land, restart an
   const click = await other.step({ do: "click", control: CTRL, ways: ["own"], seeMs: 6000, waitQuietMs: 5000 });
   assert.equal(click.ok, false);
   assert.match(click.detail, /not sending input|may still hold/i);
+  assert.match(click.detail, /delegator skywake stop/, "the refusal names a way out the user really has");
   assert.deepEqual([click.cleanup, click.released, click.unsure], ["uncertain", false, true]);
   assert.equal(second.calls.length, 1, "only the fly reached the helper; no input was sent");
   assert.equal(second.state.downs, 0);
@@ -762,8 +766,8 @@ test("FS-02B: an uncertain release stays with its target across land, restart an
   // Only a person confirms the release: a non-human stop leaves the marker; Stop all clears it.
   assert.deepEqual(stopFlight(second.ctx, { all: true, by: "cancel" }), { stopped: 0 });
   assert.equal(second.list("unclean").length, 1, "a cancel or timeout never clears uncertainty");
-  assert.deepEqual(stopFlight(second.ctx, { all: true, by: "human" }), { stopped: 0 });
-  assert.equal(second.list("unclean").length, 0, "human Stop all confirms the release");
+  assert.deepEqual(stopFlight(second.ctx, { all: true, by: "human" }), { stopped: 0, freed: 1 });
+  assert.equal(second.list("unclean").length, 0, "human Stop all confirms the release and opens the window again");
 
   // A fresh flight on the target works again after recovery.
   const after = start(second, { key: "zcode", agent: "zcode", window: "w1" });
