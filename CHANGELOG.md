@@ -35,6 +35,17 @@ with its name and colour, and your mouse, keyboard and front window stay yours.
   GNOME portal helper hasn't run against a real portal yet. WorkBuddy shows its
   chat box only when started with one option.
 
+### The + menu
+
+- **Files & folders** and **Project images** attach something from your project
+  to a message. The IDE gets the exact path. Files with passwords or keys, such
+  as `.env`, are never offered.
+- **Ask me first:** the IDE sends you its plan and waits. You choose **Yes, go
+  ahead**, **Stop here** or **Reply**. An IDE whose hook is connected can't edit
+  or commit before your yes. The others are only told to wait, but they can't
+  hand in their work before it.
+- **Plugins & tools** shows what your IDEs can use here.
+
 ### One chat for you and your IDEs, and more
 
 - **You are in the chat**, with your own name and picture. A line you write

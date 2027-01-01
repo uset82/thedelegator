@@ -65,9 +65,9 @@ test("CM-02: the + menu explains attachment limits, approval and hook coverage",
   const menu = read("docs/supervisor.md").split("### The + menu")[1]?.split("\n## ")[0] ?? "";
   const text = menu.replace(/\s+/g, " ");
   for (const promise of [
-    /Project files & folders.*Git.*metadata only.*no edit rights/i,
+    /Files & folders.*Git.*metadata only.*no edit rights/i,
     /Project images.*raster.*5 MB.*same-origin/i,
-    /Connected plugins.*read-only/i,
+    /Plugins & tools.*read-only/i,
     /Ask me first.*one IDE.*plan card.*Yes, go ahead.*plain .*yes/i,
     /Stop here.*withdraw.*cancel/i,
     /connected hooks.*without hooks.*paused/i,

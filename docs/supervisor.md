@@ -182,11 +182,11 @@ it or ask for changes.
 
 Open **+** beside the message box to make a task for one IDE or choose an option.
 
-- **Project files & folders** uses exact paths from Git. Attachments share
+- **Files & folders** uses exact paths from Git. Attachments share
   metadata only and grant no edit rights.
 - **Project images** previews raster images up to 5 MB. The same-origin
   preview loads from the project page's own server.
-- **Connected plugins** shows a read-only list of connections.
+- **Plugins & tools** shows a read-only list of connections.
 - **Ask me first** works with one IDE at a time. Open its private chat or
   name it in Everyone. The IDE sends a plan card before editing. Choose
   **Yes, go ahead** on the card or reply directly to it with a plain
@@ -195,7 +195,7 @@ Open **+** beside the message box to make a task for one IDE or choose an option
 
 Connected hooks can block edits and commits until you approve. For IDEs
 without hooks or with checks paused, the chat instruction alone cannot
-prevent local changes.
+prevent local changes. Their work can't be handed in before your yes.
 
 ## What an IDE notices
 
