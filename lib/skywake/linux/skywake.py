@@ -590,32 +590,27 @@ def list_windows():
 
 # ── AT-SPI look and steps ────────────────────────────────────────────────────
 
-_A11Y_PREV = None
-
-
-def _a11y_set(enabled):
-    global _A11Y_PREV
+def _a11y_set():
+    """Only borrow a known-off switch. The status object lives on the session bus."""
     try:
         import dbus
-        address = dbus.SessionBus().call_blocking("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", "", (), timeout=1.0)
-        bus = dbus.bus.BusConnection(address)
-        obj = bus.get_object("org.a11y.Status", "/org/a11y/bus")
+        obj = dbus.SessionBus().get_object("org.a11y.Bus", "/org/a11y/bus")
         props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
-        if _A11Y_PREV is None:
-            try:
-                _A11Y_PREV = bool(props.Get("org.a11y.Status", "IsEnabled", timeout=1.0))
-            except Exception:
-                _A11Y_PREV = False
-        props.Set("org.a11y.Status", "IsEnabled", dbus.Boolean(bool(enabled)), timeout=1.0)
+        if props.Get("org.a11y.Status", "IsEnabled", timeout=1.0):
+            return None
+        props.Set("org.a11y.Status", "IsEnabled", dbus.Boolean(True), timeout=1.0)
+        return props
     except Exception:
-        pass
+        return None
 
 
-def _a11y_restore():
-    global _A11Y_PREV
-    if _A11Y_PREV is not None:
-        _a11y_set(_A11Y_PREV)
-        _A11Y_PREV = None
+def _a11y_restore(props):
+    if props is not None:
+        try:
+            import dbus
+            props.Set("org.a11y.Status", "IsEnabled", dbus.Boolean(False), timeout=1.0)
+        except Exception:
+            pass
 
 
 def _id_of(pid, indices):
@@ -916,8 +911,14 @@ def look(job):
     if _program_answers(win) == "hung":
         return {"ok": False, "reason": "failed", "detail": HUNG_SAY}
     hidden = bool(job.get("hidden"))
-    if hidden:
-        _a11y_set(True)
+    borrowed = _a11y_set() if hidden else None
+    try:
+        return _look_controls(job, win, hidden)
+    finally:
+        _a11y_restore(borrowed)
+
+
+def _look_controls(job, win, hidden):
     most = max(1, min(int(job.get("most") or 200), 400))
     # The look gets the job's own limit: one second before timeoutMs, as the steps do
     # with _deadline (docs/skywake.md; the core gives a look 20 seconds).
@@ -951,7 +952,7 @@ def look(job):
             except Exception:
                 wnode = None
         if wnode is None:
-            return {"ok": False, "reason": "no_way", "detail": "This window doesn't show its controls through the accessibility service."}
+            return {"ok": False, "reason": "no_way", "detail": "This window doesn't show its controls through the accessibility service. Try closing the program and letting SkyWake start it again."}
     pid = int(win["window"].split(":")[1]) if win["window"].split(":")[1].isdigit() else 0
     frame = _frame_of(win)
     controls = []
@@ -2202,6 +2203,20 @@ def step_own(job, win, old, obj):
         state["result"] = {"ok": False, "reason": "failed", "did": False, "detail": _took_too_long_say(win)}
         return _own_finish(job, win, pre, state, o)
 
+    def focus_timeout(stage, owner):
+        # Diagnose the handoff before cleanup restores the keyboard. No window titles.
+        if owner == wid:
+            where = "the target window had the keyboard"
+        elif not owner:
+            where = "the keyboard focus was unknown"
+        elif owner == (guard.user if guard else pre["user"]):
+            where = "the user's window had the keyboard"
+        else:
+            where = "another window had the keyboard"
+        state["result"] = {"ok": False, "reason": "no_way", "did": False, "value": _shown_of(obj, before),
+                           "detail": "Focus wasn't confirmed after %d ms while %s. At that point %s." % (see, stage, where)}
+        return _own_finish(job, win, pre, state, o)
+
     try:
         if do == "type":
             import gi
@@ -2253,9 +2268,11 @@ def step_own(job, win, old, obj):
                         _ask_active(ask_user)
                     if want:
                         _set_input_focus(want)
-                    back_end = time.monotonic() + min(see / 1000.0, 1.0)
+                    back_end = time.monotonic() + see / 1000.0
                     last_ask = time.monotonic()
                     while True:
+                        if _abandoned(job):
+                            return gave_up()
                         if guard and guard.came:
                             state["result"] = {"ok": False, "reason": "user_active", "did": False,
                                                "detail": "The user came into that window. Nothing more was typed.",
@@ -2269,6 +2286,8 @@ def step_own(job, win, old, obj):
                         if cur is not None and _state(cur, "FOCUSED") and back:
                             focused = True
                             break
+                        if time.monotonic() >= back_end:
+                            return focus_timeout("returning the keyboard to the user", owner)
                         # Ask again only while the keyboard is in the step's window or
                         # nowhere. If the user went on to a third window, the keyboard is
                         # theirs: touch nothing (the rule _own_finish follows too).
@@ -2280,13 +2299,9 @@ def step_own(job, win, old, obj):
                             if want:
                                 _set_input_focus(want)
                             last_ask = time.monotonic()
-                        if time.monotonic() >= back_end:
-                            focused = False
-                            break
-                        time.sleep(0.06)
+                        time.sleep(max(0, min(0.06, back_end - time.monotonic())))
             if not focused:
-                state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
-                return _own_finish(job, win, pre, state, o)
+                return focus_timeout("asking the field for focus", _window_of(_core_focus_id()))
             # Now, and only now, make the master and give it this window.
             if _abandoned(job):
                 return gave_up()
@@ -2295,14 +2310,17 @@ def step_own(job, win, old, obj):
             if _abandoned(job):
                 return gave_up()
             o.focus(wid)
-            cur = _resolve(old["id"])
-            end_focus = time.monotonic() + min(see / 1000.0, 1.0)
-            while (cur is None or not _state(cur, "FOCUSED")) and time.monotonic() < end_focus:
-                time.sleep(0.06)
+            end_focus = time.monotonic() + see / 1000.0
+            while True:
+                if _abandoned(job):
+                    return gave_up()
                 cur = _resolve(old["id"])
-            if cur is None or not _state(cur, "FOCUSED"):
-                state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
-                return _own_finish(job, win, pre, state, o)
+                if cur is not None and _state(cur, "FOCUSED"):
+                    break
+                left = end_focus - time.monotonic()
+                if left <= 0:
+                    return focus_timeout("focusing the field with the second pointer", _window_of(_core_focus_id()))
+                time.sleep(min(0.06, left))
             ok = True
             if clear:
                 # Select all, delete, and see that the field is empty before the
@@ -4345,6 +4363,7 @@ def open_program(job):
     args = list(job.get("args") or []) + ([str(job["target"])] if job.get("target") else [])
     env = dict(os.environ)
     env["DESKTOP_STARTUP_ID"] = ""
+    env["ACCESSIBILITY_ENABLED"] = "1"
     env.pop("WAYLAND_DISPLAY", None) if status()["display"] == "x11" else None
     env["GDK_BACKEND"] = "x11" if status()["display"] == "x11" else env.get("GDK_BACKEND", "")
     try:
@@ -4580,7 +4599,6 @@ def main():
             reply(_serve(job))
         except Exception as e:
             reply({"v": 2, "id": job.get("id") if isinstance(job, dict) else None, "ok": False, "reason": "failed", "detail": "SkyWake stumbled: %s" % str(e)[:160]})
-    _a11y_restore()
     try:
         _portal_close()
     except Exception:

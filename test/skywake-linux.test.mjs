@@ -417,7 +417,7 @@ def never(w):
     time.sleep(30)
 mod._app_for_window = never
 mod.list_windows = lambda: [win]
-mod._a11y_set = lambda on: None
+mod._a11y_set = lambda: None
 mod._capture_png = lambda *a, **k: None
 mod._walk_controls = lambda *a, **k: ([], 0, False)
 
@@ -661,6 +661,45 @@ print(json.dumps(out))
   assert.equal(got.more_l, 12, "what doesn't fit is counted in more");
 });
 
+test("linux: a hidden look borrows the session accessibility switch and restores it after an error", () => {
+  const py = ["python3", "python"].find(cmd => spawnSync(cmd, ["-c", "print(1)"]).status === 0);
+  const script = `
+import importlib.util, sys, types
+spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+calls = []
+class Props:
+    def get_object(self, name, path):
+        calls.append((name, path))
+        return self
+    def Get(self, interface, key, **kw):
+        assert interface == "org.a11y.Status" and key == "IsEnabled"
+        if initial is None:
+            raise RuntimeError("unreadable")
+        return initial
+    def Set(self, interface, key, value, **kw):
+        calls.append((interface, key, bool(value)))
+sys.modules["dbus"] = types.SimpleNamespace(SessionBus=Props, Boolean=bool,
+    Interface=lambda obj, name: obj if name == "org.freedesktop.DBus.Properties" else None)
+m.list_windows = lambda: [{"window": "w:42:1"}]
+m._program_answers = lambda win: "alive"
+def fail(win):
+    raise RuntimeError("broken tree")
+m._app_for_window = fail
+for initial, hidden in [(False, True), (True, True), (None, True), (False, False)]:
+    calls.clear()
+    result = m.look({"window": "w:42:1", "hidden": hidden})
+    assert "broken tree" in result["detail"], result
+    expected = [("org.a11y.Bus", "/org/a11y/bus")] if hidden else []
+    if hidden and initial is False:
+        expected += [("org.a11y.Status", "IsEnabled", True), ("org.a11y.Status", "IsEnabled", False)]
+    assert calls == expected, (calls, expected)
+`;
+  const r = spawnSync(py, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 10000 });
+  assert.equal(r.status, 0, r.stderr);
+});
+
 test("linux: open finds the window by the program's other command name or by the started process's session", () => {
   const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
   assert.ok(py, "python is needed for the pretend windows");
@@ -679,7 +718,14 @@ had_getsid = hasattr(os, "getsid")
 real_getsid = getattr(os, "getsid", None)
 os.getsid = lambda pid: 9001 if pid == 9001 else 0
 state = {"windows": [], "after": [], "pid": 9001}
-mod.subprocess.Popen = lambda args, **kw: (opens.append({"args": list(args), "start_new_session": kw.get("start_new_session")}), state.__setitem__("windows", state["after"]), FakeProc(state["pid"]))[2]
+os.environ["ACCESSIBILITY_ENABLED"] = "0"
+def start(args, **kw):
+    assert kw["env"]["ACCESSIBILITY_ENABLED"] == "1"
+    assert os.environ["ACCESSIBILITY_ENABLED"] == "0"
+    opens.append({"args": list(args), "start_new_session": kw.get("start_new_session")})
+    state["windows"] = state["after"]
+    return FakeProc(state["pid"])
+mod.subprocess.Popen = start
 mod.status = lambda: {"display": "none", "ready": True, "missing": [], "ways": []}
 mod._command_for = lambda p: ["/usr/bin/" + p]
 mod.list_windows = lambda: state["windows"]
@@ -751,7 +797,7 @@ win = {"window": "w:1:2", "program": "pretend", "title": "Slow", "place": [0, 0,
 out = {}
 mod._atspi_timeout = lambda ms: False
 mod.list_windows = lambda: [win]
-mod._a11y_set = lambda on: None
+mod._a11y_set = lambda: None
 mod._capture_png = lambda *a, **k: None
 # A headless display: _frame_of asks status() and must not spend time probing X11.
 mod.status = lambda: {"display": "headless"}
@@ -1799,7 +1845,7 @@ test("live: a field's hint text reads empty (GTK); Chromium's placeholder is its
         "--window-position=100,80",
         `file://${page}`,
       ],
-      { env, stdio: ["ignore", "ignore", "pipe"] },
+      { env: { ...env, ACCESSIBILITY_ENABLED: "1" }, stdio: ["ignore", "ignore", "pipe"] },
     );
     chromeProc.stderr.on("data", (chunk) => { chromeSaid = (chromeSaid + chunk.toString()).slice(-2000); });
     procs.push(chromeProc);
@@ -2653,7 +2699,7 @@ test("live: look lists plain text once, and after Save note it holds the sentenc
           "--force-device-scale-factor=0.65",
           `file://${ROOT}/test/skywake-form.html`,
         ],
-        { env, stdio: "ignore" },
+        { env: { ...env, ACCESSIBILITY_ENABLED: "1" }, stdio: "ignore" },
       ),
     );
     const queue = [];
@@ -2847,7 +2893,7 @@ test("live: open finds a browser window under another command name and for a bro
     // A browser that already runs: start it by hand, then open google-chrome;
     // the launched process only hands the page on, so the alias table finds the chrome window.
     const profileB = join(dir, "profileB");
-    const running = spawn(chrome, [...switches, `--user-data-dir=${profileB}`, "--window-position=120,60", url], { env, stdio: "ignore" });
+    const running = spawn(chrome, [...switches, `--user-data-dir=${profileB}`, "--window-position=120,60", url], { env: { ...env, ACCESSIBILITY_ENABLED: "1" }, stdio: "ignore" });
     procs.push(running);
     pids.push(running.pid);
     await sleep(2500);
@@ -4248,11 +4294,12 @@ print(json.dumps({"back": back, "calls_back": calls_back, "waited_back": waited_
   assert.equal(got.gone.ok, false, "an app that never comes back is still an honest answer");
   assert.equal(got.gone.reason, "no_way");
   assert.match(got.gone.detail, /doesn't show its controls/);
+  assert.match(got.gone.detail, /letting SkyWake start it again/);
   assert.ok(got.waited_gone >= 2.0 && got.waited_gone <= 2.4, `it waits about two seconds before saying so: ${got.waited_gone}`);
   assert.ok(got.calls_gone >= 3, "it looked more than once");
 });
 
-test("linux: own gives the user's window the keyboard back through the window manager and waits for the box to report FOCUSED", () => {
+function ownFocusTrial(backDelay, ownDelay) {
   const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
   assert.ok(py, "python is needed");
   const script = `
@@ -4263,6 +4310,12 @@ spec.loader.exec_module(mod)
 
 # The fake GTK: grab_focus on a background window takes the focus and asks the window
 # manager to bring the window to the front (measured on GTK 3).
+clock = [0.0]
+def sleep(seconds):
+    clock[0] += seconds
+time.sleep = sleep
+time.monotonic = lambda: clock[0]
+back_delay, own_delay = map(float, sys.argv[2:])
 gi_mod = types.ModuleType("gi")
 gi_mod.require_version = lambda *a: None
 repo_mod = types.ModuleType("gi.repository")
@@ -4293,7 +4346,9 @@ sys.modules["gi.repository.Atspi"] = atspi_mod
 class Own:
     def __init__(self): self.ptr = 42
     def begin(self): state["began"] = True
-    def focus(self, wid): state["own_focus"] = wid
+    def focus(self, wid):
+        state["own_focus"] = wid
+        state["focused_at"] = time.monotonic() + own_delay
     def select_all(self): state["text"] = ""
     def key(self, name): pass
     def type(self, text):
@@ -4308,9 +4363,7 @@ def ask_active(wid):
         state["active"] = USER
         state["focus"] = UKID
         state["focused"] = True
-        # the box reports FOCUSED a moment after the window manager gave the user's
-        # window the keyboard back: 0.25 s, longer than the old 0.12 s single check
-        state["focused_at"] = time.monotonic() + 0.25
+        state["focused_at"] = time.monotonic() + back_delay
 
 def set_input_focus(wid):
     state["xset"].append(wid)
@@ -4355,11 +4408,15 @@ job = {"id": 1, "mode": "step", "do": "type", "window": "w:300:300", "control": 
 out = mod.step_own(job, win, old, obj)
 print(json.dumps({"out": out, "asked": state["asked"], "xset": state["xset"], "typed": state.get("typed", []),
                   "text": state["text"], "grabs": state["grabs"], "lowered": state["lowered"], "focus": state["focus"],
-                  "stack": state["stack"]}))
+                  "stack": state["stack"], "elapsed": time.monotonic()}))
 `;
-  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 20000 });
+  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py"), String(backDelay), String(ownDelay)], { encoding: "utf8", timeout: 20000 });
   assert.equal(r.status, 0, `own focus: ${r.stderr || r.stdout}`);
-  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  return JSON.parse(r.stdout.trim().split("\n").pop());
+}
+
+test("linux: own gives the user's window the keyboard back through the window manager and waits for the box to report FOCUSED", () => {
+  const got = ownFocusTrial(0.25, 0);
   assert.equal(got.out.ok, true, "the own step still takes the box after the user's focus was put back: " + JSON.stringify(got.out));
   assert.equal(got.out.did, true);
   assert.equal(got.out.way, "own");
@@ -4667,4 +4724,20 @@ print(json.dumps({"out": out, "asked": state["asked"], "events": state["events"]
   assert.deepEqual(got.asked, [111], "the restore is asked once, then the user's click ends it: " + JSON.stringify(got.events));
   assert.match(got.out.detail, /The user came into that window\. Nothing more was typed\./);
   assert.match(got.out.detail, /The user came into that window during the step\./);
+});
+
+test("linux: own waits up to seeMs for each focus handoff and stops waiting as soon as it is proved", () => {
+  const ready = ownFocusTrial(0, 0);
+  assert.deepEqual(ready.typed, ["h", "i"]);
+  for (const [back, own, stage] of [[1, 0, /returning the keyboard/], [0, 1, /second pointer/]]) {
+    const late = ownFocusTrial(back * 1.08, own * 1.08);
+    assert.deepEqual(late.typed, ["h", "i"], late.out.detail);
+    const waited = late.elapsed - ready.elapsed;
+    assert.ok(waited >= 1.079 && waited < 1.15, `waited ${waited}s for 1.08s delay, seeMs=1200`);
+    const timeout = ownFocusTrial(back * 2, own * 2);
+    assert.deepEqual(timeout.typed, []);
+    assert.equal(timeout.out.reason, "no_way");
+    assert.match(timeout.out.detail, stage);
+    assert.match(timeout.out.detail, /user's window had the keyboard/);
+  }
 });
