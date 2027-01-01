@@ -31,6 +31,8 @@ const PAGE = "http://127.0.0.1:4181/balloons.html";
 const PRIVATE = "Holiday plans with Ana";
 /** The page's place in that window. */
 const AREA = [300, 100, 800, 600];
+/** Another page of this computer, for what the user puts under the same name. */
+const OTHER = "http://127.0.0.1:4182/scene.html";
 
 const cards = (ctx) => new MessageBus({ storageDir: ctx.storageDir, persist: true, watch: false }).messages.filter((m) => m.metadata?.permission);
 const look = async (ctx, window, more = {}, agent = "opencode") => (await skywakeTool(ctx, { name: LOOK, args: { agent, window, ...more } })).result;
@@ -195,18 +197,24 @@ describe("a page inside the window of an IDE", { concurrency: true }, () => {
       "an empty size": { ok: true, surface: { document: PAGE, place: [300, 100, 0, 600], dpi: 96 }, controls: balloons() },
       "no zoom": { ok: true, surface: { document: PAGE, place: AREA }, controls: balloons() },
       "something outside the page": { ok: true, surface: { document: PAGE, place: AREA, dpi: 96 }, controls: [...balloons(), control("item", PRIVATE, { place: [10, 200, 200, 30] })] },
+      // A button beside the page that reaches into it by one pixel is still none of the page.
+      ...Object.fromEntries(
+        Object.entries({ left: [200, 200, 101, 30], right: [1099, 200, 100, 30], top: [400, 0, 100, 101], bottom: [400, 699, 100, 30], corner: [200, 0, 101, 101], "all around": [200, 50, 1000, 700], "one pixel too long": [350, 670, 100, 31] }).map(([edge, place]) => [
+          `across the edge: ${edge}`,
+          { ok: true, surface: { document: PAGE, place: AREA, dpi: 96 }, controls: [...balloons(), button(PRIVATE, place)] },
+        ]),
+      ),
       "something without a place": { ok: true, surface: { document: PAGE, place: AREA, dpi: 96 }, controls: [...balloons(), control("item", PRIVATE, { place: null })] },
       "the hands say no": { ok: false, reason: "no_way", detail: "That page isn't in this window." },
     };
     for (const [what, answer] of Object.entries(wrong)) {
-      const { ctx } = world([ide()], { answer: (job) => (job.mode === "look" ? structuredClone(answer) : null) });
+      const { ctx, steps } = world([ide()], { answer: (job) => (job.mode === "look" ? structuredClone(answer) : null) });
       approve(ctx);
       const r = await look(ctx, "view:balloons");
       assert.deepEqual([r.ok, r.reason, r.controls], [false, "no_way", undefined], what);
       const kept = JSON.stringify(r) + (existsSync(lookFile(ctx, "opencode")) ? readFileSync(lookFile(ctx, "opencode"), "utf8") : "");
       assert.ok(!kept.includes(PRIVATE) && !/Yellow|Work with Codex/.test(kept), what);
-      const step = await act(ctx, [{ do: "click", on: 1 }]);
-      assert.equal(step.ok, false, what);
+      for (const on of [1, 5]) assert.deepEqual([(await act(ctx, [{ do: "click", on }])).ok, steps().length], [false, 0], what);
     }
   });
 
@@ -344,7 +352,9 @@ describe("hold and drag", { concurrency: true }, () => {
 
     const middle = await inPage(ide(pageWith([button("Delete", [650, 380, 100, 40])])));
     assert.equal((await act(middle.ctx, [{ do: "click", on: 1 }])).reason, "asks", "a click on the view lands in its middle");
-    const cut = await inPage(ide(pageWith([control("picture", "Scene", { place: [300, -500, 800, 1200] }), button("Delete", [650, 380, 100, 40])])));
+    const cut = world([windowWith("blender", "cube.blend - Blender", [control("picture", "Scene", { place: [0, -740, 1200, 1540] }), button("Delete", [550, 400, 100, 40])], { client: { document: null, place: [0, 30, 1200, 770], dpi: 96 } })]);
+    approve(cut.ctx, { name: "cube", program: "blender", page: null });
+    await look(cut.ctx, "view:cube");
     assert.equal((await act(cut.ctx, [hold({ on: 2, from: [0.5, 0.5] })])).reason, "asks", "the part of a control that can be seen counts");
     const rest = await inPage(ide(pageWith(balloons(), { more: 3 })));
     assert.equal((await act(rest.ctx, [hold()])).reason, "asks", "nobody knows what the rest is");
@@ -383,12 +393,19 @@ describe("hold and drag", { concurrency: true }, () => {
   });
 
   test("the user's no counts at once: before a step, between two, and while one runs", async () => {
-    const before = await inPage();
-    await user(before.ctx, "forbid balloons");
-    let r = await act(before.ctx, [drag()]);
-    assert.deepEqual([r.reason, before.steps().length], ["denied", 0]);
+    for (const no of [
+      (ctx) => user(ctx, "forbid balloons"),
+      (ctx) => setOwnSkywake({ ...ctx, agent: "opencode", on: false }),
+      // The same name isn't the same yes.
+      (ctx) => user(ctx, "allow balloons", { program: "ChatGPT", page: OTHER }),
+      (ctx) => user(ctx, "allow balloons", { program: "msedge", page: PAGE }),
+      (ctx) => user(ctx, "allow balloons", { program: "blender" }),
+    ]) {
+      const before = await inPage();
+      await no(before.ctx);
+      let r = await act(before.ctx, [drag()]);
+      assert.deepEqual([r.reason, before.steps().length], ["denied", 0]);
 
-    for (const no of [(ctx) => user(ctx, "forbid balloons"), (ctx) => setOwnSkywake({ ...ctx, agent: "opencode", on: false })]) {
       const between = await inPage();
       let looked = 0;
       between.window.before = () => {
@@ -487,6 +504,25 @@ describe("hold and drag", { concurrency: true }, () => {
     assert.equal((await act(ctx, [hold({ from: at(370, 615) })])).ok, true, "the same button, another spot");
     assert.equal((await act(ctx, [hold({ from: at(460, 610) })])).reason, "asks", "Send is another question");
     assert.equal(steps().length, 2);
+  });
+
+  test("a yes for one page is none for another page under the same name", async () => {
+    const at = (x, y) => [(x - AREA[0]) / AREA[2], (y - AREA[1]) / AREA[3]];
+    const withDelete = (document) => pageWith([button("Delete", [350, 600, 90, 30])], { document });
+    const { ctx, steps, window } = await inPage(ide(withDelete(PAGE)));
+    const press = async () => (await act(ctx, [hold({ from: at(360, 610) })])).reason;
+    assert.equal(await press(), "asks");
+    // The question waits. Meanwhile the user puts another page under that name, and then says yes.
+    await user(ctx, "allow balloons", { program: "ChatGPT", page: OTHER });
+    window.page = withDelete(OTHER);
+    postMessage({ ...ctx, bus: ctx.bus() }, { from: "human", text: "Allow for an hour", replyTo: cards(ctx)[0].id });
+    assert.deepEqual([await press(), steps().length], ["denied", 0], "the numbers are from the old page");
+    await look(ctx, "view:balloons");
+    assert.deepEqual([await press(), steps().length, cards(ctx).length], ["asks", 0, 2], "the other page has a question of its own");
+    await user(ctx, "allow balloons", { program: "ChatGPT", page: PAGE });
+    window.page = withDelete(PAGE);
+    await look(ctx, "view:balloons");
+    assert.deepEqual([await press(), steps().length], [null, 1], "for the first page the yes still counts");
   });
 
   test("the numbers of one IDE are worth nothing to another", async () => {

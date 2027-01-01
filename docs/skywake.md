@@ -158,19 +158,19 @@ An IDE may practise in a page that stands inside another IDE's window, or in a p
 
 ```json
 { "v": 2, "id": 6, "mode": "look", "window": "w:132456:4412", "most": 200, "hidden": false, "picture": null,
-  "surface": { "id": "balloons", "document": "http://127.0.0.1:4181/balloons.html" } }
+  "surface": { "id": "balloons", "document": "http://127.0.0.1:4181/" } }
 ```
 ```json
 { "v": 2, "id": 6, "ok": true, "reason": null, "detail": "", "window": { "...": "as above" }, "more": 0, "picture": null,
-  "surface": { "document": "http://127.0.0.1:4181/balloons.html", "place": [300, 100, 800, 600], "dpi": 96 },
+  "surface": { "document": "http://127.0.0.1:4181/", "place": [300, 100, 800, 600], "dpi": 96 },
   "controls": [ { "...": "as above, and only what lies in that page" } ] }
 ```
 
 - `document` is the address of the page, or null for the inside of the whole window (its client area). In the answer it is what the page itself says. A title is no proof, and neither is the address from the job.
 - `place` is the part of the view that can be seen, relative to the window, like the place of a control. `dpi` is the one of that window.
-- **Only what is inside that page goes into `controls`**, each with a place that touches it. Around it stand the IDE's chat, its files and its Allow buttons. Nothing of that goes into an answer, also not into `detail`.
+- **Only what is inside that page goes into `controls`.** The `place` of each is the part of it that can be seen in the page: round first, then cut. What sticks out of the page, even by one pixel, counts as something beside it. Around the page stand the IDE's chat, its files and its Allow buttons. Nothing of that goes into an answer, also not into `detail`.
 - **No proof is an answer, too:** the page isn't there, it is there twice, or nobody can say where it ends. Then `no_way`, and `detail` names nothing that stands around it.
-- The core throws an answer about a page away unread when `surface` is missing or wrong, or when a control lies outside. So hands that don't know views yet do no harm. A whole window stays an ordinary window then, without `hold` and `drag`.
+- The core throws an answer about a page away unread when `surface` is missing or wrong, or when a control sticks out of it. So hands that don't know views yet do no harm. A whole window stays an ordinary window then, without `hold` and `drag`.
 
 ### `step`: do one thing
 
@@ -230,7 +230,7 @@ An IDE may practise in a page that stands inside another IDE's window, or in a p
 ```json
 { "v": 2, "id": 7, "mode": "step", "window": "w:132456:4412", "do": "drag",
   "control": { "id": "view", "role": "view", "name": "balloons", "hint": "", "place": [300, 100, 800, 600] },
-  "surface": { "id": "balloons", "document": "http://127.0.0.1:4181/balloons.html", "place": [300, 100, 800, 600], "dpi": 96 },
+  "surface": { "id": "balloons", "document": "http://127.0.0.1:4181/", "place": [300, 100, 800, 600], "dpi": 96 },
   "gesture": { "button": "left", "from": [0.25, 0.5], "to": [0.7, 0.55], "durationMs": 600 },
   "ways": ["direct", "own"], "seeMs": 6000, "quietMs": 2000, "waitQuietMs": 5000,
   "from": null, "pointer": { "...": "from pointer.mjs" }, "stop": "C:/.../stop", "timeoutMs": 19100 }
@@ -476,7 +476,7 @@ delegator skywake status
 
 ```text
 delegator skywake views
-delegator skywake allow balloons --program=ChatGPT --page=http://127.0.0.1:4181/balloons.html
+delegator skywake allow balloons --program=ChatGPT --page=http://127.0.0.1:4181/
 delegator skywake allow cube --program=blender
 delegator skywake forbid balloons
 ```
@@ -487,7 +487,7 @@ delegator skywake forbid balloons
 - It holds for this project only and stands in `.delegator/skywake-views.json`.
 - The page has to be open once, in a window that isn't minimised. Open twice, nobody knows which one is meant: `no_way`.
 - An IDE gets no title, no picture and no button of what stands around an approved page.
-- `forbid` counts at once, also while a button is held down.
+- `forbid` counts at once, also while a button is held down. So does `allow` with another page or program under the same name: the old numbers and the old yes are worth nothing for the new one.
 - SkyWake can't read the buttons that a program like Blender paints itself, so it can't ask before a risky one. The command says so when it approves a whole window.
 
 What an IDE sees through SkyWake goes to that IDE's AI provider. The Team page says so, and the user can switch it off for each IDE.
