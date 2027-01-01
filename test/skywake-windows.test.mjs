@@ -572,6 +572,30 @@ if (!LIVE) {
     };
     return { child, call, close, stderr: () => stderr };
   };
+  // Edge can list its window long before the document appears in UI Automation.
+  const waitForWebField = async (t, h, window, name, most = 120) => {
+    const start = performance.now(), deadline = start + 120000;
+    let looks = 0, last = null, failure = "";
+    const elapsed = () => `${name}: ${looks} looks in ${Math.round(performance.now() - start)} ms`;
+    while (performance.now() < deadline) {
+      const timeout = Math.max(1, Math.ceil(deadline - performance.now()));
+      looks++;
+      try {
+        last = await h.call({ mode: "look", window, most, hidden: false, picture: null }, timeout);
+      } catch (error) {
+        failure = error.message;
+        break;
+      }
+      const field = last.controls?.find((c) => c.role === "field" && c.name === name);
+      if (last.ok && field) {
+        t.diagnostic(elapsed());
+        return field;
+      }
+      await sleep(Math.min(500, Math.max(0, deadline - performance.now())));
+    }
+    const controls = last?.controls?.map(({ role, name }) => ({ role, name })) ?? [];
+    assert.fail(`${elapsed()}; field missing; last look: ${JSON.stringify({ ok: last?.ok, reason: last?.reason, detail: last?.detail, controls })} ${failure}`);
+  };
   // A newly started maximised form does not always take the foreground by itself. Before a test
   // says "covered", bring the cover up explicitly; the windows list (front to back) then has to
   // hold the cover above the window under test, or the test would be green without a cover.
@@ -770,11 +794,15 @@ public class SW20Stage {
   [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LII i);
   public static uint Idle() { LII i = new LII(); i.cbSize = 8; GetLastInputInfo(ref i); return unchecked((uint)Environment.TickCount - i.dwTime); }
   public static string Front() { var s = new StringBuilder(200); GetWindowTextW(GetForegroundWindow(), s, 200); return s.ToString(); }
-  public static void Take(IntPtr h) {
+  public static void Take(IntPtr h, string log) {
     IntPtr f = GetForegroundWindow(); uint p; uint ft = f == IntPtr.Zero ? 0 : GetWindowThreadProcessId(f, out p); uint ct = GetCurrentThreadId();
     bool a = ft != 0 && ft != ct && AttachThreadInput(ct, ft, true);
-    BringWindowToTop(h); SetForegroundWindow(h);
-    if (a) AttachThreadInput(ct, ft, false);
+    bool stood;
+    try {
+      BringWindowToTop(h); SetForegroundWindow(h);
+      stood = GetForegroundWindow() == h;
+    } finally { if (a) AttachThreadInput(ct, ft, false); }
+    if (stood) System.IO.File.WriteAllText(log, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString());
   }
   // The user goes there: input of their own, then the front. Again when a letter of the step came in
   // between: a real click needs no such right. Never with their thread tied to the one they leave,
@@ -848,7 +876,7 @@ if ($me -eq 'T') {
     if ($said -like '*come in*') { $script:click = 0; return }
     $box.Text = ''
     if ($said -like '*go to B*') { [void][SW20Stage]::GoB() }
-    if ($said -like '*jump now*') { [SW20Stage]::Take($form.Handle) }
+    if ($said -like '*jump now*') { [SW20Stage]::Take($form.Handle, (Join-Path $dir 'jumped')) }
     if ($said -like '*jump late*') { $script:late = (Now) + 700 }
   } })
   # On a letter, not on the timer: that one waits until every letter has been worked off.
@@ -887,7 +915,7 @@ $timer.Add_Tick({
     if (Test-Path -LiteralPath (Join-Path $dir 'stop-at')) { $script:stopAt = [int](Get-Content -LiteralPath (Join-Path $dir 'stop-at')); [void](Told 'stop-at') }
     if (Told 'count') { Set-Content -LiteralPath (Join-Path $dir 'counted') -Value ([string]$box.TextLength) }
     if ($box.SelectionLength -gt 0 -and (Told 'marked-B')) { [void][SW20Stage]::GoB() }
-    if ($script:late -gt 0 -and (Now) -ge $script:late) { $script:late = 0; [SW20Stage]::Take($form.Handle) }
+    if ($script:late -gt 0 -and (Now) -ge $script:late) { $script:late = 0; [SW20Stage]::Take($form.Handle, (Join-Path $dir 'jumped')) }
     if (Told 'under') { Set-Content -LiteralPath (Join-Path $dir 'idle') -Value ([string][SW20Stage]::Idle()); [SW20Stage]::Under($form.Handle) }
     if (Told 'home') { [SW20Stage]::Home($form.Handle, $x, $y) }
     if ($script:click -ge 0) { $script:click++ }
@@ -1052,13 +1080,17 @@ $timer.Start()
     // to B meanwhile, B comes back, not the window from the start.
     for (const [jump, home] of [["jump now", "A"], ["jump late", "A"], ["go to B, then jump late", "B"]]) {
       at = await toA();
+      rmSync(join(dir, "jumped"), { force: true });
       if (jump === "jump now") tell("keys");
       r = await step({ text: jump });
       await sleep(400);
       rmSync(join(dir, "keys"), { force: true });
       assert.deepEqual([r.ok, r.did, r.left, r.frontStayed], [true, true, true, false], `${jump}: ${words(r)}`);
       assert.equal(await front(), home, jump);
-      assert.ok(stood(at) > 0 && stood(at) <= 300, `${jump}: it stood in front for ${stood(at)} ms`);
+      // T confirms the jump itself. A may miss a return faster than its 15 ms timer.
+      const jumped = Number(said("jumped")), duration = stood(at);
+      assert.ok(jumped >= at && jumped <= Date.now(), `${jump}: T never confirmed foreground; ${trace(at, r)}`);
+      assert.ok(duration >= 0 && duration <= 300, `${jump}: it stood in front for ${duration} ms; ${trace(at, r)}`);
     }
 
     // No field and no text: the window stands in front that long and goes back. No key, no click.
@@ -2089,13 +2121,7 @@ $form.ShowInTaskbar = $false
     await coverCheck(h, coverWin.window, page);
     const titleNow = async () => String(((await h.call({ mode: "windows" })).windows ?? []).find((w) => String(w.window) === String(page))?.title ?? "");
     const lookPage = async (picture = null) => h.call({ mode: "look", window: page, most: 120, hidden: false, picture });
-    let field = null;
-    for (let i = 0; i < 10 && !field; i++) {
-      const seen = await lookPage();
-      field = (seen.controls ?? []).find((c) => c.role === "field" && c.name === "Note");
-      if (!field) await sleep(500);
-    }
-    assert.ok(field, "the page's Note field is listed (the page was drawn first)");
+    const field = await waitForWebField(t, h, page, "Note");
     assert.match(await titleNow(), /^SW20 Picture Page/, "the page is up");
     // Type into the page while it is covered: the DOM changes (title + big shown text), while the
     // pixels are still the old frame Chromium painted.
@@ -2365,15 +2391,7 @@ switch ($do) {
       try { spawnSync("taskkill.exe", ["/PID", String(opened.window).split(":")[2], "/T", "/F"], { timeout: 8000 }); } catch {}
       try { spawnSync("powershell.exe", ["-NoProfile", "-Command", `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${tag}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 800`], { timeout: 12000 }); } catch {}
     });
-    const note = async () => {
-      for (let i = 0; i < 20; i++) {
-        const seen = await h.call({ mode: "look", window: opened.window, most: 60, hidden: false, picture: null });
-        const c = (seen.controls ?? []).find((x) => x.role === "field" && x.name === "Note");
-        if (c) return c;
-        await sleep(300);
-      }
-      return null;
-    };
+    const note = () => waitForWebField(t, h, opened.window, "Note", 60);
     assert.equal((await note())?.value, "say hello", "the user's words stand there");
     for (const [way, enter] of [["own", false], ["own", true], ["front", true], ["front", false]]) {
       const field = await note();
@@ -2429,13 +2447,7 @@ switch ($do) {
     const win = await findWin((w) => (w.title ?? "").startsWith("SW20 Unread Page"));
     assert.ok(win, "the page window is listed");
     const titleNow = async () => String(((await h.call({ mode: "windows" })).windows ?? []).find((w) => w.window === win.window)?.title ?? "");
-    let field = null;
-    for (let i = 0; i < 10 && !field; i++) {
-      const seen = await h.call({ mode: "look", window: win.window, most: 120, hidden: false, picture: null }, 12000);
-      field = (seen.controls ?? []).find((c) => c.role === "field" && c.name === "Password");
-      if (!field) await sleep(500);
-    }
-    assert.ok(field, "the password field is listed");
+    const field = await waitForWebField(t, h, win.window, "Password");
     assert.equal(field.secret, true, "the field is a secret one");
     assert.equal(field.value, null, "its text is hidden");
     assert.equal(await titleNow(), "SW20 Unread Page", "the page's title shows its password untouched to begin with");
