@@ -34,15 +34,30 @@ function answerShape(answer) {
   };
 }
 
-function runHelper(cacheDir, timeoutMs = 60000) {
+// Observe both cache hits and in-memory fallback compilation. Forward the
+// original arguments to the real cmdlet in this helper process only.
+const traceStartup = String.raw`
+  function Add-Type {
+    [CmdletBinding()]
+    param($AssemblyName, $Path, $TypeDefinition, $ReferencedAssemblies, $OutputAssembly, $OutputType)
+    if ($PSBoundParameters.ContainsKey('TypeDefinition')) { [Console]::Error.WriteLine('compile') }
+    if ($Path -and [IO.Path]::GetDirectoryName($Path) -eq $env:SW_TEST_CACHE) {
+      [Console]::Error.WriteLine('load:' + [IO.Path]::GetFileName($Path))
+    }
+    Microsoft.PowerShell.Utility\Add-Type @PSBoundParameters
+  }
+  & $env:SW_TEST_SCRIPT -CacheDir $env:SW_TEST_CACHE
+`;
+
+function runHelper(cacheDir, trace = false) {
   const h = helper({ env: process.env });
-  const args = [...h.args, "-CacheDir", cacheDir];
-  const started = process.hrtime.bigint();
+  const timeoutMs = 60000;
+  const args = trace ? [...h.args.slice(0, -2), "-Command", traceStartup] : [...h.args, "-CacheDir", cacheDir];
+  const env = trace ? { ...process.env, SW_TEST_SCRIPT: h.args.at(-1), SW_TEST_CACHE: cacheDir } : process.env;
   return new Promise((resolve, reject) => {
-    const child = spawn(h.command, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(h.command, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env });
     let stdout = "";
     let stderr = "";
-    let firstAt = null;
     let settled = false;
     const finish = (err, value) => {
       if (settled) return;
@@ -57,15 +72,10 @@ function runHelper(cacheDir, timeoutMs = 60000) {
     }, timeoutMs);
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (data) => {
-      stdout += data;
-      if (firstAt === null && stdout.includes("\n")) {
-        firstAt = Number(process.hrtime.bigint() - started) / 1e6;
-      }
-    });
+    child.stdout.on("data", (data) => { stdout += data; });
     child.stderr.on("data", (data) => { stderr += data; });
     child.on("error", (err) => finish(err));
-    child.on("exit", (code) => {
+    child.on("close", (code) => {
       let answer = null;
       for (const line of stdout.split(/\r?\n/).reverse()) {
         if (!line.trim()) continue;
@@ -76,7 +86,6 @@ function runHelper(cacheDir, timeoutMs = 60000) {
         answer,
         stdout,
         stderr,
-        ms: firstAt === null ? Number(process.hrtime.bigint() - started) / 1e6 : firstAt,
       });
     });
     try { child.stdin.end(JSON.stringify(JOB) + "\n"); } catch {}
@@ -95,12 +104,15 @@ test("SW20-16 windows start: first start compiles one dll and answers windows", 
   assert.equal(dllsIn(dir).length, 1, `one dll left: ${readdirSync(dir).join(", ")}`);
 });
 
-test("SW20-16 windows start: second start loads the dll, answers the same and is clearly faster", { skip: SKIP }, async (t) => {
+test("SW20-16 windows start: second start loads the same dll without compiling again", { skip: SKIP }, async (t) => {
   const dir = emptyDir(t);
-  const first = await runHelper(dir);
+  const first = await runHelper(dir, true);
   assert.equal(first.answer?.ok, true, first.stderr);
-  const afterFirst = readdirSync(dir).filter((name) => name.toLowerCase().endsWith(".dll"));
+  assert.match(first.stderr, /^compile\r?$/m, "the trace sees the cold compile");
+  const afterFirst = dllsIn(dir);
   assert.equal(afterFirst.length, 1);
+  const dll = join(dir, afterFirst[0]);
+  const written = statSync(dll, { bigint: true }).mtimeNs;
 
   const oldFile = join(dir, "old.tmp");
   const keepFile = join(dir, "keep.tmp");
@@ -109,22 +121,15 @@ test("SW20-16 windows start: second start loads the dll, answers the same and is
   const oldDate = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
   utimesSync(oldFile, oldDate, oldDate);
 
-  const second = await runHelper(dir);
+  const second = await runHelper(dir, true);
   assert.equal(second.code, 0, second.stderr);
   assert.equal(second.answer?.id, 1);
   assert.equal(second.answer?.ok, true);
   assert.deepEqual(answerShape(second.answer), answerShape(first.answer), "the same answer");
-  assert.deepEqual(readdirSync(dir).filter((name) => name.toLowerCase().endsWith(".dll")), afterFirst, "no new dll");
-  const cachedRuns = [second.ms];
-  for (let i = 0; i < 7 && Math.min(...cachedRuns) >= first.ms * 0.8; i++) {
-    const more = await runHelper(dir);
-    assert.equal(more.code, 0, more.stderr);
-    assert.deepEqual(answerShape(more.answer), answerShape(first.answer), "the same answer");
-    assert.deepEqual(readdirSync(dir).filter((name) => name.toLowerCase().endsWith(".dll")), afterFirst, "no new dll");
-    cachedRuns.push(more.ms);
-  }
-  const fastest = Math.min(...cachedRuns);
-  assert.ok(fastest < first.ms * 0.8, `clearly faster: first ${Math.round(first.ms)} ms, cached ${cachedRuns.map((ms) => Math.round(ms)).join(", ")} ms`);
+  assert.doesNotMatch(second.stderr, /^compile\r?$/m, "no compilation on a cache hit");
+  assert.ok(second.stderr.split(/\r?\n/).includes(`load:${afterFirst[0]}`), second.stderr);
+  assert.equal(statSync(dll, { bigint: true }).mtimeNs, written, "cached dll was not rewritten");
+  assert.deepEqual(readdirSync(dir).sort(), [...afterFirst, "keep.tmp"].sort(), "no extra cache files");
   assert.equal(existsSync(oldFile), false, "file older than 14 days deleted");
   assert.equal(existsSync(keepFile), true, "recent file left alone");
 });
