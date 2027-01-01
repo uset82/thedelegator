@@ -1034,6 +1034,11 @@ box.set_border_width(12)
 entry = Gtk.Entry()
 entry.set_placeholder_text("type here")
 box.pack_start(entry, False, False, 0)
+if len(sys.argv) > 3:
+    other = Gtk.Entry()
+    other.set_placeholder_text("other field")
+    other.connect("changed", lambda field: open(sys.argv[3], "w").write(field.get_text()))
+    box.pack_start(other, False, False, 0)
 win.add(box)
 def dump(*_):
     open(out, "w").write(entry.get_text())
@@ -1090,7 +1095,7 @@ GLib.timeout_add(150, lambda *_: (dump(), True)[1])
 Gtk.main()
 `;
 
-const GTK_MIDSTEP = `import sys
+const GTK_MIDSTEP = `import os, sys
 import time
 import gi
 gi.require_version("Gtk", "3.0")
@@ -1118,7 +1123,8 @@ def on_changed(*_):
     frozen["busy"] = True
     dump()
     open(status, "w").write("sleeping")
-    time.sleep(20)
+    while not os.path.exists(status + ".wake"):
+        time.sleep(0.02)
     open(status, "w").write("awake")
     frozen["busy"] = False
 entry.connect("changed", on_changed)
@@ -1382,15 +1388,48 @@ test("live: status() says x11 with all three ways, and the helper answers one li
   }
 });
 
-test("linux: X11 confirms keyboard return even when GTK drops FOCUSED until the second pointer arrives", () => {
-  const returned = ownFocusTrial(0, 0);
-  assert.equal(returned.out.did, true, returned.out.detail);
-  assert.equal(returned.focus, 1001);
-  assert.deepEqual(returned.typed, ["h", "i"]);
-  const unconfirmed = ownFocusTrial(0, 2);
-  assert.match(unconfirmed.out.detail, /second pointer/);
+test("linux: own presses a key only after secondary focus is proven, without moving the user's keyboard", () => {
+  const ready = ownFocusTrial(0.25, "none", "press");
+  assert.equal(ready.out.ok, true, ready.out.detail);
+  assert.equal(ready.focus, 1001);
+  assert.deepEqual(ready.typed, ["home"]);
+  const unconfirmed = ownFocusTrial(2, "none", "press");
+  assert.equal(unconfirmed.out.reason, "no_way");
+  assert.equal(unconfirmed.focus, 1001);
   assert.deepEqual(unconfirmed.typed, []);
 });
+
+// An independent X client keeps typing on the core keyboard while watching its
+// focus. Checking only before and after the step misses a temporary switch.
+const CORE_TYPING = `
+import json, select, sys, time
+from Xlib import X, display
+from Xlib.ext import xtest
+d = display.Display()
+def focus():
+    w = d.get_input_focus().focus
+    return getattr(w, "id", w)
+start = focus()
+changes = [start]
+letters = ""
+next_key = 0
+while not select.select([sys.stdin], [], [], 0)[0]:
+    now = time.monotonic()
+    current = focus()
+    if current != changes[-1]:
+        changes.append(current)
+    if now >= next_key:
+        letter = chr(ord("a") + len(letters) % 26)
+        key = d.keysym_to_keycode(ord(letter))
+        xtest.fake_input(d, X.KeyPress, key)
+        xtest.fake_input(d, X.KeyRelease, key)
+        d.flush()
+        letters += letter
+        next_key = now + 0.02
+    time.sleep(0.001)
+d.sync()
+print(json.dumps({"changes": changes, "letters": letters}))
+`;
 
 test("live: the user types in the front GTK window while own types into the one behind", { skip: !LIVE, timeout: 90000 }, async (t) => {
   const tools = liveTools();
@@ -1403,18 +1442,19 @@ test("live: the user types in the front GTK window while own types into the one 
   writeFileSync(winPy, GTK_WINDOW);
   const aOut = join(dir, "a.txt");
   const bOut = join(dir, "b.txt");
+  const otherOut = join(dir, "other.txt");
   const env = { ...process.env, GDK_BACKEND: "x11" };
   delete env.WAYLAND_DISPLAY;
   const xdo = (args) => spawnSync("xdotool", args, { encoding: "utf8", env });
   const procs = [];
   let helper = null;
   try {
-    const launch = (name, out) => {
-      const p = spawn("python3", [winPy, name, out], { env, stdio: "ignore" });
+    const launch = (name, out, ...extra) => {
+      const p = spawn("python3", [winPy, name, out, ...extra], { env, stdio: "ignore" });
       procs.push(p);
       return p;
     };
-    launch("SW20-LB", bOut);
+    launch("SW20-LB", bOut, otherOut);
     await sleep(700);
     launch("SW20-LA", aOut);
     await sleep(1500);
@@ -1454,6 +1494,9 @@ test("live: the user types in the front GTK window while own types into the one 
     const A = await find("SW20-LA");
     const B = await find("SW20-LB");
     const widA = A.window.split(":").pop();
+    const widB = B.window.split(":").pop();
+    assert.equal(xdo(["windowmove", widA, "40", "70"]).status, 0);
+    assert.equal(xdo(["windowmove", widB, "540", "70"]).status, 0);
     const aw = xdo(["windowactivate", "--sync", widA]);
     assert.equal(aw.status, 0, `windowactivate: ${aw.stderr}`);
     await sleep(500);
@@ -1464,28 +1507,45 @@ test("live: the user types in the front GTK window while own types into the one 
 
     const look = await ask({ mode: "look", window: B.window, most: 50, hidden: false, picture: null });
     assert.equal(look.ok, true, `look: ${JSON.stringify(look)}`);
-    const field = (look.controls ?? []).find((c) => c.role === "field");
+    const field = (look.controls ?? []).find((c) => c.role === "field" && c.name === "type here");
     assert.ok(field, "the GTK entry is found as a field");
     assert.equal(field.secret, false);
 
-    const userText = "during-ABCDEFGHIJ-0123456789";
-    const typing = spawn("xdotool", ["type", "--delay", "75", userText], { env, stdio: "ignore" });
-    const typingDone = new Promise((done) => typing.on("exit", done));
-    await sleep(350);
-    const r = await ask({
+    let expected = "before-";
+    const whileTyping = async (job) => {
+      assert.equal(xdo(["getwindowfocus"]).stdout.trim(), widA);
+      const typing = spawn("python3", ["-c", CORE_TYPING], { env, stdio: ["pipe", "pipe", "pipe"] });
+      procs.push(typing);
+      let output = "", errors = "";
+      typing.stdout.on("data", (chunk) => { output += chunk; });
+      typing.stderr.on("data", (chunk) => { errors += chunk; });
+      const done = new Promise((resolve) => typing.on("close", resolve));
+      const end = Date.now() + 4000;
+      while (!read(aOut).startsWith(expected + "abc") && Date.now() < end && typing.exitCode === null) await sleep(10);
+      assert.ok(read(aOut).startsWith(expected + "abc"), `user typing didn't start: ${errors}`);
+      const result = await ask(job);
+      await sleep(100);
+      typing.stdin.end();
+      assert.equal(await done, 0, errors);
+      const { changes, letters } = JSON.parse(output);
+      assert.equal(changes.length, 1, `core focus left A (${widA}), B=${B.window}: ${JSON.stringify(changes)}`);
+      expected += letters;
+      for (let i = 0; i < 100 && read(aOut) !== expected; i++) await sleep(10);
+      assert.equal(read(aOut), expected, "the front window kept every user letter in order");
+      return result;
+    };
+    const r = await whileTyping({
       mode: "step", do: "type", window: B.window,
       control: { id: field.id, role: field.role, name: field.name, place: field.place },
       text: " own-\u00e9", clear: false, enter: false, ways: ["own"], quietMs: 2000, waitQuietMs: 0,
       stop: join(dir, "no-stop"), timeoutMs: 8000,
     });
-    await typingDone;
-    await sleep(350);
 
     assert.equal(r.ok, true, `own answer: ${JSON.stringify(r)}`);
     assert.equal(r.way, "own");
     assert.equal(r.did, true, "the text read back from B");
     assert.equal(read(bOut), " own-\u00e9", "B has the accented text");
-    assert.equal(read(aOut), "before-" + userText, "the front window kept every letter typed during the step");
+    assert.equal(read(otherOut), "", "nothing was typed in the other field");
     assert.equal(r.frontStayed, true, `frontStayed: ${JSON.stringify(r)}`);
     assert.equal(r.flew, false, "a step without a pointer reports flew false");
 
@@ -1493,21 +1553,24 @@ test("live: the user types in the front GTK window while own types into the one 
     const focus = xdo(["getwindowfocus"]).stdout.trim();
     assert.equal(focus, widA, "core focus is the user's window after the step");
 
-    const typing2 = spawn("xdotool", ["type", "--delay", "75", "again-"], { env, stdio: "ignore" });
-    const typing2Done = new Promise((done) => typing2.on("exit", done));
-    await sleep(250);
-    const r2 = await ask({
+    // Leave B's inner focus on its second field, proven by typing there.
+    assert.equal(xdo(["windowactivate", "--sync", widB]).status, 0);
+    assert.equal(xdo(["key", "Tab"]).status, 0);
+    assert.equal(xdo(["type", "untouched"]).status, 0);
+    for (let i = 0; i < 100 && read(otherOut) !== "untouched"; i++) await sleep(10);
+    assert.equal(read(otherOut), "untouched", "the other entry has B's inner focus");
+    assert.equal(xdo(["windowactivate", "--sync", widA]).status, 0);
+    assert.equal(xdo(["key", "End"]).status, 0);
+    const r2 = await whileTyping({
       mode: "step", do: "type", window: B.window,
       control: { id: field.id, role: field.role, name: field.name, place: field.place },
       text: "fresh-\u00e9", clear: true, enter: false, ways: ["own"], quietMs: 2000, waitQuietMs: 0,
       stop: join(dir, "no-stop"), timeoutMs: 8000,
     });
-    await typing2Done;
-    await sleep(300);
     assert.equal(r2.ok, true, `clear+type answer: ${JSON.stringify(r2)}`);
     assert.equal(r2.did, true);
     assert.equal(read(bOut), "fresh-\u00e9", "clear replaced B's text");
-    assert.equal(read(aOut), "before-" + userText + "again-", "the front window kept the letters during clear+type");
+    assert.equal(read(otherOut), "untouched", "the other field received no keys");
 
     // enter:true with seeMs: the text is read back, Enter is pressed, entered and left are reported.
     const r3 = await ask({
@@ -1616,7 +1679,7 @@ test("live: the user types in the front GTK window while own types into the one 
     assert.equal(rc, 0, "the helper ended cleanly when its input closed");
     xdo(["type", "--delay", "40", "end"]);
     await sleep(350);
-    assert.equal(read(aOut), "before-" + userText + "again-end", "the front window gets the user's letters after the helper ended");
+    assert.equal(read(aOut), expected + "end", "the front window gets the user's letters after the helper ended");
     const focus2 = xdo(["getwindowfocus"]).stdout.trim();
     assert.equal(focus2, widA, "core focus is still the user's window after the helper ended");
   } finally {
@@ -2500,22 +2563,24 @@ test("live: a program that freezes in the middle of a step is given up at the de
     assert.equal(otherLook.ok, true, `other look while the worker is stuck: ${JSON.stringify(otherLook)}`);
     assert.ok(otherLook.ms < 3000, `another window works in the meantime: ${otherLook.ms} ms`);
 
-    // After the program is back, the next look works and the text was typed once.
-    await waitFor(() => read(state) === "awake", 26000, "the program to wake");
-    await sleep(600);
-    assert.equal(read(out), "freeze", "the text was typed once, not again after the wake");
-    // at-spi2-core 2.60 (Ubuntu 26.04) does not expose an unresponsive program as a
-    // child of the desktop, and puts it back only at its next ping (every 30 s): give
-    // the accessibility tree the time it takes to show the window again. The look
-    // itself also waits a moment for it; the hand must still answer in its budget.
-    let back = null;
-    const backUntil = Date.now() + 40000;
-    while (Date.now() < backUntil) {
-      back = await ask({ mode: "look", window: win.window, most: 50, hidden: false, picture: null }, 8000);
-      if (back.ok) break;
-      await sleep(500);
+    // Hold the GTK loop until all three short deadlines have passed. Each deadline
+    // is shorter than the normal probe, so a leaked probe can outlive its job.
+    const lookJob = { mode: "look", window: win.window, most: 50, hidden: false, picture: null };
+    const threads = () => readdirSync(`/proc/${helper.pid}/task`).length;
+    const before = threads();
+    for (let i = 0; i < 3; i++) {
+      const failed = await ask({ ...lookJob, timeoutMs: 3000 }, 5000);
+      assert.equal(failed.ok, false, JSON.stringify(failed));
+      assert.equal(failed.detail, HUNG_SAY, JSON.stringify(failed));
+      assert.equal(read(state), "sleeping");
     }
+    const after = threads();
+    writeFileSync(state + ".wake", "1");
+    await waitFor(() => read(state) === "awake", 3000, "the program to wake");
+    const back = await ask(lookJob, 8000);
     assert.equal(back.ok, true, `look after waking: ${JSON.stringify(back)}`);
+    assert.ok(after <= before + 1, `timed-out probes accumulated: ${before} threads became ${after}`);
+    assert.equal(read(out), "freeze", "the text was typed once, not again after the wake");
     assert.ok((back.controls ?? []).some((c) => c.role === "field" && c.name === "type here"), "the control is back");
     assert.ok(back.ms < 3000, `look after waking took ${back.ms} ms`);
     assert.equal(helper.exitCode, null, "no new helper was needed");
@@ -4384,146 +4449,7 @@ print(json.dumps({"back": back, "calls_back": calls_back, "waited_back": waited_
   assert.ok(got.calls_gone >= 3, "it looked more than once");
 });
 
-function ownFocusTrial(backDelay, ownDelay) {
-  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
-  assert.ok(py, "python is needed");
-  const script = `
-import importlib.util, json, sys, time, types
-spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-
-# The fake GTK: grab_focus on a background window takes the focus and asks the window
-# manager to bring the window to the front (measured on GTK 3).
-clock = [0.0]
-def sleep(seconds):
-    clock[0] += seconds
-time.sleep = sleep
-time.monotonic = lambda: clock[0]
-back_delay, own_delay = map(float, sys.argv[2:])
-gi_mod = types.ModuleType("gi")
-gi_mod.require_version = lambda *a: None
-repo_mod = types.ModuleType("gi.repository")
-atspi_mod = types.ModuleType("gi.repository.Atspi")
-atspi_mod.Component = types.ModuleType("Component")
-repo_mod.Atspi = atspi_mod
-
-USER, TARGET = 111, 300
-UKID, TKID = 1001, 3001
-state = {"focus": UKID, "stack": [TARGET, USER], "active": USER, "front": USER,
-         "text": "old", "focused": False, "focused_at": 0.0, "grabs": 0, "asked": [], "xset": [], "lowered": 0}
-obj = object()
-
-def grab_focus(o):
-    state["grabs"] += 1
-    state["focus"] = TKID
-    state["active"] = TARGET
-    state["stack"] = [USER, TARGET]
-    state["focused"] = True
-    state["focused_at"] = time.monotonic()
-
-atspi_mod.Component.grab_focus = grab_focus
-gi_mod.repository = repo_mod
-sys.modules["gi"] = gi_mod
-sys.modules["gi.repository"] = repo_mod
-sys.modules["gi.repository.Atspi"] = atspi_mod
-
-class Own:
-    def __init__(self): self.ptr = 42
-    def begin(self): state["began"] = True
-    def focus(self, wid):
-        state["own_focus"] = wid
-        state["focused"] = True
-        state["focused_at"] = time.monotonic() + own_delay
-    def select_all(self): state["text"] = ""
-    def key(self, name): pass
-    def type(self, text):
-        state["text"] = state["text"] + text
-        state["typed"] = state.get("typed", []) + [text]
-        return True
-    def end(self, only=None): state["ended"] = True
-
-def ask_active(wid):
-    state["asked"].append(wid)
-    if wid == USER:
-        state["active"] = USER
-        state.setdefault("return_at", time.monotonic() + back_delay)
-
-def core_focus():
-    if "return_at" in state and time.monotonic() >= state["return_at"]:
-        del state["return_at"]
-        state["focus"] = UKID
-        state["focused"] = False
-    return state["focus"]
-
-def set_input_focus(wid):
-    state["xset"].append(wid)
-    # a window manager may put the new window in front again after a raw
-    # XSetInputFocus: this fake leaves the core focus where it is
-
-def window_of(wid):
-    if wid == UKID: return USER
-    if wid == TKID: return TARGET
-    if wid in (USER, TARGET): return wid
-    return 0
-
-def snapshot():
-    return {"focus": state["focus"], "stack": list(state["stack"]), "active": state["active"], "pointer": [0, 0]}
-
-def lower_below(target, user):
-    state["lowered"] += 1
-    state["stack"] = [target, user]
-    return True
-
-mod.status = lambda: {"display": "x11", "ready": True, "missing": [], "ways": []}
-mod.own = lambda: Own()
-mod._frame_of = lambda w: [0, 0]
-mod._snapshot = snapshot
-mod._window_of = window_of
-mod._core_focus_id = core_focus
-mod._ask_active = ask_active
-mod._set_input_focus = set_input_focus
-mod._in_front = lambda: state["front"]
-mod._lower_below = lower_below
-mod._resolve = lambda i: obj
-mod._state = lambda o, s: (state["focused"] and time.monotonic() >= state["focused_at"]) if s == "FOCUSED" else True
-mod._raw_text_of = lambda o: state["text"]
-mod._is_hint_field = lambda o: False
-mod._hint_of = lambda o: ""
-
-win = {"window": "w:300:300", "program": "python3", "title": "SW20-LB", "place": [40, 70, 400, 120], "inFront": False, "minimised": False, "admin": False}
-old = {"id": "300:300.0.field", "role": "field", "name": "type here", "place": [11, 12, 396, 34]}
-job = {"id": 1, "mode": "step", "do": "type", "window": "w:300:300", "control": old, "text": "hi", "clear": False,
-       "enter": False, "ways": ["own"], "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
-       "timeoutMs": 15000, "seeMs": 1200}
-out = mod.step_own(job, win, old, obj)
-print(json.dumps({"out": out, "asked": state["asked"], "xset": state["xset"], "typed": state.get("typed", []),
-                  "text": state["text"], "grabs": state["grabs"], "lowered": state["lowered"], "focus": state["focus"],
-                  "stack": state["stack"], "elapsed": time.monotonic()}))
-`;
-  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py"), String(backDelay), String(ownDelay)], { encoding: "utf8", timeout: 20000 });
-  assert.equal(r.status, 0, `own focus: ${r.stderr || r.stdout}`);
-  return JSON.parse(r.stdout.trim().split("\n").pop());
-}
-
-test("linux: own gives the user's window the keyboard back through the window manager and waits for the box to report FOCUSED", () => {
-  const got = ownFocusTrial(0.25, 0);
-  assert.equal(got.out.ok, true, "the own step still takes the box after the user's focus was put back: " + JSON.stringify(got.out));
-  assert.equal(got.out.did, true);
-  assert.equal(got.out.way, "own");
-  assert.deepEqual(got.typed, ["h", "i"], "both letters went into the box");
-  assert.equal(got.out.letters, 2);
-  assert.equal(got.text, "oldhi");
-  assert.equal(got.grabs, 1, "grab_focus was asked once");
-  assert.ok(got.asked.includes(111), "the user's window was asked back through the window manager (EWMH)");
-  assert.equal(got.focus, 1001, "the core focus is the user's again");
-  assert.equal(got.lowered, 1, "the target window that was raised is put back below the user's window: " + JSON.stringify(got));
-  assert.deepEqual(got.stack, [300, 111], "the user's window stands above the target again");
-  assert.match(got.out.detail, /was raised during the step; it was put back below the user's window/);
-});
-
-// SW20-37 review (Claude's probe): the restore loop must not pull the user back from a third window.
-const OWN_RESTORE_START = `
+const OWN_PROGRAM = `
 import importlib.util, json, sys, time, types
 spec = importlib.util.spec_from_file_location("skywake", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
@@ -4547,7 +4473,7 @@ def now():
 test("linux: type reports letters even on refusal, unread fields and exceptions", () => {
   const py = ["python3", "python"].find((cmd) => spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }).status === 0);
   assert.ok(py, "python is needed for the pretend programs");
-  const script = OWN_RESTORE_START + `
+  const script = OWN_PROGRAM + `
 win = {"window": "w:1:2"}
 ctl = {"id": "1:0", "role": "field"}
 mod.status = lambda: {"ready": True, "display": "x11"}
@@ -4590,253 +4516,154 @@ assert not r["ok"] and "read back failed" in r["detail"] and r["letters"] == 5, 
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
 
-test("linux: own does not pull the user back from a third window: the keyboard stays where the user went", () => {
-  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
+// The fake clock advances only when the helper waits. GTK's grab_focus would
+// steal the core keyboard, even if a later call restored it before we looked.
+function ownFocusTrial(ownDelay, scenario = "none", action = "type") {
+  const py = ["python3", "python"].find((cmd) => spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }).status === 0);
   assert.ok(py, "python is needed");
-  const script = OWN_RESTORE_START + `
+  const script = OWN_PROGRAM + `
+own_delay, scenario, action = float(sys.argv[2]), sys.argv[3], sys.argv[4]
 USER, TARGET, THIRD = 111, 300, 222
 UKID, TKID, XKID = 1001, 3001, 2221
-state = {"focus": UKID, "stack": [TARGET, USER], "active": USER, "front": USER,
-         "text": "old", "focused": False, "focused_at": 0.0, "asked": [], "xset": [],
-         "events": [], "moved": False, "restore_at": None, "lowered": 0}
-obj = object()
-
-def grab_focus(o):
-    state["focus"] = TKID
-    state["active"] = TARGET
-    state["stack"] = [USER, TARGET]
-    state["focused"] = True
-    state["focused_at"] = now()
-
-def core_focus():
-    # 0.2 s after the window manager gave the user's window (111) the keyboard back,
-    # the user clicks into a third window (222): the keyboard is theirs now.
-    if state["restore_at"] is not None and not state["moved"] and now() >= state["restore_at"] + 0.2:
-        state["moved"] = True
-        state["focus"] = XKID
-        state["active"] = THIRD
-        state["front"] = THIRD
-    return state["focus"]
-
-def ask_active(wid):
-    state["events"].append([round(now(), 3), "ask", wid])
-    state["asked"].append(wid)
-    if wid == USER:
-        state["active"] = USER
-        state["focus"] = UKID
-        state["focused"] = True
-        state["focused_at"] = now() + 0.25
-        state["restore_at"] = now()
-
-def set_input_focus(wid):
-    state["events"].append([round(now(), 3), "xset", wid])
-    state["xset"].append(wid)
-    # the window manager in this fake only honours the EWMH ask
-
-def window_of(wid):
-    if wid == UKID: return USER
-    if wid == TKID: return TARGET
-    if wid == XKID: return THIRD
-    if wid in (USER, TARGET, THIRD): return wid
-    return None
-
-def snapshot():
-    return {"focus": core_focus(), "stack": list(state["stack"]), "active": state["active"], "pointer": [0, 0]}
-
-def lower_below(target, user):
-    state["lowered"] += 1
-    state["stack"] = [target, user]
-    return True
-
-atspi_mod.Component.grab_focus = grab_focus
-
-class Own:
-    def __init__(self): self.ptr = 42
-    def begin(self): state["began"] = True
-    def focus(self, wid): state["own_focus"] = wid
-    def select_all(self): state["text"] = ""
-    def key(self, name): pass
-    def type(self, text):
-        state["text"] = state["text"] + text
-        state["typed"] = state.get("typed", []) + [text]
-        return True
-    def end(self, only=None): state["ended"] = True
-
-mod.status = lambda: {"display": "x11", "ready": True, "missing": [], "ways": []}
-mod.own = lambda: Own()
-mod._frame_of = lambda w: [0, 0]
-mod._snapshot = snapshot
-mod._window_of = window_of
-mod._core_focus_id = core_focus
-mod._ask_active = ask_active
-mod._set_input_focus = set_input_focus
-mod._in_front = lambda: state["front"]
-mod._lower_below = lower_below
-def resolve(i):
-    # Advance simulated user activity during the second master's focus wait too.
-    core_focus()
-    return obj
-mod._resolve = resolve
-mod._state = lambda o, s: (state["focused"] and now() >= state["focused_at"]) if s == "FOCUSED" else True
-mod._raw_text_of = lambda o: state["text"]
-mod._is_hint_field = lambda o: False
-mod._hint_of = lambda o: ""
-
-win = {"window": "w:300:300", "program": "python3", "title": "SW20-LB", "place": [40, 70, 400, 120], "inFront": False, "minimised": False, "admin": False}
-old = {"id": "300:300.0.field", "role": "field", "name": "type here", "place": [11, 12, 396, 34]}
-job = {"id": 1, "mode": "step", "do": "type", "window": "w:300:300", "control": old, "text": "hi", "clear": False,
-       "enter": False, "ways": ["own"], "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
-       "timeoutMs": 15000, "seeMs": 1200}
-out = mod.step_own(job, win, old, obj)
-print(json.dumps({"out": out, "asked": state["asked"], "xset": state["xset"], "events": state["events"],
-                  "typed": state.get("typed", []), "text": state["text"], "focus": state["focus"],
-                  "active": state["active"], "front": state["front"], "stack": state["stack"],
-                  "moved": state["moved"], "lowered": state["lowered"]}))
-`;
-  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 20000 });
-  assert.equal(r.status, 0, `own third window: ${r.stderr || r.stdout}`);
-  const got = JSON.parse(r.stdout.trim().split("\n").pop());
-  assert.equal(got.moved, true, "the user did click into the third window during the restore");
-  assert.equal(got.out.ok, true, "the own step still types into the box: " + JSON.stringify(got.out));
-  assert.equal(got.out.did, true);
-  assert.deepEqual(got.typed, ["h", "i"], "both letters went into the box");
-  assert.equal(got.text, "oldhi");
-  assert.deepEqual(got.asked, [111], "the window manager is asked for the user's window exactly once; the user in the third window is not pulled back: " + JSON.stringify(got.events));
-  assert.equal(got.focus, 2221, "the keyboard stays in the user's third window");
-  assert.equal(got.active, 222, "the third window is still the active one");
-  assert.equal(got.front, 222);
-  assert.equal(got.events.length, 2, "only the first EWMH ask and the one XSetInputFocus: " + JSON.stringify(got.events));
-  assert.deepEqual(got.events[0].slice(1), ["ask", 111]);
-  assert.deepEqual(got.events[1].slice(1), ["xset", 1001]);
-  assert.ok(Math.abs(got.events[1][0] - got.events[0][0]) <= 0.05, "XSetInputFocus goes out together with the EWMH ask, not 0.35 s later: " + JSON.stringify(got.events));
-});
-
-test("linux: own stops with user_active when the user comes into the step's window while the focus is being given back", () => {
-  const py = ["python3", "python"].map((cmd) => ({ cmd, r: spawnSync(cmd, ["-c", "print(1)"], { encoding: "utf8" }) })).find((x) => x.r.status === 0);
-  assert.ok(py, "python is needed");
-  const script = OWN_RESTORE_START + `
-USER, TARGET = 111, 300
-UKID, TKID = 1001, 3001
 guard = types.SimpleNamespace(came=False, user=USER, jumped=False)
 state = {"focus": UKID, "stack": [TARGET, USER], "active": USER, "front": USER,
-         "text": "old", "focused": False, "focused_at": 0.0, "asked": [], "xset": [],
-         "events": [], "restore_at": None}
+         "text": "old", "typed": [], "events": [], "moved": False, "elapsed": 0.0}
 obj = object()
 
+def sleep(seconds):
+    state["elapsed"] += seconds
+    if scenario in ("target", "third") and not state["moved"] and "own_focus" in state and now() >= 0.1:
+        state["moved"] = True
+        guard.came = scenario == "target"
+        state["focus"] = TKID if guard.came else XKID
+        state["active"] = state["front"] = TARGET if guard.came else THIRD
+time.sleep = sleep
+time.monotonic = lambda: state["elapsed"]
+
 def grab_focus(o):
+    state["events"].append("grab_focus")
     state["focus"] = TKID
     state["active"] = TARGET
     state["stack"] = [USER, TARGET]
-    state["focused"] = True
-    state["focused_at"] = now()
-
-def core_focus():
-    # 0.1 s after the user's window got the keyboard back, the user clicks into the
-    # step's own window: the guard sees it (guard.came).
-    if state["restore_at"] is not None and not guard.came and now() >= state["restore_at"] + 0.1:
-        guard.came = True
-        state["focus"] = TKID
-        state["active"] = TARGET
-        state["front"] = TARGET
-    return state["focus"]
-
-def ask_active(wid):
-    state["events"].append([round(now(), 3), "ask", wid])
-    state["asked"].append(wid)
-    if wid == USER:
-        state["active"] = USER
-        state["focus"] = UKID
-        state["focused"] = True
-        state["focused_at"] = now() + 0.25
-        state["restore_at"] = now()
-
-def set_input_focus(wid):
-    state["events"].append([round(now(), 3), "xset", wid])
-    state["xset"].append(wid)
-
-def window_of(wid):
-    if wid == UKID: return USER
-    if wid == TKID: return TARGET
-    if wid in (USER, TARGET): return wid
-    return None
-
-def snapshot():
-    return {"focus": core_focus(), "stack": list(state["stack"]), "active": state["active"], "pointer": [0, 0]}
-
-def lower_below(target, user):
-    state["stack"] = [target, user]
-    return True
-
 atspi_mod.Component.grab_focus = grab_focus
+
+def focused():
+    return state.get("own_focus") == TARGET and now() >= state["focused_at"]
 
 class Own:
     def __init__(self): self.ptr = 42
     def begin(self): state["began"] = True
-    def focus(self, wid): state["own_focus"] = wid
+    def focus(self, wid):
+        assert state["began"] and wid == TARGET
+        state["own_focus"] = wid
+        state["focused_at"] = now() + own_delay
+        # Even if GTK says FOCUSED, XIGetFocus may disagree about the window.
+        return scenario != "refused"
     def select_all(self): state["text"] = ""
-    def key(self, name): pass
+    def key(self, name): state["typed"].append(name)
+    def combo(self, key):
+        self.key(key)
+        return True
     def type(self, text):
-        state["text"] = state["text"] + text
-        state["typed"] = state.get("typed", []) + [text]
+        state["text"] += text
+        state["typed"].append(text)
         return True
     def end(self, only=None): state["ended"] = True
+
+def snapshot():
+    return {"focus": state["focus"], "stack": list(state["stack"]), "active": state["active"], "pointer": [0, 0]}
 
 mod.status = lambda: {"display": "x11", "ready": True, "missing": [], "ways": []}
 mod.own = lambda: Own()
 mod._frame_of = lambda w: [0, 0]
 mod._snapshot = snapshot
-mod._window_of = window_of
-mod._core_focus_id = core_focus
-mod._ask_active = ask_active
-mod._set_input_focus = set_input_focus
+mod._window_of = lambda wid: {UKID: USER, TKID: TARGET, XKID: THIRD}.get(wid, wid)
+mod._core_focus_id = lambda: state["focus"]
+mod._ask_active = lambda wid: state["events"].append(["ask", wid])
+mod._set_input_focus = lambda wid: state["events"].append(["xset", wid])
 mod._in_front = lambda: state["front"]
-mod._lower_below = lower_below
-def resolve(i):
-    # Advance simulated user activity during the second master's focus wait too.
-    core_focus()
-    return obj
-mod._resolve = resolve
-mod._state = lambda o, s: (state["focused"] and now() >= state["focused_at"]) if s == "FOCUSED" else True
+mod._lower_below = lambda target, user: state["events"].append(["lower", target, user])
+mod._resolve = lambda i: obj
+mod._state = lambda o, s: focused() if s == "FOCUSED" else True
 mod._raw_text_of = lambda o: state["text"]
 mod._is_hint_field = lambda o: False
 mod._hint_of = lambda o: ""
 
 win = {"window": "w:300:300", "program": "python3", "title": "SW20-LB", "place": [40, 70, 400, 120], "inFront": False, "minimised": False, "admin": False}
 old = {"id": "300:300.0.field", "role": "field", "name": "type here", "place": [11, 12, 396, 34]}
-job = {"id": 1, "mode": "step", "do": "type", "window": "w:300:300", "control": old, "text": "hi", "clear": False,
-       "enter": False, "ways": ["own"], "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
+job = {"id": 1, "mode": "step", "do": action, "window": win["window"], "control": old, "text": "hi", "key": "home",
+       "clear": False, "enter": False, "ways": ["own"], "quietMs": 1, "waitQuietMs": 0, "from": None, "pointer": None, "stop": None,
        "timeoutMs": 15000, "seeMs": 1200, "_guard": guard}
-out = mod.step_own(job, win, old, obj)
-print(json.dumps({"out": out, "asked": state["asked"], "events": state["events"],
-                  "typed": state.get("typed", []), "text": state["text"], "came": guard.came}))
+state["out"] = mod.step_own(job, win, old, obj)
+print(json.dumps(state))
 `;
-  const r = spawnSync(py.cmd, ["-c", script, join(HERE, "skywake.py")], { encoding: "utf8", timeout: 20000 });
-  assert.equal(r.status, 0, `own guard came: ${r.stderr || r.stdout}`);
+  const r = spawnSync(py, ["-B", "-c", script, join(HERE, "skywake.py"), String(ownDelay), scenario, action], { encoding: "utf8", timeout: 20000 });
+  assert.equal(r.status, 0, `own focus: ${r.stderr || r.stdout}`);
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
-  assert.equal(got.came, true, "the guard saw the user come into the step's window");
-  assert.equal(got.out.ok, false, "the step stops when the user comes: " + JSON.stringify(got.out));
-  assert.equal(got.out.reason, "user_active");
-  assert.equal(got.out.did, false);
-  assert.equal(got.out.frontStayed, true, "the user came, so the front stayed theirs");
-  assert.deepEqual(got.typed, [], "no letter was typed");
-  assert.equal(got.text, "old");
-  assert.deepEqual(got.asked, [111], "the restore is asked once, then the user's click ends it: " + JSON.stringify(got.events));
-  assert.match(got.out.detail, /The user came into that window\. Nothing more was typed\./);
-  assert.match(got.out.detail, /The user came into that window during the step\./);
+  assert.deepEqual(got.events, [], "own never asks GTK or the window manager to change the user's focus or stacking order");
+  assert.equal(got.ended, true, "the second master was removed");
+  return got;
+}
+
+test("linux: own uses the second keyboard without ever asking GTK for core focus", () => {
+  const got = ownFocusTrial(0.25);
+  assert.equal(got.out.ok, true, JSON.stringify(got.out));
+  assert.equal(got.out.did, true);
+  assert.equal(got.out.way, "own");
+  assert.deepEqual(got.typed, ["h", "i"]);
+  assert.equal(got.out.letters, 2);
+  assert.equal(got.text, "oldhi");
+  assert.equal(got.focus, 1001);
+  assert.deepEqual(got.stack, [300, 111]);
+  assert.equal(got.out.frontStayed, true);
 });
 
-test("linux: own waits up to seeMs for each focus handoff and stops waiting as soon as it is proved", () => {
-  const ready = ownFocusTrial(0, 0);
-  assert.deepEqual(ready.typed, ["h", "i"]);
-  for (const [back, own, stage] of [[1, 0, /returning the keyboard/], [0, 1, /second pointer/]]) {
-    const late = ownFocusTrial(back * 1.08, own * 1.08);
-    assert.deepEqual(late.typed, ["h", "i"], late.out.detail);
-    const waited = late.elapsed - ready.elapsed;
-    assert.ok(waited >= 1.079 && waited < 1.15, `waited ${waited}s for 1.08s delay, seeMs=1200`);
-    const timeout = ownFocusTrial(back * 2, own * 2);
-    assert.deepEqual(timeout.typed, []);
-    assert.equal(timeout.out.reason, "no_way");
-    assert.match(timeout.out.detail, stage);
-    assert.match(timeout.out.detail, back ? /target window had the keyboard/ : /user's window had the keyboard/);
+test("linux: own sends no keys when XIGetFocus cannot confirm the second keyboard's target", () => {
+  for (const action of ["type", "press"]) {
+    const got = ownFocusTrial(0, "refused", action);
+    assert.equal(got.out.reason, "no_way");
+    assert.equal(got.out.did, false);
+    assert.deepEqual(got.typed, []);
+    assert.equal(got.text, "old");
+    assert.equal(got.focus, 1001);
   }
+});
+
+test("linux: own does not pull the user back from a third window: the keyboard stays where the user went", () => {
+  const got = ownFocusTrial(0.25, "third");
+  assert.equal(got.moved, true);
+  assert.equal(got.out.ok, true, JSON.stringify(got.out));
+  assert.equal(got.out.did, true);
+  assert.deepEqual(got.typed, ["h", "i"]);
+  assert.equal(got.text, "oldhi");
+  assert.equal(got.focus, 2221);
+  assert.equal(got.active, 222);
+  assert.equal(got.front, 222);
+});
+
+test("linux: own stops with user_active when the user comes into the step's window during secondary focus", () => {
+  const got = ownFocusTrial(0.25, "target");
+  assert.equal(got.moved, true);
+  assert.equal(got.out.ok, false);
+  assert.equal(got.out.reason, "user_active");
+  assert.equal(got.out.did, false);
+  assert.equal(got.out.frontStayed, true);
+  assert.deepEqual(got.typed, []);
+  assert.equal(got.text, "old");
+  assert.equal(got.focus, 3001);
+  assert.match(got.out.detail, /The user came into that window/);
+});
+
+test("linux: own waits up to seeMs for secondary focus and stops waiting as soon as it is proved", () => {
+  const ready = ownFocusTrial(0);
+  assert.deepEqual(ready.typed, ["h", "i"]);
+  const late = ownFocusTrial(1.08);
+  assert.deepEqual(late.typed, ["h", "i"], late.out.detail);
+  const waited = late.elapsed - ready.elapsed;
+  assert.ok(waited >= 1.079 && waited < 1.15, `waited ${waited}s for 1.08s delay, seeMs=1200`);
+  const timeout = ownFocusTrial(2);
+  assert.deepEqual(timeout.typed, []);
+  assert.equal(timeout.out.reason, "no_way");
+  assert.match(timeout.out.detail, /second pointer/);
+  assert.match(timeout.out.detail, /user's window had the keyboard/);
 });

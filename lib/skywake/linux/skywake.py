@@ -62,6 +62,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from ctypes import POINTER, Structure, byref, c_char_p, c_double, c_int, c_long, c_short, c_uint, c_ulong, c_void_p
 
 VERSION = "2.0"
@@ -404,6 +405,7 @@ def _ext(o):
 # Its root proxy still addresses the app's own unique bus name and root path.
 _recent_roots = {}
 _roots_lock = threading.Lock()
+_program_locks = weakref.WeakValueDictionary()
 
 
 def _app_for_pid(pid):
@@ -437,9 +439,7 @@ def _app_for_pid(pid):
 def _app_for_window(win):
     """The AT-SPI application and its top-level window node for a listed window."""
     Atspi, desk = atspi_desktop()
-    tok = win["window"]
-    parts = tok.split(":")
-    pid = int(parts[1]) if len(parts) > 1 and parts[1].lstrip("-").isdigit() else 0
+    pid = _window_pid(win)
     app = _app_for_pid(pid) if pid else None
     if app is None:
         # fall back: match the window title among applications
@@ -503,24 +503,45 @@ def _a11y_prepare():
         pass
 
 
+def _probe_root(name, limit):
+    """Use a separate connection so a deadline check never reads a worker's reply."""
+    import dbus
+    connection = dbus.bus.BusConnection(os.environ["AT_SPI_BUS_ADDRESS"])
+    try:
+        # Ask the toolkit, not just the bus daemon. GetRole runs on the app's loop.
+        connection.call_blocking(name, "/org/a11y/atspi/accessible/root",
+                                 "org.a11y.atspi.Accessible", "GetRole", "", (), timeout=limit)
+    finally:
+        connection.close()
+
+
 def _program_answers(win, limit_s=None):
-    """Ask the program one cheap thing through AT-SPI: its window's name and children.
+    """Ask a known app for its root role on a separate bus connection.
 
     "alive" when it answers within the limit (PROBE_S seconds, docs/skywake.md),
     "hung" when nothing comes back in time, and "missing" when the service
     answered quickly but the program has no window in the accessibility tree
-    (a program that isn't accessible, which is not a hung one). libatspi's
-    timeout is set for the probe and put back afterwards; the call runs on a
+    (a program that isn't accessible, which is not a hung one). First contact
+    uses libatspi to find the window and remember its root. The call runs on a
     watching thread, so also a call that ignores the timeout cannot hold the
     helper: join() returns at the limit and the thread is a daemon.
     """
     limit = PROBE_S if limit_s is None else float(limit_s)
-    _atspi_timeout(int(limit * 1000))
+    with _roots_lock:
+        root = _recent_roots.get(_window_pid(win))
+    name = getattr(getattr(root, "app", None), "bus_name", None)
+    direct = name and os.environ.get("AT_SPI_BUS_ADDRESS")
+    if not direct:
+        _atspi_timeout(int(limit * 1000))
     t0 = time.monotonic()
     out = {}
 
     def ask():
         try:
+            if direct:
+                _probe_root(name, limit)
+                out["state"] = "alive"
+                return
             _app, wnode = _app_for_window(win)
             if wnode is None:
                 out["state"] = "missing"
@@ -541,7 +562,8 @@ def _program_answers(win, limit_s=None):
     th.start()
     th.join(limit)
     elapsed = time.monotonic() - t0
-    _atspi_timeout(_ATSPI_TIMEOUT_MS)
+    if not direct:
+        _atspi_timeout(_ATSPI_TIMEOUT_MS)
     if out.get("state") == "alive":
         return "alive"
     # libatspi reports a call that hit its timeout as a missing node. That is
@@ -1655,6 +1677,8 @@ class _Own:
         self.XI.XISetClientPointer.restype = c_int
         self.XI.XISetFocus.argtypes = [c_void_p, c_int, c_ulong, c_ulong]
         self.XI.XISetFocus.restype = c_int
+        self.XI.XIGetFocus.argtypes = [c_void_p, c_int, POINTER(c_ulong)]
+        self.XI.XIGetFocus.restype = c_int
         self.XT.XTestFakeKeyEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
         self.XT.XTestFakeButtonEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
         self.XT.XTestFakeMotionEvent.argtypes = [c_void_p, c_int, c_int, c_int, c_ulong]
@@ -1761,6 +1785,8 @@ class _Own:
         self.XI.XISetFocus(self.d, self.kbd, int(window), 0)
         self.X11.XSync(self.d, 0)
         time.sleep(0.08)
+        current = c_ulong()
+        return self.XI.XIGetFocus(self.d, self.kbd, byref(current)) == 0 and current.value == int(window)
 
     def click(self, x, y, button=1):
         self.XT.XTestFakeMotionEvent(self.d, -1, int(x), int(y), 0)
@@ -2196,6 +2222,29 @@ def _capture_png(path, win):
         return None
 
 
+def _adjacent_entry_key(field):
+    """One focus traversal between adjacent single-line GTK entries, never a blind Tab."""
+    def entry(node):
+        return (_role_name(node) == "text" and _state(node, "SINGLE_LINE")
+                and _state(node, "EDITABLE") and _state(node, "SHOWING"))
+
+    try:
+        if not entry(field) or field.get_toolkit_name() != "gtk":
+            return None
+        parent = field.get_parent()
+        index = field.get_index_in_parent()
+        count = parent.get_child_count()
+        if 0 <= index < count:
+            for other, key in ((index - 1, "tab"), (index + 1, "shift+tab")):
+                if 0 <= other < count:
+                    sibling = parent.get_child_at_index(other)
+                    if entry(sibling) and _state(sibling, "FOCUSED"):
+                        return key
+    except Exception:
+        pass
+    return None
+
+
 def step_own(job, win, old, obj):
     """One step by the second XInput2 master pair. See the file's top comment."""
     base = {"way": "own", "flew": False, "at": None, "ms": 0}
@@ -2239,11 +2288,49 @@ def step_own(job, win, old, obj):
                            "detail": "Focus wasn't confirmed after %d ms while %s. At that point %s." % (see, stage, where)}
         return _own_finish(job, win, pre, state, o)
 
+    def focus_own():
+        # Neither grab_focus nor a click with the second pointer is safe here:
+        # GTK and the window manager can move the user's core keyboard to us.
+        if _abandoned(job):
+            return gave_up()
+        o.begin()
+        state["_master"] = o.ptr
+        if _abandoned(job):
+            return gave_up()
+        if not o.focus(wid):
+            state["result"] = {"ok": False, "reason": "no_way", "did": False,
+                               "detail": "The second keyboard could not focus that window."}
+            return _own_finish(job, win, pre, state, o)
+        if obj is None:
+            return None
+        end = time.monotonic() + see / 1000.0
+        navigated = False
+        while True:
+            if _abandoned(job):
+                return gave_up()
+            if _stop(job):
+                state["result"] = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped."}
+                return _own_finish(job, win, pre, state, o)
+            if guard and guard.came:
+                state["result"] = {"ok": False, "reason": "user_active", "did": False,
+                                   "detail": "The user came into that window. Nothing more was typed."}
+                return _own_finish(job, win, pre, state, o)
+            cur = _resolve(old["id"])
+            if cur is not None and _state(cur, "FOCUSED"):
+                return None
+            left = end - time.monotonic()
+            if left <= 0:
+                return focus_timeout("focusing the field with the second pointer", _window_of(_core_focus_id()))
+            if not navigated and old.get("role") == "field":
+                key = _adjacent_entry_key(cur)
+                if key and time.monotonic() < end and not _stop(job) and not _abandoned(job) and not (guard and guard.came):
+                    navigated = True
+                    _may_have_sent(job)
+                    o.combo(key)
+            time.sleep(min(0.06, left))
+
     try:
         if do == "type":
-            import gi
-            gi.require_version("Atspi", "2.0")
-            from gi.repository import Atspi
             text = str(job.get("text") or "")
             clear = bool(job.get("clear"))
             before = _type_before(obj)
@@ -2254,90 +2341,9 @@ def step_own(job, win, old, obj):
                 # Nothing is selected, deleted or typed: the master isn't even made.
                 return _answer(job, {"ok": False, "reason": "failed", "did": False, "left": False if job.get("enter") else None, "value": _shown_of(obj, before), "detail": too_long}, base)
             see = _see_ms(job)
-            # The field itself must say it has the focus (AT-SPI FOCUSED is the
-            # focus inside the program). When it already does, nothing is asked.
-            # Measured on GTK 3: grab_focus on a background window makes GTK ask
-            # the window manager for the front and moves the CORE focus. So it is
-            # only a fallback, and the user's core focus is put straight back.
-            cur = _resolve(old["id"])
-            focused = cur is not None and _state(cur, "FOCUSED")
-            if not focused:
-                if _abandoned(job):
-                    return gave_up()
-                try:
-                    Atspi.Component.grab_focus(obj)
-                except Exception:
-                    pass
-                end = time.monotonic() + see / 1000.0
-                while time.monotonic() < end:
-                    if _abandoned(job):
-                        return gave_up()
-                    cur = _resolve(old["id"])
-                    if cur is not None and _state(cur, "FOCUSED"):
-                        focused = True
-                        break
-                    time.sleep(0.06)
-                if focused and not (guard.came if guard else False) and _core_focus_id() != pre["focus"]:
-                    # Give the user's window the keyboard back at once: ask the window
-                    # manager (EWMH) and set the input focus together, so no letter the
-                    # user types meanwhile lands in the step's box. X11 confirms this
-                    # handoff. GTK can drop FOCUSED until the second master arrives.
-                    # We verify the field again below before sending any keys.
-                    user_pre = guard.user if guard else pre.get("user")
-                    ask_user = user_pre
-                    want = pre["focus"] if (pre.get("focus") not in (0, 1) and ask_user == pre.get("user")) else ask_user
-                    if ask_user:
-                        _ask_active(ask_user)
-                    if want:
-                        _set_input_focus(want)
-                    back_end = time.monotonic() + see / 1000.0
-                    last_ask = time.monotonic()
-                    while True:
-                        if _abandoned(job):
-                            return gave_up()
-                        if guard and guard.came:
-                            state["result"] = {"ok": False, "reason": "user_active", "did": False,
-                                               "detail": "The user came into that window. Nothing more was typed.",
-                                               "value": _shown_of(obj, before)}
-                            return _own_finish(job, win, pre, state, o)
-                        owner = _window_of(_core_focus_id())
-                        if owner is not None and owner != wid:
-                            break
-                        if time.monotonic() >= back_end:
-                            return focus_timeout("returning the keyboard to the user", owner)
-                        # Ask again only while the keyboard is in the step's window or
-                        # nowhere. If the user went on to a third window, the keyboard is
-                        # theirs: touch nothing (the rule _own_finish follows too).
-                        if (owner is None or owner == wid) and time.monotonic() - last_ask >= 0.15:
-                            ask_user = guard.user if guard else user_pre
-                            want = pre["focus"] if (pre.get("focus") not in (0, 1) and ask_user == pre.get("user")) else ask_user
-                            if ask_user:
-                                _ask_active(ask_user)
-                            if want:
-                                _set_input_focus(want)
-                            last_ask = time.monotonic()
-                        time.sleep(max(0, min(0.06, back_end - time.monotonic())))
-            if not focused:
-                return focus_timeout("asking the field for focus", _window_of(_core_focus_id()))
-            # Now, and only now, make the master and give it this window.
-            if _abandoned(job):
-                return gave_up()
-            o.begin()
-            state["_master"] = o.ptr
-            if _abandoned(job):
-                return gave_up()
-            o.focus(wid)
-            end_focus = time.monotonic() + see / 1000.0
-            while True:
-                if _abandoned(job):
-                    return gave_up()
-                cur = _resolve(old["id"])
-                if cur is not None and _state(cur, "FOCUSED"):
-                    break
-                left = end_focus - time.monotonic()
-                if left <= 0:
-                    return focus_timeout("focusing the field with the second pointer", _window_of(_core_focus_id()))
-                time.sleep(min(0.06, left))
+            failure = focus_own()
+            if failure is not None:
+                return failure
             ok = True
             if clear:
                 # Select all, delete, and see that the field is empty before the
@@ -2467,48 +2473,12 @@ def step_own(job, win, old, obj):
             state["result"] = {"ok": True, "did": changed, "detail": "clicked with the second pointer" if changed else "The click went in; nothing visibly changed."}
             return _own_finish(job, win, pre, state, o)
         if do == "press":
-            import gi
-            gi.require_version("Atspi", "2.0")
-            from gi.repository import Atspi
             key = clean(job.get("key"))
             before = _raw_text_of(obj) if obj is not None else None
-            focused = True
             see = _see_ms(job)
-            if obj is not None:
-                cur = _resolve(old["id"])
-                focused = cur is not None and _state(cur, "FOCUSED")
-                if not focused:
-                    if _abandoned(job):
-                        return gave_up()
-                    try:
-                        Atspi.Component.grab_focus(obj)
-                    except Exception:
-                        pass
-                    end = time.monotonic() + see / 1000.0
-                    while time.monotonic() < end:
-                        if _abandoned(job):
-                            return gave_up()
-                        cur = _resolve(old["id"])
-                        if cur is not None and _state(cur, "FOCUSED"):
-                            focused = True
-                            break
-                        time.sleep(0.06)
-                    if focused and not (guard.came if guard else False) and _core_focus_id() != pre["focus"]:
-                        _set_input_focus(pre["focus"] if pre.get("focus") not in (0, 1) else pre["user"])
-                        time.sleep(0.12)
-                        cur = _resolve(old["id"])
-                        back = _window_of(_core_focus_id()) == pre.get("user")
-                        focused = bool(cur is not None and _state(cur, "FOCUSED") and back)
-                if old["role"] == "field" and not focused:
-                    state["result"] = {"ok": False, "reason": "no_way", "did": False, "detail": "the box didn't take the focus", "value": _shown_of(obj, before)}
-                    return _own_finish(job, win, pre, state, o)
-            if _abandoned(job):
-                return gave_up()
-            o.begin()
-            state["_master"] = o.ptr
-            if _abandoned(job):
-                return gave_up()
-            o.focus(wid)
+            failure = focus_own()
+            if failure is not None:
+                return failure
             if _stop(job):
                 state["result"] = {"ok": False, "reason": "stopped", "did": False, "detail": "It was stopped."}
                 return _own_finish(job, win, pre, state, o)
@@ -4572,7 +4542,21 @@ def _serve(job):
 
     def run():
         try:
-            box["answer"] = handle(job)
+            # A timed-out worker can still be inside libatspi. Do not dispatch
+            # another job on that process's connection until the worker leaves.
+            pid = _window_pid(job) if job.get("mode") in ("look", "step") else 0
+            if pid:
+                with _roots_lock:
+                    gate = _program_locks.setdefault(pid, threading.Lock())
+                if not gate.acquire(timeout=max(0, job["_deadline"] - time.monotonic())):
+                    return
+                try:
+                    if not _abandoned(job):
+                        box["answer"] = handle(job)
+                finally:
+                    gate.release()
+            else:
+                box["answer"] = handle(job)
         except Exception as e:
             box["answer"] = {"v": 2, "id": job.get("id") if isinstance(job, dict) else None, "ok": False, "reason": "failed", "detail": "SkyWake stumbled: %s" % str(e)[:160]}
         finally:
@@ -4586,7 +4570,7 @@ def _serve(job):
             done.set()
 
     threading.Thread(target=run, daemon=True).start()
-    if done.wait(wait_s):
+    if done.wait(wait_s) and "answer" in box:
         answer = box.get("answer") or {"v": 2, "id": job.get("id"), "ok": False, "reason": "failed", "detail": "SkyWake gave no answer."}
     else:
         job["_abandoned"] = True
