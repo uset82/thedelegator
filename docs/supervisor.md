@@ -418,9 +418,13 @@ delegator is told at once, with its open tasks, questions and reviews.
 
 - **WorkBuddy** shows its chat box only when it is started with one option.
   Without it SkyWake finds no chat box and types nothing. It never types blind.
-- **The Mac hands, GNOME and Hyprland were tried with simulated answers only.**
-  No IDE has been woken on a real Mac yet. The GNOME portal helper has not been
-  run against a real portal yet. Neither GNOME nor Hyprland has the `own` way.
+- **The Mac hands and the Linux hands with X11 passed their tests with real
+  windows**, on GitHub's Mac and on GitHub's Ubuntu, on 1 January. Animations
+  are switched off on GitHub's Mac, so nobody has seen the pointer fly on a real
+  Mac yet, and a Retina screen wasn't tried. No IDE has been woken on a real Mac
+  yet. GNOME and Hyprland were tried with simulated answers only, and the GNOME
+  portal helper has not been run against a real portal yet. Neither GNOME nor
+  Hyprland has the `own` way.
 - **VS Code and Cursor show "Screen Reader Optimized"** while SkyWake looks at
   them. That is harmless.
 - When animations are switched off in the system, the pointer does not fly on

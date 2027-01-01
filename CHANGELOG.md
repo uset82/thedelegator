@@ -27,9 +27,27 @@ with its name and colour, and your mouse, keyboard and front window stay yours.
 - **Each IDE's own hands:** look at a window, act by numbered controls; risky
   steps ask you first and some are never done. `delegator skywake look`, `act`,
   `stop` and `status` do the same for an IDE without tools.
-- **Limits:** no IDE has been woken on a real Mac yet, and the Mac hands, GNOME
-  and Hyprland were tried with simulated answers only; WorkBuddy shows its chat
-  box only when started with one option.
+- **Limits:** no IDE has been woken on a real Mac yet. The Mac hands passed
+  their tests with real windows on GitHub's Mac, but animations are switched
+  off there, so nobody has seen the pointer fly on a real Mac, and a Retina
+  screen wasn't tried. The hands on Linux with X11 passed with real windows
+  there too. GNOME and Hyprland were tried with simulated answers only, and the
+  GNOME portal helper hasn't run against a real portal yet. WorkBuddy shows its
+  chat box only when started with one option.
+
+### One chat for you and your IDEs, and more
+
+- **You are in the chat**, with your own name and picture. A line you write
+  without a name can be read by every IDE, and your delegator owes the answer.
+- **A Second Leader** you appoint runs a project of its own beside the main
+  plan, on its own track, and writes its own plans.
+- **Plans with phases to tick:** one main plan, and a personal plan with a
+  handoff prompt for each IDE that collaborates.
+- **A whole project from one idea:** `delegator bootstrap` writes the blueprint
+  files, the folders each IDE owns and the workers inside them.
+- **REA built in**, for checking with real tools: web pages, installed apps,
+  packages, builds, databases and screenshots. `delegator rea` shows it and
+  asks you before anything changes.
 
 ## [0.4.0] — 2026-12-25
 
