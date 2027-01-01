@@ -27,8 +27,8 @@ after(cleanUp);
 const node = process.execPath;
 
 const LINE = buildSafeWakeText("opencode");
-/** Of which lines a beginning counts as ours in the box of that IDE, and up to which letter. */
-const stillOurs = (ctx, agent) => (existsSync(lineFile(ctx, agent)) ? JSON.parse(readFileSync(lineFile(ctx, agent), "utf8")).typed ?? [] : []).filter((t) => t.letters).map((t) => t.letters);
+/** Up to which letter a beginning of our last line counts as ours in the box of that IDE. */
+const stillOurs = (ctx, agent) => (existsSync(lineFile(ctx, agent)) ? (JSON.parse(readFileSync(lineFile(ctx, agent), "utf8")).cut?.letters ?? 0) : 0);
 /** WorkBuddy's box has no name, no hint and no id, and hands out this grey text as if somebody had typed it (measured on 31 December). */
 const GREY = "Ask anything. Use @ to add context and / for skills and commands.";
 
@@ -796,7 +796,7 @@ describe("waking an IDE", { concurrency: true }, () => {
     // Its editor keeps the text itself, so only keys go in. A button may still be pressed directly.
     assert.deepEqual(deaf.world.steps("type").map((j) => [j.text === "" ? "back" : "line", ...j.ways]), [["line", "own"], ["back", "own"], ["line", "front"], ["back", "own"]]);
     assert.deepEqual(deaf.world.steps("click").map((j) => j.ways), [["direct", "own"], ["direct", "own"]]);
-    assert.deepEqual(stillOurs(deaf.ctx, "workbuddy"), [], "and once it is taken back, no beginning of it counts as ours");
+    assert.equal(stillOurs(deaf.ctx, "workbuddy"), 0, "and once it is taken back, no beginning of it counts as ours");
     const blunt = buddy({}, { blunt: true });
     r = await blunt.fly();
     assert.deepEqual([r.ok, r.sent, blunt.world.sent, blunt.box.value], [false, false, [], GREY], "hands that can't replace it send nothing at all");
@@ -1045,7 +1045,7 @@ describe("waking an IDE", { concurrency: true }, () => {
       const r = await wake(ctx, { text: second });
       assert.deepEqual([r.reason, box.value], ["draft_waiting", mine]);
     }
-    for (const late of [`${first}${first}`, `${first}\n${first.slice(0, 40)}`, first.slice(0, 9)]) {
+    for (const [late, ours] of [[`${first}${first}`, true], [`${first}\n${first.slice(0, 40)}`, false], [first.slice(0, 9), false]]) {
       box.value = "";
       covered = true;
       await wake(ctx, { text: first });
@@ -1053,7 +1053,8 @@ describe("waking an IDE", { concurrency: true }, () => {
       covered = false;
       world.sent.length = 0;
       const r = await wake(ctx, { text: second });
-      assert.deepEqual([r.ok, world.sent, box.value], [true, [second], ""], late);
+      // The box was seen empty after the try. A beginning that stands there later could be anybody's.
+      assert.deepEqual([r.reason, world.sent, box.value], ours ? [null, [second], ""] : ["draft_waiting", [], late], late);
     }
     // Once it is sent, nothing is left to be remembered: only a whole line is still ours.
     box.value = first.slice(0, 40);
@@ -1359,23 +1360,24 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
       for (const begun of ["[", buildSafeWakeText("codex").slice(0, 40), buildSafeWakeText("codex")]) {
         const { r, world, typed, box } = await during(reason, (doc, field) => ((doc.name = private_), (field.value = begun)));
         assert.deepEqual([r.reason, typed, box.value, world.steps("type").length, world.steps("click").length], [says, 1, begun, 1, 0], `${reason}: “${begun}” stays`);
-        assert.deepEqual(stillOurs(world.ctx, "codex"), [], `${reason}: and nobody remembers it as ours`);
+        assert.equal(stillOurs(world.ctx, "codex"), 0, `${reason}: and nobody remembers it as ours`);
       }
     }
   });
 
+  /** The first try ends with what the hands say, and `stands` is in the box then. While `here`, the user is there and the hands take nothing back either. */
+  const tried = async (stands, says, ways = [says.way ?? "own"]) => {
+    const win = codexWith("Repair the shop log");
+    const [doc] = win.controls, box = win.controls.at(-1);
+    let here = true, tries = 0;
+    const world = desktop([win], { answer: (job) => (here && job.do === "type" ? (tries++ === 0 && (box.value = stands), { ok: false, did: false, frontStayed: true, detail: "It didn't work.", ...says }) : null) });
+    world.helper.status = { ways };
+    const first = await flyCodex(world, ["Repair the shop log"]);
+    return { world, doc, box, first, lines: world.steps("type").filter((j) => j.text).length, next: () => ((here = false), skywakeFly(world.ctx, { agent: "codex", ide: "codex" })) };
+  };
+
   test("a beginning of our line is ours only as far as the hands say that it went out, now and at the next wake", async () => {
     const line = buildSafeWakeText("codex");
-    /** The first try ends with what the hands say, and `stands` is in the box then. While `here`, the user is there and the hands take nothing back either. */
-    const tried = async (stands, says, ways = [says.way ?? "own"]) => {
-      const win = codexWith("Repair the shop log");
-      const box = win.controls.at(-1);
-      let here = true, tries = 0;
-      const world = desktop([win], { answer: (job) => (here && job.do === "type" ? (tries++ === 0 && (box.value = stands), { ok: false, did: false, frontStayed: true, detail: "It didn't work.", ...says }) : null) });
-      world.helper.status = { ways };
-      const first = await flyCodex(world, ["Repair the shop log"]);
-      return { world, box, first, lines: world.steps("type").filter((j) => j.text).length, next: () => ((here = false), skywakeFly(world.ctx, { agent: "codex", ide: "codex" })) };
-    };
     // They were refused before the first letter, whatever way they name and whether the front came or not. Hands that say no number prove nothing either.
     const before = [
       { reason: "no_way", way: null },
@@ -1394,7 +1396,7 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
         const about = `${JSON.stringify(says)}: “${theirs}”`;
         for (const ways of [undefined, ["own", "direct", "front"]]) {
           const { world, box, lines, next } = await tried(theirs, says, ways);
-          assert.deepEqual([box.value, lines, world.steps("type").length, stillOurs(world.ctx, "codex")], [theirs, 1, 1, []], `${about}: it stays, and nobody types a second time`);
+          assert.deepEqual([box.value, lines, world.steps("type").length, stillOurs(world.ctx, "codex")], [theirs, 1, 1, 0], `${about}: it stays, and nobody types a second time`);
           const r = await next();
           assert.deepEqual([r.reason, box.value, world.sent], ["draft_waiting", theirs, []], `${about}: at the next wake too`);
         }
@@ -1412,23 +1414,70 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
     }
   });
 
-  test("once its box was seen empty, what begins like our line is the user's", async () => {
-    const world = desktop([chat()], { answer: (job) => (job.do === "type" && job.text ? { ok: false, reason: "user_active", way: "own", detail: "They came.", letters: 40 } : null) });
-    const ctx = team(world);
-    const [box, send] = world.windows[0].controls;
-    const fly = () => skywakeFly(ctx, { agent: "opencode", ide: "opencode" });
-    await fly();
-    assert.deepEqual(stillOurs(ctx, "opencode"), [40]);
-    // They deleted our rest, and the IDE went to work.
-    send.name = "Stop";
-    assert.equal((await fly()).reason, "busy");
-    assert.deepEqual(stillOurs(ctx, "opencode"), []);
-    send.name = "Send";
-    box.value = "[TheD";
-    assert.deepEqual([(await fly()).reason, box.value, world.steps("type").length], ["draft_waiting", "[TheD", 1]);
+  test("once its box was seen without our letters, what begins like our line is the user's", async () => {
+    const line = buildSafeWakeText("codex");
+    for (const [rest, theirs] of [["[", "["], [line.slice(0, 40), "[TheD"]]) {
+      const cut = { reason: "user_active", way: "own", letters: rest.length };
+      const stays = async ({ world, box, next }, about) => {
+        box.value = theirs;
+        const r = await next();
+        assert.deepEqual([r.reason, box.value, world.sent, stillOurs(world.ctx, "codex")], ["draft_waiting", theirs, [], 0], `${about}: “${theirs}” stays`);
+      };
+      // Right after the try its box was empty already.
+      await stays(await tried("", cut), "seen empty right away");
+      // Our rest stood there, and at a later wake it was gone.
+      const gone = await tried(rest, cut);
+      assert.equal(stillOurs(gone.world.ctx, "codex"), rest.length);
+      gone.box.value = "";
+      gone.world.windows[0].controls.push(control("button", "Stop", { place: [1000, 763, 30, 30] }));
+      assert.equal((await gone.next()).reason, "busy", "it was at work then, so nothing was typed");
+      gone.world.windows[0].controls.pop();
+      await stays(gone, "seen empty at a later wake");
+      // They wrote something of their own in its place, or behind it.
+      for (const own of ["my own words", `${rest} and my own words`]) {
+        const other = await tried(rest, cut);
+        other.box.value = own;
+        assert.deepEqual([(await other.next()).reason, other.box.value], ["draft_waiting", own]);
+        await stays(other, own);
+      }
+      // As long as it stands there alone, it is ours, however often somebody looks. A look that can't read the box proves nothing.
+      const kept = await tried(rest, cut);
+      kept.world.windows[0].controls.push(control("button", "Stop", { place: [1000, 763, 30, 30] }));
+      for (const _ of [1, 2]) assert.equal((await kept.next()).reason, "busy");
+      kept.world.windows[0].controls.pop();
+      kept.box.value = null;
+      assert.deepEqual([(await kept.next()).reason, kept.world.sent], ["failed", []]);
+      kept.box.value = rest;
+      assert.deepEqual([(await kept.next()).sent, kept.world.sent], [true, [line]]);
+    }
+    // Letters only become more by themselves. Less than before, or the like from an older line: somebody wrote it.
+    for (const less of ["[TheD", line.slice(0, 35)]) {
+      const shorter = await tried(line.slice(0, 40), { reason: "user_active", way: "own", letters: 60 });
+      shorter.box.value = less;
+      assert.deepEqual([(await shorter.next()).reason, shorter.box.value], ["draft_waiting", less]);
+    }
+    const more = await tried(line.slice(0, 40), { reason: "user_active", way: "own", letters: 60 });
+    more.box.value = line.slice(0, 60);
+    assert.deepEqual([(await more.next()).sent, more.world.sent], [true, [line]], "the last letters came late");
     // A whole line is ours all the same: a covered window may show it only now.
-    box.value = LINE;
-    assert.deepEqual([(await fly()).sent, world.sent], [true, [LINE]]);
+    const late = await tried("", { reason: "stopped", way: "own", letters: line.length });
+    late.box.value = line;
+    assert.deepEqual([(await late.next()).sent, late.world.sent], [true, [line]]);
+  });
+
+  test("letters that went into this project's chat prove nothing in another one", async () => {
+    const line = buildSafeWakeText("codex");
+    // What the user wrote there may look like our rest here, or be the very same.
+    for (const [rest, theirs] of [[line.slice(0, 40), "[TheD"], ["[", "["], [line.slice(0, 40), line.slice(0, 40)]]) {
+      const { world, doc, box, next } = await tried(rest, { reason: "user_active", way: "own", letters: rest.length });
+      doc.name = "My holiday in May";
+      box.value = theirs;
+      const r = await next();
+      assert.deepEqual([r.reason, box.value, world.steps("click").length, stillOurs(world.ctx, "codex")], ["draft_waiting", theirs, 0, rest.length], "nothing is pressed there either, and nothing was learned about our own box");
+      doc.name = "Repair the shop log";
+      box.value = rest;
+      assert.deepEqual([(await next()).sent, box.value, world.sent], [true, "", [line]], "back in our chat our rest is still ours");
+    }
   });
 
   test("its line went in, and then the user opened another chat: nobody says that it was sent", async () => {
