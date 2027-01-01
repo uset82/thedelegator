@@ -7,6 +7,7 @@ import { strict as assert } from "node:assert";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { postMessage } from "../lib/chat.mjs";
 import * as consent from "../lib/consent.mjs";
 import { skywakeFlights, stopFlight, takeOff } from "../lib/skywake/engine.mjs";
@@ -195,7 +196,7 @@ describe("go, ask, never", { concurrency: true }, () => {
   });
 
   test("opening: programs by name, web pages, and files of this project", () => {
-    const root = join(import.meta.dirname ?? ".", "a-project");
+    const root = fileURLToPath(new URL("./a-project", import.meta.url));
     const open = (program, target = null) => judgeOpen({ program, target }, root);
     each(["msedge", "Notepad", "Paint"], "go", (name) => word(open(name).verdict));
     each(["cmd", "Windows PowerShell", "Git Bash", "Terminal", "Símbolo del sistema", "Code", "C:\\Windows\\notepad.exe", "", "regsvr32"], "never", (name) => word(open(name).verdict));
