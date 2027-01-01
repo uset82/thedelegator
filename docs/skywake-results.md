@@ -52,12 +52,27 @@ Tomado de la sección *Acceptance* del contrato:
 - **sha** — el commit exacto probado, en hexadecimal (`c4b9719`).
 - **appVersion** — la versión exacta de la aplicación observada.
 - **flightId** — el vuelo; un mismo vuelo no puede probar dos destinos.
-- **events** — el orden de eventos del vuelo (despegue, aproximación, pulsación,
-  resultado, aterrizaje como mínimo).
-- **outcome** — lo medido comparando la escena desechable antes y después.
+- **events** — el orden de eventos del vuelo: al menos tres tokens, el primero
+  `takeoff` y el último `land`, sin repetir ninguno de los dos en medio, y
+  ninguno puede nombrar un fallo. Un `take-off` con guion vale como `takeoff`.
+- **outcome** — lo medido comparando la escena desechable antes y después, dicho
+  en afirmativo (`ok`, `matched`, `verified`, `unchanged`, `equal`, `same`,
+  `confirmed`, `expected`…). Una palabra de fallo (`failed`, `falló`, `mismatch`,
+  `error`, `no effect`, `nothing happened`, `unclear`…) lo invalida, aunque el
+  resto de campos esté completo y `status` diga `verified`.
 - **interruption** — qué pasó al interrumpir con Stop y si se soltó la entrada
-  retenida.
+  retenida, también en afirmativo y con las mismas palabras de fallo prohibidas.
 - **reviewer** — otro miembro del equipo; revisarse a sí mismo no cuenta.
+- **kind** — obligatorio y exactamente `real`. `mock`, `simulated`, `synthetic`
+  o ausente se rechazan (`kind:mock`, `kind:missing`), igual que las marcas
+  `simulated: true`, `synthetic: true`, `mock: true` o `fixture: true`.
+
+Además cada campo tiene un mínimo: `sha` hexadecimal de 7 a 40 (`HEAD~1`,
+`develop` o `c4b971` no cuentan), `flightId` de 4 o más sin espacios,
+`appVersion` con algún dígito, `outcome` e `interruption` de 10 o más
+caracteres. Los rellenos que no dicen nada (`n/a`, `none`, `todo`, `done`,
+`placeholder`, `...`) se rechazan como `placeholder:<campo>` y los textos
+demasiado cortos como `thin:<campo>`.
 
 Una devolución correcta de la API no prueba visibilidad humana ni el efecto
 esperado. No se guardan capturas, texto privado ni secretos.
@@ -71,10 +86,17 @@ esperado. No se guardan capturas, texto privado ni secretos.
 3. Estados que no son `verified` (pendiente, bloqueado, omitido, fallo) no
    cuentan; si traen datos de una ronda, el validador lo dice con
    `status:<estado>` para que nadie lo lea como aprobado.
-4. Simulado nunca cuenta: `kind: "simulated"` se rechaza aunque el resto de los
-   campos estén completos.
+4. Simulado nunca cuenta: `kind` distinto de `real` (`kind:simulated`,
+   `kind:mock`, `kind:missing`) o `simulated`/`synthetic`/`mock`/`fixture` en
+   `true` se rechazan aunque el resto de los campos estén completos.
 5. Un sha que no es un commit (`HEAD`, `develop`, vacío) se rechaza.
-6. La matriz vacía no inventa nada: 44 filas pendientes, sin sha, versión,
+6. Datos mal formados o contradictorios con `verified` no cuentan: eventos con
+   nulos, textos o menos de tres pasos (`events:malformed`, `events:too_few`),
+   eventos fuera de orden o sin `takeoff` inicial y `land` final
+   (`events:order`), un evento que nombra un fallo, un `outcome` o
+   `interruption` negativo (`*:contradicts_verified`) o sin afirmación medida
+   (`*:not_affirmative`).
+7. La matriz vacía no inventa nada: 44 filas pendientes, sin sha, versión,
    vuelo, eventos, resultado, interrupción ni revisor.
 
 ## Resultados verificados
