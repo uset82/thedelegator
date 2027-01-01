@@ -163,6 +163,21 @@ test("operating docs describe the human in the chat", () => {
   }
 });
 
+test("operating docs describe the 2-Tier Hybrid Test-First Gate", () => {
+  for (const doc of ["docs/supervisor.md", "docs/v2-contract.md", "taskplan.md", "HANDOFF.md"]) {
+    const text = read(doc);
+    assert.match(text, /Tier 0/, doc);
+    assert.match(text, /0-token/, doc);
+    assert.match(text, /Tier 1/, doc);
+    assert.match(text, /Ship-or-Review/, doc);
+    assert.match(text, /Tier 2/, doc);
+    assert.match(text, /independent review/, doc);
+    assert.match(text, /three separate greens|Three different greens/, doc);
+    assert.match(text, /zero self-approval|never counts/i, doc);
+    assert.doesNotMatch(text, /Claude must review|preset boss/i, `${doc} names no preset reviewer`);
+  }
+});
+
 test("operating docs describe Second Leader appointment, parallel tracks, and idle-lane leases", () => {
   for (const doc of ["docs/supervisor.md", "docs/v2-contract.md", "taskplan.md", "HANDOFF.md"]) {
     const text = read(doc);

@@ -8,6 +8,10 @@ reach you, `#chat/human` opens Everyone, and an idle IDE reads the Delegator cha
 An unaddressed human line in Everyone is readable by every IDE, and the delegator
 owes the answer.
 
+Update 21 adds a 2-Tier Hybrid Test-First Gate. Tier 0 is a 0-token isolated
+gate. Tier 1 is human Ship-or-Review and does not wake an LLM reviewer unless
+you asked for one. Tier 2 keeps mandatory independent review. The three separate greens stay separate, and zero self-approval still holds.
+
 ## Main Task
 
 The delegator writes the main plan. On **Tasks** it sits in the **Main Task**

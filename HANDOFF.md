@@ -25,6 +25,7 @@ being built. Its own files stay in `.delegator/`.
   phase hides **Done**. Reduced motion keeps **Done** and skips the burst.
   This is plan completion, not Git integration.
 - **Chat**: Update 19 puts the human in the chat. `@human` and the configured human name reach you. `#chat/human` opens Everyone. An unaddressed human line in Everyone is readable by every IDE, and the delegator owes the answer. An idle IDE reads the Delegator chat.
+- **Review**: Update 21 uses a 2-Tier Hybrid Test-First Gate. Tier 0 is a 0-token isolated gate. Tier 1 is human Ship-or-Review and wakes no LLM reviewer unless you asked for one. Tier 2 keeps mandatory independent review. The three separate greens stay separate. Zero self-approval: an author never accepts their own delivery.
 - **Team**: type any name. Hook compatibility defaults to None / MCP only.
   A member row can edit the display name, hook compatibility and logo URL, and
   can ask to find the logo online. The page only shows logos served from this PC.

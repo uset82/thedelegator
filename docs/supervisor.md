@@ -34,6 +34,19 @@ in each IDE. `--dry-run` only shows it. `--remove` takes it all out again.
 ## Choose your team
 
 Nobody leads until you say so. Until then, questions and reviews come to you.
+
+## 2-Tier Hybrid Test-First Gate
+
+Update 21 checks work before it spends review tokens.
+
+- **Tier 0** is a 0-token isolated gate on the delivered SHA and its tests.
+- **Tier 1** is human Ship-or-Review. A green Tier 1 delivery waits for you.
+  It does not wake Claude or another LLM reviewer unless you asked for one.
+- **Tier 2** still needs mandatory independent review.
+
+Keep the three separate greens: tests passed, review accepted, git integrated.
+Zero self-approval: nobody accepts their own delivery.
+
 A team file from an earlier version keeps the leader it had. The Team screen says
 so, and there you keep that one or pick another.
 

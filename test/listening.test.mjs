@@ -495,6 +495,69 @@ test("UE-01: an unaddressed human Everyone line reaches each IDE once as news, a
   assert.equal(lead.step?.kind, "answer", "the delegator still owes the answer");
 });
 
+function im04Project(t) {
+  const manifest = { ...structuredClone(TEAM), leadership: { lead: "linus" } };
+  const project = makeProject(t, { manifest, repo: true });
+  const ctx = { repoRoot: project.root, storageDir: project.storageDir, manifest: project.manifest() };
+  rememberTeam(ctx);
+  git(project.root, "checkout", "-qb", "feat/ada");
+  project.write("pages/done.txt", "done\n");
+  git(project.root, "add", "pages/done.txt");
+  git(project.root, "commit", "-qm", "ada work");
+  const sha = git(project.root, "rev-parse", "HEAD");
+  return { project, ctx, sha, look: () => situation({ ...ctx, manifest: project.manifest(), bus: project.bus() }) };
+}
+
+function im04Deliver(project, { assignmentId, taskId, sha, receiver = "human", extra = {} }) {
+  return project.bus().publish({
+    sender: "ada",
+    receiver,
+    type: "review_request",
+    content: `${taskId} ready`,
+    metadata: {
+      taskId,
+      assignmentId,
+      sha,
+      commit: sha,
+      tests: { command: "npm test", result: "passed" },
+      receipts: true,
+      ...extra,
+    },
+  });
+}
+
+test("IM-04: a Tier 1 green delivery waits for human Ship-or-Review and wakes no LLM reviewer", (t) => {
+  const { project, ctx, sha, look } = im04Project(t);
+  const { assignmentId } = assignTask({ ...ctx, sender: "linus", receiver: "ada", taskId: "T1", content: "Finish the page" });
+  im04Deliver(project, { assignmentId, taskId: "T1", sha, extra: { reviewTier: "tier1", tier0: { passed: true } } });
+  const s = look();
+  const review = s.duties.find((d) => d.kind === "review" && d.taskId === "T1");
+  assert.equal(review?.who, "human");
+  assert.match(review.text, /Ship or review/i);
+  assert.equal(stepsFor(s, "linus").some((step) => step.kind === "review" && step.taskId === "T1"), false);
+  assert.equal(stepsFor(s, "grace").some((step) => step.kind === "review" && step.taskId === "T1"), false);
+});
+
+test("IM-04: a Tier 2 delivery still wakes an independent reviewer", (t) => {
+  const { project, ctx, sha, look } = im04Project(t);
+  const { assignmentId } = assignTask({ ...ctx, sender: "linus", receiver: "ada", taskId: "T2", content: "Finish the page" });
+  im04Deliver(project, { assignmentId, taskId: "T2", sha, receiver: "linus", extra: { reviewTier: "tier2", tier0: { passed: true } } });
+  const s = look();
+  const review = s.duties.find((d) => d.kind === "review" && d.taskId === "T2");
+  assert.equal(review?.who, "linus");
+  assert.equal(stepsFor(s, "linus").some((step) => step.kind === "review" && step.taskId === "T2"), true);
+});
+
+test("IM-04: a human-requested LLM review still wakes that reviewer on a Tier 1 delivery", (t) => {
+  const { project, ctx, sha, look } = im04Project(t);
+  const { assignmentId } = assignTask({ ...ctx, sender: "human", receiver: "ada", taskId: "T3", content: "Finish the page", reviewer: "grace" });
+  im04Deliver(project, { assignmentId, taskId: "T3", sha, receiver: "grace", extra: { reviewTier: "tier1", tier0: { passed: true } } });
+  const s = look();
+  const review = s.duties.find((d) => d.kind === "review" && d.taskId === "T3");
+  assert.equal(review?.who, "grace");
+  assert.equal(stepsFor(s, "grace").some((step) => step.kind === "review" && step.taskId === "T3"), true);
+});
+
 test("chat:human reaches the IDE, and an idle IDE is told to read the Delegator chat", (t) => {
   const p = setup(t);
   const asked = p.say("human", "@ada look at the login", { chat: "human" });

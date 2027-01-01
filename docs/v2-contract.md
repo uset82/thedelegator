@@ -98,6 +98,7 @@ assigned ─► received ─► starting ─► working ─► delivered ─► 
    *review accepted* is the lead's decision, *integrated* is git: the accepted
    SHA is an ancestor of the integration branch. The board never merges them.
    An agent can finish without integrating; only the lead's decision closes the review.
+   An agent's decision on its own delivery never counts: zero self-approval.
 3. **No second turn on doubt.** If the start was requested and the confirmation
    was lost, look for the original turn (Codex: the `clientId` we sent). Found → bind
    it. Not found → `needs_intervention`. Never start another one automatically.
@@ -107,6 +108,20 @@ assigned ─► received ─► starting ─► working ─► delivered ─► 
    certain who calls, a checkpoint with `yielded` (`sure: false`) or a receipt that
    says `blocked` (`unsure: true`) doesn't free the task: the owner is asked.
 6. **A yield ends when that agent goes on** with the task, or gets it again.
+
+## 2-Tier Hybrid Test-First Gate
+
+Update 21 uses a Test-First gate before any expensive review.
+
+- **Tier 0** is a 0-token isolated gate: the delivery names a real SHA and a
+  test result. Missing proof stays pending.
+- **Tier 1** is human Ship-or-Review. When `reviewTier` is `tier1` and Tier 0
+  passed, and nobody asked for an LLM review, the duty waits for the human.
+  Claude and every other LLM reviewer stay unwoken.
+- **Tier 2** keeps mandatory independent review. High-risk lanes and any
+  human-requested review still wake an independent reviewer.
+
+The three separate greens stay separate. The human may Improve or Ship.
 
 ## Start permission (`lib/consent.mjs`)
 
