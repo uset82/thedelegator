@@ -1727,3 +1727,78 @@ test("CM-03: pluginsOf reads reaEngine.available and skywakeEngine.ready with wa
     { name: "grace", show: "Grace", caps: ["Hooks/MCP"] },
   ], "members with no active connection are omitted");
 });
+
+// ── IM-03: BUG-05 second-track plan routing ──────────────────────────────────
+
+test("IM-03 BUG-05: #tasks/plan/<track>/<ide> opens that track's plan, main-track links stay", (t) => {
+  domStub();
+  const manifest = { ...structuredClone(TEAM), leadership: { lead: "linus", secondLead: "grace" } };
+  const { view, now } = start(t, { manifest });
+  const root = now().repoRoot;
+  const iso = "2026-01-01T00:00:00Z";
+  writePlans(root, {
+    main: { title: "Main", phases: [{ id: "m1", uid: "ph_m", text: "Main phase", done: false }], done: 0, total: 1, writtenAt: iso },
+    members: { ada: { title: "Ada main", who: "ada", show: "Ada", phases: [{ id: "a1", uid: "ph_a", text: "Ada phase", done: false }], done: 0, total: 1, writtenAt: iso } },
+    tracks: {
+      second: {
+        main: { title: "SkyWake 2.0", phases: [{ id: "s1", uid: "ph_s", text: "Second phase", done: true }], done: 1, total: 1, writtenAt: iso },
+        members: { grace: { title: "Grace track", who: "grace", show: "Grace", phases: [{ id: "g1", uid: "ph_g", text: "Grace phase", done: true }], done: 1, total: 1, writtenAt: iso } },
+      },
+    },
+  });
+
+  const v = view();
+  assert.equal(v.plans.href, "#tasks/plan/main");
+  assert.equal(v.plans.members.find((p) => p.id === "ada").href, "#tasks/plan/ada");
+  const second = v.plans.tracks.find((x) => x.id === "second");
+  assert.equal(second.href, "#tasks/plan/second/main");
+  assert.equal(second.members.find((p) => p.id === "grace").href, "#tasks/plan/second/grace");
+
+  const ui = { found: {}, open: new Set(), shut: new Set(), section: "tasks", task: null };
+  const overview = walk(planTalk(ui, v, { overview: true }));
+  assert.ok(overview.some((n) => n.attributes?.href === "#tasks/plan/second/grace"), "the overview links to the second-track IDE plan");
+  assert.ok(overview.some((n) => n.attributes?.href === "#tasks/plan/second/main"), "the overview links to the second-track main plan");
+
+  const grace = walk(planTalk({ ...ui, task: "plan:second/grace" }, v));
+  assert.ok(grace.some((n) => n.textContent === "Grace track"), "the second-track IDE plan is shown");
+  assert.ok(grace.some((n) => n.textContent === "Grace phase"));
+  assert.equal(grace.some((n) => n.textContent === "There is no such plan"), false);
+  assert.ok(walk(head({ ...ui, task: "plan:second/grace" }, v)).some((n) => n.nodeName === "H1" && n.textContent === "Grace"));
+
+  const trackMain = walk(planTalk({ ...ui, task: "plan:second/main" }, v));
+  assert.ok(trackMain.some((n) => n.textContent === "SkyWake 2.0"));
+  assert.equal(trackMain.some((n) => n.textContent === "There is no such plan"), false);
+
+  const ada = walk(planTalk({ ...ui, task: "plan:ada" }, v));
+  assert.ok(ada.some((n) => n.textContent === "Ada main"), "legacy #tasks/plan/<ide> still opens the main-track plan");
+  const missing = walk(planTalk({ ...ui, task: "plan:second" }, v));
+  assert.ok(missing.some((n) => n.textContent === "There is no such plan"), "a bare track name does not silently fall back to the main track");
+});
+
+// ── IM-03 p3: Tier 1 human Ship-or-Review card ───────────────────────────────
+
+test("IM-03 p3: Tier 1 green delivery shows Tested & working Ship-or-Review buttons; Tier 2 keeps Approve", (t) => {
+  domStub();
+  const { give, begin, say, deliver, view, headSha } = start(t);
+  const a = give("ada", "TIER-1", "Build the page");
+  begin("ada", "TIER-1");
+  say("ada", "TIER-1 delivered for review", {
+    type: "review_request",
+    receiver: "human",
+    metadata: { taskId: "TIER-1", assignmentId: a.assignmentId, sha: headSha, commit: headSha, tests: { command: "node --test", result: "passed" }, receipts: true, reviewTier: "tier1", tier0: { passed: true } },
+  });
+  const card = view().asks.find((x) => x.kind === "review" && x.taskId === "TIER-1");
+  assert.ok(card, "the human gets the Tier 1 review duty");
+  assert.match(card.title, /tested and working/i);
+  assert.match(card.text, /Tier 0 passed/i);
+  assert.deepEqual(card.options.map((o) => [o.label, o.act]), [
+    ["Ship as-is", "approve"],
+    ["Ask for a code review", "code-review"],
+    ["Ask for changes", "changes"],
+  ]);
+
+  give("ada", "TIER-2", "Another page");
+  begin("ada", "TIER-2");
+  deliver("ada", "TIER-2", headSha, "The second page is ready.");
+  assert.equal(view().asks.some((x) => x.kind === "review" && x.taskId === "TIER-2"), false, "Tier 2 stays with the independent IDE reviewer, not the human Ship-or-Review card");
+});

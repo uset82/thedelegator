@@ -312,3 +312,23 @@ test("CM-10: project image thumbnails are fixed 40x40 and the + menu speaks plai
   assert.ok(src.includes("Pick files or folders from this project"), "Files & folders subtitle is plain words");
   assert.ok(src.includes("What your IDEs can use here. You can only look at this list."), "Plugins subtitle is plain words");
 });
+
+test("IM-03: second-track plan links, Plugins list focus, file picker states, and Tier 1 ship buttons", () => {
+  const src = text("chat.js");
+  const screens = text("chat-screens.js");
+  const view = readFileSync(join(UI, "..", "..", "lib", "chat-view.mjs"), "utf8");
+
+  assert.match(screens, /#tasks\/plan\/\$\{track\}\/\$\{id\}/, "track-aware plan hrefs");
+  assert.match(view, /reviewTier === "tier1" && meta\.tier0\?\.passed === true/, "Tier 1 is recognized from delivery proof");
+  assert.match(view, /"Ship as-is"/);
+  assert.match(view, /"Ask for a code review"/);
+  assert.match(view, /"Ask for changes"/);
+  assert.match(src, /"code-review"/, "Ask for a code review has an action");
+  assert.match(src, /over\.kind === "plugins" \? "list"/, "plugins panel is a list, not a listbox");
+  assert.match(src, /role: "listitem", tabindex: "0"/, "plugin rows are focusable list items");
+  assert.match(src, /querySelector\("\.plugin-row"\)\?\.focus\(\)/, "opening plugins moves focus into the panel");
+  assert.match(src, /over\.loading/, "file picker tracks loading");
+  assert.match(src, /over\.error/, "file picker tracks API errors");
+  assert.match(src, /Looking for project/, "loading hint is shown");
+  assert.match(src, /could not be read/, "API error is honest, not 'no match'");
+});

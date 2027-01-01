@@ -140,10 +140,30 @@ function found(ui, v) {
 
 const GROUPS = [["you", "Needs you"], ["open", "Open"], ["done", "Done"]];
 
-const planHref = (id) => `#tasks/plan/${id}`;
-const planKey = (id) => `plan:${id}`;
+const planHref = (id, track = "main") => (track && track !== "main" ? `#tasks/plan/${track}/${id}` : `#tasks/plan/${id}`);
+const planKey = (id, track = "main") => (track && track !== "main" ? `plan:${track}/${id}` : `plan:${id}`);
 const matches = (words, text) => words.every((w) => text.toLowerCase().includes(w));
 const folderOpen = (ui, id) => !ui.shut?.has(id);
+
+/** Resolve `#tasks/plan/<ide>` on the main track, or `#tasks/plan/<track>/<ide>` on a parallel track. */
+export function planOf(task, v) {
+  const id = String(task ?? "").startsWith("plan:") ? String(task).slice(5) : "";
+  if (!id) return null;
+  const plans = v?.plans ?? {};
+  const [head, ...rest] = id.split("/");
+  if (rest.length) {
+    const track = head;
+    const wanted = rest.join("/");
+    const row = (plans.tracks ?? []).find((t) => (t.id ?? t.track) === track);
+    if (!row) return null;
+    if (wanted === "main" || wanted === "plan") return { plan: row.main, heading: "Track main plan", track, id: wanted };
+    const member = (row.members ?? []).find((m) => (m.id ?? m.who) === wanted);
+    return member ? { plan: member, heading: member.show ?? wanted, track, id: wanted } : null;
+  }
+  if (head === "main") return plans.main ? { plan: plans.main, heading: "Main Task", track: "main", id: "main" } : null;
+  const member = (plans.members ?? []).find((m) => (m.id ?? m.who) === head);
+  return member ? { plan: member, heading: member.show ?? head, track: "main", id: head } : null;
+}
 
 function planRow(ui, v, plan, hrefId) {
   const who = plan.who ? v.people[plan.who] : { show: "Main Task" };
@@ -307,6 +327,7 @@ function onePlan(ui, v, plan, heading, { track = null, forecast = null } = {}) {
     "section",
     { class: "plan-card", key: plan.id, ...(Object.keys(data).length ? { data } : {}) },
     h("h2", null, heading, model && h("span", { class: "badge" }, model), done),
+    onTrack && h("a", { class: "plan-open", href: planHref(plan.id ?? plan.who ?? "main", onTrack), "aria-label": `Open ${heading}` }, "Open"),
     plan.title && h("p", { class: "plan-title" }, plan.title),
     detail && prompt && detail !== prompt && h("p", { class: "plan-detail" }, plan.detail),
     plan.id === "main" && !onTrack && v.plans?.forecast && thermometerCard(ui, v),
@@ -522,10 +543,9 @@ export function planTalk(ui, v, { overview = false } = {}) {
     const shown = workingPlans(ui, plans);
     return h("div", { class: "plans", key: "plans" }, onePlan(ui, v, plans.main, "Main Task"), parallelTracks(v), ...trackPlans(ui, v), h("h2", { class: "plans-each" }, "IDE / Model Tasks"), shown.toggle, ...(shown.members.length ? shown.members.map((p) => onePlan(ui, v, p, p.show)) : [h("p", { class: "hint" }, "Add the IDEs on the Team screen. Then the delegator writes a plan for each one.")]), v.tasks.length > 0 && h("button", { type: "button", class: "button only-narrow", act: "menu" }, "Show the tasks"));
   }
-  const id = ui.task.slice(5);
-  const plan = id === "main" ? plans.main : plans.members.find((p) => p.id === id);
-  if (!plan) return h("div", { class: "nothing", key: "no-plan" }, h("h2", null, "There is no such plan"), h("p", null, "Pick the main plan or one IDE."));
-  return h("div", { class: "plans", key: planKey(id) }, onePlan(ui, v, plan, id === "main" ? "Main Task" : plan.show));
+  const found = planOf(ui.task, v);
+  if (!found) return h("div", { class: "nothing", key: "no-plan" }, h("h2", null, "There is no such plan"), h("p", null, "Pick the main plan or one IDE."));
+  return h("div", { class: "plans", key: planKey(found.id, found.track) }, onePlan(ui, v, found.plan, found.heading, { track: found.track === "main" ? null : found.track }));
 }
 
 // ── the list of Details ──────────────────────────────────────────────────────
@@ -770,9 +790,9 @@ export const lookButton = (ui) => h("button", { type: "button", class: "icon-but
 export function head(ui, v) {
   if (ui.section === "tasks") {
     if (ui.task?.startsWith("plan:")) {
-      const id = ui.task.slice(5);
-      const plan = id === "main" ? v.plans?.main : v.plans?.members.find((p) => p.id === id);
-      return [menuButton(), id !== "main" && plan?.who ? face(v.people[plan.who]) : h("span", { class: "face plain" }, icon("checklist")), h("h1", null, id === "main" ? "Main Task" : (plan?.show ?? "Plan")), h("span", { class: "sub", title: plan?.title }, plan?.title ?? ""), lookButton(ui)];
+      const found = planOf(ui.task, v);
+      const plan = found?.plan;
+      return [menuButton(), found?.id !== "main" && plan?.who ? face(v.people[plan.who]) : h("span", { class: "face plain" }, icon("checklist")), h("h1", null, found?.heading ?? "Plan"), h("span", { class: "sub", title: plan?.title }, plan?.title ?? ""), lookButton(ui)];
     }
     const task = v.tasks.find((t) => t.id === ui.task);
     if (!task) return [menuButton(), h("h1", null, "Tasks"), h("span", { class: "sub" }, v.plans?.main?.title ?? ""), lookButton(ui)];

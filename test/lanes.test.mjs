@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   globToRegExp,
+  matches,
   ownerOf,
   everyoneMayWrite,
   reservedSlotOwner,
@@ -219,4 +220,13 @@ test("leaseIdleFilesForTask writes one shared allowance store and only leases id
 
   // Expired leases are ignored.
   assert.equal(allowedNow(ctx, "codex", Date.parse(first.allowance.until) + 1).length, 0);
+});
+
+test("IM-03: Windows lane matching ignores case in globs and paths", () => {
+  assert.ok(globToRegExp("Lib/UI/*.mjs", true).test("lib/ui/chat.mjs"));
+  assert.ok(globToRegExp("lib/ui/*.mjs", true).test("LIB/UI/CHAT.MJS"));
+  assert.equal(globToRegExp("lib/ui/*.mjs", false).test("LIB/UI/CHAT.MJS"), false, "case-sensitive stays available");
+  assert.equal(matches("LIB/LANES.MJS", ["lib/lanes.mjs"]), process.platform === "win32");
+  const manifest = { agents: { workbuddy: { owns: ["lib/lanes.mjs"] } } };
+  assert.equal(ownerOf("LIB/LANES.MJS", manifest)?.agent, process.platform === "win32" ? "workbuddy" : null);
 });

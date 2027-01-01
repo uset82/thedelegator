@@ -132,6 +132,11 @@ async function act(path, body, { done = null, at = null } = {}) {
 // ── drawing ──────────────────────────────────────────────────────────────────
 
 const REVIEW = [{ label: "Approve", act: "approve" }, { label: "Ask for changes", act: "changes" }];
+const TIER1_REVIEW = [
+  { label: "Ship as-is", act: "approve" },
+  { label: "Ask for a code review", act: "code-review" },
+  { label: "Ask for changes", act: "changes" },
+];
 
 /** The cards for where you are. A review you take over comes first. */
 function asksHere() {
@@ -139,7 +144,8 @@ function asksHere() {
   const item = ui.review && !mine.some((a) => a.id === ui.review) ? v.items.find((i) => i.id === ui.review && i.delivery?.state === "waiting") : null;
   if (!item) return mine;
   const who = v.people[item.by];
-  return [{ id: item.id, kind: "review", from: item.by, show: who.show, ide: who.ide, taskId: item.taskId, title: `You review ${item.taskId}, by ${who.show}`, text: "Is it good, or should something change?", options: REVIEW, hint: null }, ...mine];
+  const tier1 = Boolean(item.delivery?.tier1);
+  return [{ id: item.id, kind: "review", from: item.by, show: who.show, ide: who.ide, taskId: item.taskId, commit: item.delivery?.commit ?? null, tier: tier1 ? "tier1" : "tier2", title: tier1 ? `${who.show} is tested and working` : `You review ${item.taskId}, by ${who.show}`, text: tier1 ? "Tier 0 passed on the delivered SHA. Ship as-is, ask for a code review, or ask for changes." : "Is it good, or should something change?", options: tier1 ? TIER1_REVIEW : REVIEW, hint: null }, ...mine];
 }
 
 /** The card you are looking at. The box answers this one, unless you are writing something else. */
@@ -329,11 +335,12 @@ function tellYou(next) {
 const draftKey = () => (ui.section === "tasks" ? `task:${ui.task}` : ui.chat);
 
 function goWhere() {
-  const [section = "", what = "", message = ""] = decodeURIComponent(location.hash.slice(1)).split("/");
+  const [section = "", what = "", ...rest] = decodeURIComponent(location.hash.slice(1)).split("/");
+  const message = rest[0] ?? "";
   const before = `${ui.section}/${ui.section === "tasks" ? ui.task : ui.chat}`;
   ui.drafts.set(draftKey(), text.value);
   ui.section = ["home", "tasks", "team", "settings"].includes(section) ? section : "chats";
-  ui.task = section === "tasks" ? (what === "plan" && message ? `plan:${message}` : what || null) : null;
+  ui.task = section === "tasks" ? (what === "plan" && rest.length ? `plan:${rest.join("/")}` : what || null) : null;
   if (ui.section === "chats") ui.chat = what === "human" ? "everyone" : what || "everyone";
   ui.goTo = section === "chat" && message ? message : null;
   // In a narrow window the tasks are in the menu, so it stays until you pick one.
@@ -356,10 +363,10 @@ function goWhere() {
 
 // ── the list over the box: names, files, what the + does ─────────────────────
 
-const over = { kind: null, from: 0, hits: [], at: 0 };
+const over = { kind: null, from: 0, hits: [], at: 0, loading: false, error: null };
 
 function closeOver() {
-  over.kind = null;
+  Object.assign(over, { kind: null, loading: false, error: null });
   $("over").hidden = true;
   $("plus").setAttribute("aria-expanded", "false");
   text.removeAttribute("aria-activedescendant");
@@ -373,7 +380,9 @@ function drawOver() {
   el.hidden = !over.kind;
   if (!over.kind) return;
   const option = (n, act, data, ...inside) => h("button", { type: "button", class: "row", id: `over-${n}`, role: over.kind === "plus" ? "menuitem" : "option", "aria-selected": over.kind === "plus" ? null : String(n === over.at), tabindex: over.kind === "plus" ? null : "-1", act, data, key: `${over.kind}-${data?.name ?? data?.file ?? n}` }, inside);
-  el.setAttribute("role", over.kind === "plus" ? "menu" : "listbox");
+  el.setAttribute("role", over.kind === "plus" ? "menu" : over.kind === "plugins" ? "list" : "listbox");
+  if (over.kind === "plugins") el.setAttribute("tabindex", "-1");
+  else el.removeAttribute("tabindex");
   el.setAttribute("aria-label", { plus: "Add to the message", names: "Who", files: "Files", images: "Project images", plugins: "Plugins and tools" }[over.kind]);
   if (over.kind === "names") fill(el, over.hits.map((p, n) => option(n, "take-name", { name: p.show }, faceOf(p.name), h("span", { class: "row-name" }, p.name === "all" ? "Everyone" : p.show), h("small", null, p.name === "all" ? "each one answers" : p.name === "human" ? (v.human?.role || "You") : (v.team.members.find((m) => m.name === p.name)?.role ?? "")))));
   if (over.kind === "plus") {
@@ -404,14 +413,16 @@ function drawOver() {
           : icon(folder ? "folder" : "file");
         return option(n, "take-attachment", { file: path, at: n }, pic, h("span", { class: "row-name" }, label));
       }),
-      over.asked && !over.hits.length && h("p", { class: "hint", key: "no-file" }, pictures ? "No image is called that." : "No file or folder is called that."),
+      over.loading && h("p", { class: "hint", key: "file-loading" }, pictures ? "Looking for project images…" : "Looking for project files…"),
+      over.error && h("p", { class: "hint is-stopped", key: "file-error" }, over.error),
+      over.asked && !over.loading && !over.error && !over.hits.length && h("p", { class: "hint", key: "no-file" }, pictures ? "No image is called that." : "No file or folder is called that."),
     ]);
   }
   if (over.kind === "plugins") {
     const list = Array.isArray(v?.plugins) ? v.plugins : Object.entries(v?.plugins ?? {}).map(([name, caps]) => ({ name, caps }));
     fill(el, [
       h("p", { class: "hint", key: "plugins-note" }, "What your IDEs can use here. You can only look at this list."),
-      ...list.map((p) => h("div", { class: "row plugin-row", key: `plugin-${p.name}` }, faceOf(p.name), h("span", { class: "row-name" }, p.show ?? v.people[p.name]?.show ?? p.name), h("small", null, (p.caps ?? []).join(", ")))),
+      ...list.map((p) => h("div", { class: "row plugin-row", role: "listitem", tabindex: "0", key: `plugin-${p.name}` }, faceOf(p.name), h("span", { class: "row-name" }, p.show ?? v.people[p.name]?.show ?? p.name), h("small", null, (p.caps ?? []).join(", ")))),
     ]);
   }
   if (over.kind === "names") text.setAttribute("aria-activedescendant", `over-${over.at}`);
@@ -435,12 +446,19 @@ function lookForName() {
 let fileTimer = null;
 function lookForFiles(words, kind = "all") {
   clearTimeout(fileTimer);
+  Object.assign(over, { loading: true, error: null });
+  drawOver();
   fileTimer = setTimeout(async () => {
-    const got = await hub(`/api/chat/files?kind=${kind}&q=${encodeURIComponent(words)}`).catch(() => ({ items: [], files: [] }));
+    const got = await hub(`/api/chat/files?kind=${kind}&q=${encodeURIComponent(words)}`).catch(() => null);
     if (over.kind !== "files" && over.kind !== "images") return;
+    if (!got) {
+      Object.assign(over, { loading: false, error: "Project files could not be read. Try again.", hits: [], asked: false, at: 0 });
+      drawOver();
+      return;
+    }
     const hits = Array.isArray(got.items) ? got.items : (got.files ?? []).map((path) => ({ path, name: String(path).split("/").at(-1) ?? path, kind: "file", previewUrl: null }));
     const taken = new Set(ui.attachments.map((a) => a.path));
-    Object.assign(over, { hits: hits.filter((f) => !taken.has(f.path ?? f)), asked: true, at: 0 });
+    Object.assign(over, { hits: hits.filter((f) => !taken.has(f.path ?? f)), asked: true, loading: false, error: null, at: 0 });
     drawOver();
   }, 120);
 }
@@ -532,6 +550,11 @@ const ACTS = {
     if (o.act === "keep") act("/api/chat/cancel", { id: a.id }, { at: "box" });
     if (o.act === "go-on") act("/api/chat/release", { case: a.case, text: words }, { at: "box" }).then((ok) => ok && words && ((text.value = ""), again()));
     if (o.act === "approve") act("/api/chat/decide", { id: a.id, accept: true }, { at: "box" }).then((ok) => ok && (ui.review = null));
+    if (o.act === "code-review") {
+      const who = v.team.reviewer ?? v.team.leads ?? v.team.backup ?? null;
+      const what = `${a.taskId ?? "this delivery"}${a.commit ? ` on ${a.commit}` : ""}`;
+      act("/api/chat", { text: `Please review ${what} before shipping.`, chat: a.chat ?? "everyone", ...(who ? { to: [who] } : {}), ...(a.id ? { replyTo: a.id } : {}) }, { at: "box", done: who ? `Asked ${v.people[who]?.show ?? who} to review the code` : "Asked for a code review" });
+    }
     if (o.act === "changes") {
       ui.mode = { how: "changes", id: a.id, who: a.from, taskId: a.taskId };
       again();
@@ -610,7 +633,7 @@ const ACTS = {
     text.focus();
   },
   "name-file"() {
-    Object.assign(over, { kind: "files", hits: [], asked: false, at: 0 });
+    Object.assign(over, { kind: "files", hits: [], asked: false, loading: true, error: null, at: 0 });
     drawOver();
     $("file-words").focus();
     lookForFiles("", "all");
@@ -622,13 +645,13 @@ const ACTS = {
     text.focus();
   },
   "pick-files"() {
-    Object.assign(over, { kind: "files", hits: [], asked: false, at: 0 });
+    Object.assign(over, { kind: "files", hits: [], asked: false, loading: true, error: null, at: 0 });
     drawOver();
     $("file-words").focus();
     lookForFiles("", "all");
   },
   "pick-images"() {
-    Object.assign(over, { kind: "images", hits: [], asked: false, at: 0 });
+    Object.assign(over, { kind: "images", hits: [], asked: false, loading: true, error: null, at: 0 });
     drawOver();
     $("file-words").focus();
     lookForFiles("", "image");
@@ -636,7 +659,7 @@ const ACTS = {
   "show-plugins"() {
     over.kind = "plugins";
     drawOver();
-    $("over").querySelector("button")?.focus();
+    $("over").querySelector(".plugin-row")?.focus();
   },
   "take-name": ({ name }) => takeName(name),
   "take-file"({ file }) {
