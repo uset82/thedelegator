@@ -104,3 +104,46 @@ test("whatever the user does meanwhile, no text of theirs is deleted, and no res
   const sum = (what) => all.reduce((n, s) => n + s.count[what], 0);
   assert.ok(sum("sent") > 40 && sum("cleared") > 40 && sum("drafts") > 200, `enough happened: ${sum("sent")} sent, ${sum("cleared")} times emptied, ${sum("drafts")} drafts left alone`);
 });
+
+// DeepSeek's box on 1 January 2027: four wakes were cut short while the user worked, and the second line went into the
+// middle of the first, where the narrow box broke it. Four letters were lost. Nobody could wake DeepSeek any more.
+const FIRST = '[TheDelegator] Wake up opencode: resume IM-02 (start IM-02). Call delegator_next with agent "opencode" and handle your next step.';
+const upTo = (words) => FIRST.slice(0, FIRST.indexOf(words));
+const MIXED = `${upTo('"opencode"')}${upTo("ent ")}${FIRST.slice(FIRST.indexOf('"opencode"'))}${FIRST.slice(FIRST.indexOf('"opencode"'))}`;
+
+/** A wake that is cut off by the user's pause and leaves `mess` in the box, and a second one that nobody disturbs. */
+async function twoWakes(mess, { later = mess } = {}) {
+  const box = control("field", "Ask anything...");
+  const win = windowWith("OpenCode", "OpenCode", [box, control("button", "Send", { place: [745, 605, 30, 30] })]);
+  let typed = 0;
+  let busy = true;
+  const answer = (job) => {
+    if (job.mode !== "step" || job.do !== "type" || !busy) return null;
+    if (job.text && !typed++) box.value = mess;
+    return { ok: false, reason: "user_active", detail: "", letters: job.text.length, way: null };
+  };
+  const world = desktop([win], { answer });
+  const ctx = team(world);
+  const first = await skywakeFly(ctx, { agent: "opencode", ide: "opencode", text: FIRST });
+  assert.equal(first.reason, "user_active");
+  [busy, box.value] = [false, later];
+  return { second: await skywakeFly(ctx, { agent: "opencode", ide: "opencode", text: FIRST }), world, box };
+}
+
+test("two lines of ours in each other are ours: one clean line takes their place", async () => {
+  const { second, world, box } = await twoWakes(MIXED);
+  assert.equal(second.reason ?? null, null, second.detail);
+  assert.deepEqual(world.sent, [FIRST]);
+  assert.equal(box.value, "");
+  assert.ok(MIXED.length > FIRST.length && !MIXED.includes(FIRST));
+});
+
+test("one word of the user beside them, or only a beginning of our line, and the box is theirs", async () => {
+  const theirs = [`${MIXED} please`, `${MIXED} ${FIRST.slice(0, 40)}`, `please ${MIXED}`, MIXED.replace("IM-02 (start", "IM-03 (start"), MIXED.replace(" and handle", " and don't handle"), `${upTo('"opencode"')}${FIRST.slice(0, 9)}`, FIRST.slice(0, 40), `${FIRST.slice(0, 40)} ${FIRST.slice(60, 70)}`, FIRST.slice(FIRST.indexOf("Call"))];
+  for (const later of theirs) {
+    const { second, world, box } = await twoWakes(MIXED, { later });
+    assert.equal(second.reason, "draft_waiting", later);
+    assert.deepEqual(world.sent, []);
+    assert.equal(box.value, later, "nobody touched it");
+  }
+});
