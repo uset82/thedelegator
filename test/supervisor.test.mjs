@@ -2378,7 +2378,7 @@ test("SW20-19: changes requested wake the idle builder once, and its line names 
 });
 
 test("SW20-19: every kind of owed work wakes an idle IDE; plan kinds and closeout do not", async (t) => {
-  const owed = ["rework", "answer", "review", "start", "work", "fix", "answered"];
+  const owed = ["rework", "answer", "review", "start", "work", "fix", "answered", "propose"];
   const notYet = ["continue", "plans", "closeout"];
   // A new kind of step in obligations.mjs has to be put here or explained in supervisor.mjs.
   const source = readFileSync(join(HERE, "..", "lib", "obligations.mjs"), "utf8");
@@ -2413,6 +2413,7 @@ test("SW20-19: every kind of owed work wakes an idle IDE; plan kinds and closeou
       p.clock.minutes(1);
       p.say("human", "Blue.", { replyTo: asked.id });
     },
+    propose: (p) => { p.say("human", "@ada propose a plan first", { askFirst: true }); },
   };
   for (const kind of owed) {
     const p = team(t, { repo: true, agents: { ada: { ide: "workbuddy" } } });
@@ -3127,4 +3128,134 @@ test("UP19-01: chat:'human' messages directed to an IDE remain wake-eligible and
   assert.ok(outMsg, "lead receives out notice");
   assert.match(outMsg.content, /second human-room check/);
   assert.doesNotMatch(outMsg.content, /secret private token discussion/, "private 1-on-1 IDE chat still never leaks");
+});
+
+test("CM-01: askFirst locks judgeEdit, judgeCommit, and checkAgentScope even when supervision is off or paused, and unlocks upon human approval", async (t) => {
+  const { judgeEdit } = await import("../lib/edit-rules.mjs");
+  const { judgeCommit } = await import("../lib/commit-rules.mjs");
+  const { checkAgentScope } = await import("../lib/verifier.mjs");
+  const { switchControl } = await import("../lib/guidance.mjs");
+
+  const p = team(t, {
+    repo: true,
+    supervision: { mode: "off" },
+    agents: {
+      ada: { ide: "workbuddy", owns: ["src/**"] },
+      linus: { ide: "claude_code", owns: ["docs/**"] },
+    },
+  });
+  p.write("src/feature.mjs", "export const v = 1;\n");
+  git(p.root, "add", "src/feature.mjs");
+
+  const askMsg = p.bus().publish({
+    sender: "human",
+    receiver: "ada",
+    role: "supervisor",
+    type: "human_input",
+    content: "@ada plan src/feature.mjs changes first",
+    metadata: { chat: "everyone", to: ["ada"], askFirst: true },
+  });
+
+  // Pause control too: askFirst is a direct user hold and must still block!
+  switchControl({ ...p.ctx, manifest: p.manifest(), bus: p.bus() }, { agent: "ada", paused: true });
+
+  const editLocked = judgeEdit({ ...p.ctx, manifest: p.manifest(), agent: "ada", cwd: p.root, paths: ["src/feature.mjs"] });
+  assert.equal(editLocked.ok, false, "judgeEdit blocks while askFirst is unapproved");
+  assert.equal(editLocked.mode, "block", "judgeEdit forces mode:'block' even when supervision.mode is off");
+
+  const commitLocked = judgeCommit({
+    ...p.ctx,
+    manifest: p.manifest(),
+    agent: "ada",
+    cwd: p.root,
+    command: 'git commit -m "sneak" -- src/feature.mjs',
+  });
+  assert.ok(commitLocked, "judgeCommit returns a refusal object");
+  assert.equal(commitLocked.ok, false, "judgeCommit blocks while askFirst is unapproved");
+  assert.equal(commitLocked.mode, "block");
+
+  const scopeLocked = checkAgentScope({
+    agentName: "ada",
+    manifest: p.manifest(),
+    cwd: p.root,
+    repoRoot: p.root,
+    storageDir: p.ctx.storageDir,
+    mode: "staged",
+  });
+  assert.equal(scopeLocked.passed, false, "checkAgentScope --staged fails while askFirst is unapproved");
+  assert.match(scopeLocked.summary, /Ask me first/i);
+
+  // Another IDE without askFirst is unaffected.
+  p.write("docs/notes.md", "# ok\n");
+  const linusEdit = judgeEdit({ ...p.ctx, manifest: p.manifest(), agent: "linus", cwd: p.root, paths: ["docs/notes.md"] });
+  assert.equal(linusEdit.ok, true);
+
+  // Once the human approves askFirst, all three gates unlock immediately.
+  p.bus().publish({
+    sender: "human",
+    receiver: "ada",
+    role: "supervisor",
+    type: "human_input",
+    content: "Yes, go ahead.",
+    metadata: { chat: "everyone", to: ["ada"], approvedAskFirst: askMsg.id },
+  });
+
+  assert.equal(judgeEdit({ ...p.ctx, manifest: p.manifest(), agent: "ada", cwd: p.root, paths: ["src/feature.mjs"] }).ok, true);
+  assert.equal(
+    judgeCommit({ ...p.ctx, manifest: p.manifest(), agent: "ada", cwd: p.root, command: 'git commit -m "ok" -- src/feature.mjs' }),
+    null,
+  );
+  const scopeUnlocked = checkAgentScope({
+    agentName: "ada",
+    manifest: p.manifest(),
+    cwd: p.root,
+    repoRoot: p.root,
+    storageDir: p.ctx.storageDir,
+    mode: "staged",
+  });
+  assert.equal(scopeUnlocked.passed, true, scopeUnlocked.summary);
+});
+
+test("CM-01: pulseIdleAgents treats 'propose' as actionable once to write the plan and never wakes while waitingOnUser is true", async (t) => {
+  const { ACTIONABLE_KINDS } = await import("../lib/supervisor.mjs");
+  assert.equal(ACTIONABLE_KINDS.has("propose"), true, "ACTIONABLE_KINDS includes propose");
+
+  const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+  const t0 = Date.now() + 60_000;
+  noteWindow(p.ctx, { agent: "ada", session: "wb-ask", turn: "idle", now: t0 - 30_000 });
+
+  const askMsg = p.bus().publish({
+    sender: "human",
+    receiver: "ada",
+    role: "supervisor",
+    type: "human_input",
+    content: "@ada propose a plan before touching files",
+    metadata: { chat: "everyone", to: ["ada"], askFirst: true },
+  });
+
+  let wakeCalls = 0;
+  const wakeImpl = async () => {
+    wakeCalls += 1;
+    return { ok: true, state: "sent", tier: "skywake", way: "own", pointerFlown: true, detail: "sent" };
+  };
+
+  // Before Ada posts a plan, pulseIdleAgents wakes Ada once so she writes her plan.
+  const first = await pulseIdleAgents({ ...p.now(), now: t0, graceMs: 0, wakeImpl });
+  assert.deepEqual(first.woken.map((w) => w.agent), ["ada"]);
+  assert.equal(wakeCalls, 1);
+
+  // Once Ada posts her plan (waitingOnUser === true), pulseIdleAgents must NOT wake Ada while waiting for the human's yes!
+  p.bus().publish({
+    sender: "ada",
+    receiver: "human",
+    role: "builder",
+    type: "progress_report",
+    content: "Here is my plan: 1) add helper, 2) add tests.",
+    metadata: { chat: "everyone", replyTo: askMsg.id },
+  });
+  noteWindow(p.ctx, { agent: "ada", session: "wb-ask", turn: "idle", now: t0 + 10 * 60_000 });
+
+  const whileWaiting = await pulseIdleAgents({ ...p.now(), now: t0 + 25 * 60_000, graceMs: 0, wakeImpl });
+  assert.deepEqual(whileWaiting.woken, [], "never wakes an IDE while waitingOnUser is true");
+  assert.equal(wakeCalls, 1);
 });

@@ -894,3 +894,179 @@ test("UP19-01: page-only human profile updates via /api/team and /api/team/logo 
   await new Promise((r) => setTimeout(r, 150));
   assert.equal((await get("/logo/human")).status, 404, "page undo clears cached /logo/human persistently");
 });
+
+test("CM-01: /api/chat/files and /api/chat/preview expose git-exact files, folders, and <=5MB raster previews while refusing private, ignored, SVG, HTML, >5MB, and traversal paths", async (t) => {
+  const png1x1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  const { get, project } = await open(t, {
+    repo: true,
+    files: {
+      ".gitignore": "ignored.png\n",
+      "pages/login.html": "<h1>Login</h1>\n",
+      "pages/sub/form.mjs": "export const ok = true;\n",
+      "assets/vector.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>\n",
+      ".env": "API_SECRET=never-expose\n",
+      ".env.example": "API_SECRET=\n",
+    },
+  });
+  const { writeFileSync } = await import("node:fs");
+  mkdirSync(join(project.root, "assets"), { recursive: true });
+  project.write(".gitignore", ".delegator/\nignored.png\n");
+  writeFileSync(join(project.root, "assets", "diagram.png"), png1x1);
+  writeFileSync(join(project.root, "assets", "huge.png"), Buffer.concat([png1x1, Buffer.alloc(5 * 1024 * 1024 + 16, 0)]));
+  writeFileSync(join(project.root, "ignored.png"), png1x1);
+  mkdirSync(join(project.root, ".delegator"), { recursive: true });
+  writeFileSync(join(project.root, ".delegator", "internal.png"), png1x1);
+  git(project.root, "add", "-f", ".env");
+
+  const allRes = await get("/api/chat/files?q=");
+  assert.equal(allRes.status, 200);
+  assert.ok(Array.isArray(allRes.json.files), "keeps legacy files string array");
+  assert.ok(Array.isArray(allRes.json.items), "returns rich items without hashing while typing");
+  const paths = allRes.json.items.map((i) => i.path);
+  assert.equal(paths.includes(".env"), false, "private .env excluded even when tracked");
+  assert.equal(paths.includes("ignored.png"), false, "gitignored file excluded");
+  assert.equal(paths.some((p) => p.startsWith(".delegator")), false, ".delegator/** excluded");
+  assert.equal(paths.includes(".env.example"), true, ".env.example allowed");
+
+  for (const item of allRes.json.items) {
+    assert.equal(item.hash, null, "no sha256 computed while typing in /api/chat/files");
+    assert.equal(item.source, "repo");
+  }
+
+  const folderRes = await get("/api/chat/files?q=pages&kind=folder");
+  assert.equal(folderRes.status, 200);
+  const byPath = Object.fromEntries(folderRes.json.items.map((i) => [i.path, i]));
+  assert.equal(byPath["pages"]?.kind, "folder");
+  assert.equal(byPath["pages"]?.fileCount, 2);
+  assert.equal(byPath["pages"]?.previewUrl, null);
+  assert.equal(byPath["pages/sub"]?.kind, "folder");
+  assert.equal(byPath["pages/sub"]?.fileCount, 1);
+
+  const imgRes = await get("/api/chat/files?q=&kind=image");
+  assert.equal(imgRes.status, 200);
+  const imgByPath = Object.fromEntries(imgRes.json.items.map((i) => [i.path, i]));
+  assert.equal(imgByPath["assets/diagram.png"]?.kind, "image");
+  assert.equal(imgByPath["assets/diagram.png"]?.previewUrl, "/api/chat/preview?path=assets%2Fdiagram.png");
+  assert.equal(imgByPath["assets/huge.png"]?.previewUrl, null, ">5MB raster image has null previewUrl");
+  assert.equal(imgByPath["assets/vector.svg"], undefined, "SVG is never listed as a raster image");
+
+  const okPreview = await get("/api/chat/preview?path=assets%2Fdiagram.png");
+  assert.equal(okPreview.status, 200);
+  assert.equal(okPreview.headers["content-type"], "image/png");
+  assert.equal(okPreview.headers["x-content-type-options"], "nosniff");
+  assert.match(okPreview.headers["content-security-policy"] ?? "", /default-src 'none'/);
+
+  for (const bad of [
+    "assets/vector.svg",
+    "pages/login.html",
+    "assets/huge.png",
+    ".env",
+    "ignored.png",
+    ".delegator/internal.png",
+    "../outside.png",
+    "ASSETS/diagram.png",
+    "assets/diagram.png.",
+  ]) {
+    const res = await get(`/api/chat/preview?path=${encodeURIComponent(bad)}`);
+    assert.notEqual(res.status, 200, `must refuse preview for ${bad}`);
+  }
+});
+
+test("CM-01: single attachment builder hashes files <=25MB, hashes folders by sorted path:size without mtime, refuses non-indexed paths, and grants zero edit rights", async (t) => {
+  const png1x1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  const { you, hub, project, where, said } = await open(t, {
+    repo: true,
+    files: {
+      "pages/login.html": "<h1>Login</h1>\n",
+      "pages/sub/form.mjs": "export const ok = true;\n",
+      ".env": "SECRET=1\n",
+    },
+  });
+  const { writeFileSync, utimesSync } = await import("node:fs");
+  const { judgeEdit } = await import("../lib/edit-rules.mjs");
+  mkdirSync(join(project.root, "assets"), { recursive: true });
+  project.write(".gitignore", ".delegator/\nignored.png\n");
+  writeFileSync(join(project.root, "assets", "diagram.png"), png1x1);
+  writeFileSync(join(project.root, "assets", "over25.bin"), Buffer.alloc(25 * 1024 * 1024 + 16, 0x61));
+
+  const sent1 = await you("/api/chat", {
+    text: "@ada inspect these",
+    files: ["pages", "assets/diagram.png", "assets/over25.bin"],
+  });
+  assert.equal(sent1.status, 200, sent1.text);
+  const att1 = Object.fromEntries((said().metadata.attachments ?? []).map((a) => [a.path, a]));
+  assert.match(att1["pages"].id, /^repo_[0-9a-f]{16}$/);
+  assert.equal(att1["pages"].kind, "folder");
+  assert.equal(att1["pages"].fileCount, 2);
+  assert.match(att1["pages"].hash, /^[0-9a-f]{64}$/);
+  assert.match(att1["assets/diagram.png"].hash, /^[0-9a-f]{64}$/);
+  assert.equal(att1["assets/diagram.png"].previewUrl, "/api/chat/preview?path=assets%2Fdiagram.png");
+  assert.equal(att1["assets/over25.bin"].hash, null, "files >25MB omit sha256 hash");
+
+  // Touching mtime without changing file sizes keeps folder hash identical.
+  const future = new Date(Date.now() + 120_000);
+  utimesSync(join(project.root, "pages", "login.html"), future, future);
+  const sent2 = await you("/api/chat", { text: "@ada check folder again", files: ["pages"] });
+  assert.equal(sent2.status, 200, sent2.text);
+  assert.equal(said().metadata.attachments[0].hash, att1["pages"].hash, "folder hash ignores mtimeMs");
+
+  // Naming a folder/file grants zero edit rights to an IDE outside its lane.
+  const manifest = { ...project.manifest(), supervision: { mode: "block" } };
+  const judged = judgeEdit({
+    ...where,
+    manifest,
+    agent: "grace",
+    paths: ["pages/login.html"],
+  });
+  assert.equal(judged.ok, false, "attaching a folder opens zero lane edit permissions");
+
+  // Non-exact, private, or multi-IDE askFirst calls are refused.
+  assert.equal((await you("/api/chat", { text: "@ada look", files: [".env"] })).status, 400);
+  assert.equal((await you("/api/chat", { text: "@ada look", files: ["PAGES"] })).status, 400);
+  const multiAsk = await you("/api/chat", { text: "@ada @grace plan this", askFirst: true });
+  assert.equal(multiAsk.status, 400);
+  assert.match(multiAsk.json.error, /Ask me first works with one IDE/i);
+  void hub;
+});
+
+test("CM-01: /api/chat/allow and plain-yes reply to plan.id approve askFirst for that IDE alone, while 'yes, but...' keeps the lock", async (t) => {
+  const { you, as, said, project } = await open(t);
+  const { askFirstFor } = await import("../lib/threads.mjs");
+
+  // 1) Plain-yes vs "yes, but..." feedback cycle on /api/chat
+  const askRes = await you("/api/chat", { text: "@ada redesign the header", askFirst: true });
+  assert.equal(askRes.status, 200, askRes.text);
+  const askMsg = said();
+  assert.equal(askMsg.metadata.askFirst, true);
+  assert.equal(askFirstFor(project.messages(), "ada").length, 1);
+
+  const plan1 = as("ada", "Plan v1: update header markup and styles.", { replyTo: askMsg.id });
+  assert.equal(askFirstFor(project.messages(), "ada")[0].waitingOnUser, true);
+
+  const feedback = await you("/api/chat", { text: "Yes, but keep the compact nav height.", replyTo: plan1.id });
+  assert.equal(feedback.status, 200, feedback.text);
+  assert.equal(said().metadata.approvedAskFirst, undefined, "qualified feedback does not approve askFirst");
+  assert.deepEqual(feedback.json.to, ["ada"], "reply to plan.id addresses only that IDE, never the lead");
+  assert.equal(askFirstFor(project.messages(), "ada")[0].waitingOnUser, false, "IDE owes revised plan");
+
+  const plan2 = as("ada", "Plan v2: keep compact nav height and update markup.", { replyTo: said().id });
+  assert.equal(askFirstFor(project.messages(), "ada")[0].plan.id, plan2.id);
+
+  const plainYes = await you("/api/chat", { text: "dale!", replyTo: plan2.id });
+  assert.equal(plainYes.status, 200, plainYes.text);
+  assert.equal(said().metadata.approvedAskFirst, askMsg.id, "plain yes via answerMeans stamps approvedAskFirst");
+  assert.deepEqual(plainYes.json.to, ["ada"]);
+  assert.deepEqual(askFirstFor(project.messages(), "ada"), []);
+
+  // 2) Button "Yes, go ahead" via POST /api/chat/allow { id: plan.id, askFirstId }
+  const askRes2 = await you("/api/chat", { text: "@grace refactor footer", askFirst: true });
+  assert.equal(askRes2.status, 200);
+  const askMsg2 = said();
+  const gracePlan = as("grace", "Footer plan: extract shared links.", { replyTo: askMsg2.id });
+
+  const allowed = await you("/api/chat/allow", { id: gracePlan.id, askFirstId: askMsg2.id });
+  assert.equal(allowed.status, 200, allowed.text);
+  assert.equal(said().metadata.replyTo, gracePlan.id);
+  assert.equal(said().metadata.approvedAskFirst, askMsg2.id);
+  assert.deepEqual(askFirstFor(project.messages(), "grace"), []);
+});
