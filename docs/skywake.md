@@ -225,7 +225,7 @@ export function helper({ env = process.env } = {}) {}
 ```
 ```json
 { "v": 2, "id": 5, "ok": true, "reason": null, "detail": "", "ready": true, "display": "mac", "ways": ["direct", "own", "front"], "missing": [],
-  "of": 45, "calls": [ { "name": "AXUIElementCopyAttributeValue (helper axGet)", "ok": true, "say": "read AXRole \"AXApplication\"" } ] }
+  "of": 46, "calls": [ { "name": "AXUIElementCopyAttributeValue (helper axGet)", "ok": true, "say": "read AXRole \"AXApplication\"" } ] }
 ```
 
 Nobody here has a Mac, so GitHub's has to say which system call goes wrong. Waking never sends this job.
