@@ -32,7 +32,7 @@ function desk(options = {}) {
     el("password", { name: "Password", place: [40, 170, 320, 32], text: "s3cret pw", key: "pw" }),
     el("static", { name: "Hello world", place: [40, 220, 300, 24] }),
   ];
-  const win = world.window({ app: code, title: "Notes", at: [100, 80], size: [1200, 800], children: kids });
+  const win = world.window({ app: code, title: options.title ?? "Notes", at: [100, 80], size: [1200, 800], children: kids });
   const cover = world.window({ app: "Cover", title: "Cover", at: [200, 150], size: [800, 600], children: options.coverKids ?? [] });
   world.setFront(cover.pid);
   const w = `${win.number}.${win.pid}`;
@@ -117,13 +117,15 @@ test("malformed JSON and an unknown mode are failed answers; the next job is sti
 test("the pretend Mac is strict: unknown names throw, raw void* is not an object, malloc is raw bytes", () => {
   const world = createMac();
   assert.throws(() => runScript(world, "$.NoSuchThing()", []), /Unknown pretend macOS symbol: \$\.NoSuchThing/);
-  assert.throws(() => runScript(world, "ObjC.bindFunction('NoSuchNative', ['void *', []])()", []), /Unknown pretend macOS function: NoSuchNative/);
+  assert.throws(() => runScript(world, "ObjC.bindFunction('NoSuchNative', ['void *', []]); $.NoSuchNative()", []), /Unknown pretend macOS function: NoSuchNative/);
   const probe = runScript(world, `
     ObjC.import("stdlib");
-    const raw = ObjC.bindFunction("CGWindowListCopyWindowInfo", ["void *", ["unsigned int", "unsigned int"]])(0, 0);
+    const boundReturn = ObjC.bindFunction("CGWindowListCopyWindowInfo", ["void *", ["unsigned int", "unsigned int"]]);
+    const raw = $.CGWindowListCopyWindowInfo(0, 0);
     let rawError = null;
     try { ObjC.deepUnwrap(raw); } catch (e) { rawError = e.message; }
-    const asId = ObjC.bindFunction("CGWindowListCopyWindowInfo", ["id", ["unsigned int", "unsigned int"]])(0, 0);
+    ObjC.bindFunction("CGWindowListCopyWindowInfo", ["id", ["unsigned int", "unsigned int"]]);
+    const asId = $.CGWindowListCopyWindowInfo(0, 0);
     const idList = ObjC.deepUnwrap(asId);
     const cast = ObjC.castRefToObject(raw);
     const castList = ObjC.deepUnwrap(cast);
@@ -132,9 +134,10 @@ test("the pretend Mac is strict: unknown names throw, raw void* is not an object
     let memError = null;
     try { ObjC.unwrap(mem); } catch (e) { memError = e.message; }
     $.free(mem);
-    module.exports = { rawError, idCount: idList.length, castCount: castList.length, byte, memError };
+    module.exports = { boundReturn: boundReturn === undefined, rawError, idCount: idList.length, castCount: castList.length, byte, memError };
   `, []);
   const p = probe.exports;
+  assert.equal(p.boundReturn, true, "ObjC.bindFunction returns undefined, as on a real Mac");
   assert.match(p.rawError, /void \* pointer is not an ObjC object/);
   assert.equal(p.idCount, 0);
   assert.equal(p.castCount, 0);
@@ -1956,4 +1959,92 @@ test("stdlib: the helper imports stdlib for key events, and a Mac that refuses i
   assert.match(refused.detail, /stdlib|malloc|key/i, refused.detail);
   assert.doesNotMatch(refused.detail, /TypeError/, refused.detail);
   assert.equal(noStd.win.children[0].text, "", "nothing was typed");
+});
+
+// SW20-53: a status job with calls: true names every system call the helper relies on,
+// one line each, and goes on after an error. "compare: " lines are the alternatives that
+// were measured (both spellings of a binding, other Ref types, the bridge's own typing);
+// every other line is something the helper needs and must be right.
+test("status with calls: true tries every system call on its own; the helper's own calls are all right in the pretend Mac", () => {
+  const { world } = desk({
+    title: "SkyWake Mac test target",
+    kids: [
+      el("field", { name: "Ask anything", hint: "Ask anything", place: [40, 80, 320, 32], key: "note" }),
+      el("button", { name: "Send", place: [380, 80, 90, 32], key: "send" }),
+    ],
+  });
+  const res = run(world, [{ mode: "status", calls: true }, { mode: "status" }]);
+  const status = res.answers[0];
+  assert.equal(status.ok, true, JSON.stringify(status) + " " + res.stderr);
+  assert.equal(status.display, "mac");
+  assert.equal(status.ready, true);
+  assert.ok(Array.isArray(status.calls), "calls is a list: " + JSON.stringify(status.calls)?.slice(0, 120));
+  assert.ok(status.calls.length >= 40, "one line per call: " + status.calls.length);
+  for (const line of status.calls) {
+    assert.equal(typeof line.name, "string", JSON.stringify(line));
+    assert.equal(typeof line.ok, "boolean", JSON.stringify(line));
+    assert.equal(typeof line.say, "string", JSON.stringify(line));
+    assert.ok(line.name.length > 0 && line.name.length < 120, JSON.stringify(line));
+    assert.ok(line.say.length > 0 && line.say.length < 600, JSON.stringify(line));
+  }
+  for (const required of [
+    "IsSecureEventInputEnabled",
+    "CGEventSourceSecondsSinceLastEventType",
+    "CGEventSourceFlagsState",
+    "CGWindowListCopyWindowInfo (helper rawWindows)",
+    "CGSessionCopyCurrentDictionary (helper sessionLocked)",
+    "AXUIElementCopyAttributeValue (helper axGet)",
+    "AXUIElementCopyMultipleAttributeValues (helper axGetMany)",
+    "test window: open (openWindowContext)",
+    "test window: AXTitle",
+    "test window: AXRole",
+    "test window: AXChildren",
+    "test window: AXPosition + AXSize (helper axPoint, axSize)",
+    "AXValueCreate + AXValueGetValue (CGPoint)",
+    "AXValueCreate + AXValueGetValue (CGSize)",
+    "AXValueCreate + AXValueGetValue (CFRange)",
+    "test window: field value (AXValue)",
+    "test window: setting a value (AXValue)",
+    "test window: button actions (helper axActions, axPerform)",
+    "AXWindows + CFArray + CFRetain + CFEqual",
+    'GetFrontProcess + GetProcessPID (Ref("unsigned long"), Ref("int"))',
+    "frontmostPid (helper)",
+    "$.malloc bytes + poll",
+    "CGEventKeyboardSetUnicodeString + GetUnicodeString",
+  ]) {
+    assert.ok(status.calls.some((line) => line.name === required), "the probe has a line for " + required);
+  }
+  for (const wanted of [
+    "compare: functions the bridge exposed before binding",
+    'compare: CGWindowListCopyWindowInfo bound "id"',
+    'compare: CGWindowListCopyWindowInfo bound "void *"',
+    "compare: CGWindowListCopyWindowInfo native bridge",
+    'compare: CGSessionCopyCurrentDictionary bound "id"',
+    'compare: CGSessionCopyCurrentDictionary bound "void *"',
+    "compare: CGSessionCopyCurrentDictionary native bridge",
+    'compare: castRefToObject on a bound "void *" result',
+    'compare: NULL from a bound "void *" function',
+    "compare: AXUIElementCopyAttributeValue out Ref()",
+    'compare: AXUIElementCopyAttributeValue out Ref("id *")',
+    'compare: AXUIElementCopyAttributeValue out Ref("void *")',
+    'compare: AXUIElementCopyAttributeValue out arg "id *", Ref("id *")',
+    'compare: AXUIElementCopyAttributeValue out arg "id *", Ref()',
+    "compare: AXUIElementCopyAttributeValue native bridge",
+    'compare: AXUIElementCopyMultipleAttributeValues out Ref("void *")',
+    'compare: AXUIElementCopyActionNames out Ref("id *")',
+    "compare: AXUIElementGetPid out Ref()",
+    "compare: GetFrontProcess + GetProcessPID (Ref(), Ref())",
+  ]) {
+    assert.ok(status.calls.some((line) => line.name === wanted), "the probe compares " + wanted);
+  }
+  const wrongNeeded = status.calls.filter((line) => !line.ok && !line.name.startsWith("compare: "));
+  assert.deepEqual(wrongNeeded.map((line) => `${line.name}: ${line.say}`), [], "every call the helper needs is right");
+  for (const line of status.calls.filter((one) => one.name.startsWith("compare: "))) {
+    assert.equal(line.ok, true, `${line.name} works in the pretend Mac: ${line.say}`);
+  }
+  const says = status.calls.map((line) => line.say).join(" ");
+  assert.match(says, /SkyWake Mac test target/, "the probe read the test program's own window");
+  assert.equal(res.answers[1].calls, undefined, "a plain status job has no calls list");
+  assert.equal(res.answers[1].ok, true);
+  assert.equal(res.answers[1].display, "mac");
 });

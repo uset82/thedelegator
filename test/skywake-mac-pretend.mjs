@@ -238,6 +238,8 @@ export function createMac(options = {}) {
     fronts: [],
     // Functions this Mac doesn't have, such as GetFrontProcess one day.
     missing: new Set(options.missing ?? []),
+    // Functions bound with ObjC.bindFunction; real JXA hangs them on $ and returns undefined.
+    bound: new Map(),
     // Frameworks this Mac's ObjC.import refuses, such as a name macOS 26 dropped.
     failImports: options.failImports ?? [],
     // Frameworks ObjC.import loaded here; $.malloc and $.free arrive with "stdlib".
@@ -1787,6 +1789,25 @@ const C_FUNCTIONS = {
     }
     event.unicode = text;
   },
+  // Reads back what CGEventKeyboardSetUnicodeString put into the event.
+  CGEventKeyboardGetUnicodeString(world, args) {
+    const event = targetOf(args[0]);
+    const maxLength = Number(args[1]) || 0;
+    const count = args[2];
+    const buffer = targetOf(args[3]);
+    if (!event || event.t !== "CGEvent" || !buffer || !buffer.bytes) {
+      if (count && typeof count === "object") count[0] = 0;
+      return;
+    }
+    const text = String(event.unicode ?? "");
+    const length = Math.min(maxLength, text.length);
+    for (let i = 0; i < length; i += 1) {
+      const unit = text.charCodeAt(i);
+      buffer.bytes[i * 2] = unit & 255;
+      buffer.bytes[i * 2 + 1] = (unit >> 8) & 255;
+    }
+    if (count && typeof count === "object") count[0] = length;
+  },
   // Asks the system itself, so it is always up to date. The number of a process says nothing about its pid.
   GetFrontProcess(world, args) {
     const app = world._internal.appForPid(world.state.frontPid);
@@ -1814,6 +1835,9 @@ const C_FUNCTIONS = {
   },
   CFRelease(world, args) {
     // Releases are not tracked; using a released handle is not detected (a named limit).
+  },
+  CFMakeCollectable(world, args) {
+    return targetOf(args[0]) ?? null;
   },
   CFRetain(world, args) {
     const target = targetOf(args[0]);
@@ -2655,6 +2679,9 @@ function makeDollar(world) {
     NSWindowOut: 0,
     CGWindowListOptionAll: 0,
     CGWindowListOptionOnScreenOnly: 1,
+    kCFAllocatorDefault: null,
+    kCFStringEncodingUTF8: 0x08000100,
+    CFStringCreateWithCString(allocator, value, encoding) { return STR(String(value)); },
     get kCFNull() { return s.kCFNull; },
 
     NSString: {
@@ -2899,6 +2926,8 @@ function makeDollar(world) {
       // malloc and free come with the stdlib import; before it (or when the Mac
       // refuses it) they are undefined, as in a helper that did not import stdlib.
       if ((prop === "malloc" || prop === "free") && !world.state.imported.has("stdlib")) return undefined;
+      // ObjC.bindFunction returns undefined on a real Mac; the function stands on $.
+      if (world.state.bound.has(prop)) return world.state.bound.get(prop);
       if (Object.prototype.hasOwnProperty.call(object, prop) || prop in object) return object[prop];
       throw new PretendError(`Unknown pretend macOS symbol: $.${String(prop)}`);
     },
@@ -2922,30 +2951,35 @@ function makeObjC(world) {
       if (s.missing.has(name)) throw new Error(`Can't find function ${name}`);
       const impl = C_FUNCTIONS[name];
       const retType = String(Array.isArray(spec) ? spec[0] : "").trim().toLowerCase();
+      let fn;
       if (!impl) {
-        return function unknownBoundFunction() {
+        fn = function unknownBoundFunction() {
           throw new PretendError(`Unknown pretend macOS function: ${name} (bound with ObjC.bindFunction)`);
         };
+      } else {
+        fn = function bound(...args) {
+          // An order takes effect at the end of its time, and an answer is as old as the time it took.
+          const ms = Number(s.costs[name]) || 0;
+          if (ms && ORDERS.has(name)) world._internal.advance(ms);
+          if (s.calls) {
+            const what = /^AXUIElement(CopyAttributeValue|SetAttributeValue|PerformAction)$/.test(name) ? targetOf(args[1])?.value
+              : name === "CGEventPostToPid" ? (targetOf(args[1])?.down ? "down" : "up")
+              : name === "GetFrontProcess" ? s.frontPid : null; // whom a look finds in front
+            s.calls.push({ at: s.now, name, what });
+          }
+          const result = impl(world, args);
+          if (ms && !ORDERS.has(name)) world._internal.advance(ms);
+          if (result && typeof result === "object" && !isHandle(result)) {
+            if (retType === "id") return makeHandle(world, result, true);
+            if (retType.includes("*")) return makeHandle(world, result, false);
+            return makeHandle(world, result, true);
+          }
+          return result;
+        };
       }
-      return function bound(...args) {
-        // An order takes effect at the end of its time, and an answer is as old as the time it took.
-        const ms = Number(s.costs[name]) || 0;
-        if (ms && ORDERS.has(name)) world._internal.advance(ms);
-        if (s.calls) {
-          const what = /^AXUIElement(CopyAttributeValue|SetAttributeValue|PerformAction)$/.test(name) ? targetOf(args[1])?.value
-            : name === "CGEventPostToPid" ? (targetOf(args[1])?.down ? "down" : "up")
-            : name === "GetFrontProcess" ? s.frontPid : null; // whom a look finds in front
-          s.calls.push({ at: s.now, name, what });
-        }
-        const result = impl(world, args);
-        if (ms && !ORDERS.has(name)) world._internal.advance(ms);
-        if (result && typeof result === "object" && !isHandle(result)) {
-          if (retType === "id") return makeHandle(world, result, true);
-          if (retType.includes("*")) return makeHandle(world, result, false);
-          return makeHandle(world, result, true);
-        }
-        return result;
-      };
+      // Real JXA: ObjC.bindFunction returns undefined and hangs the function on $.
+      s.bound.set(String(name), fn);
+      return undefined;
     },
     unwrap(value) { return unwrapBridge(world, value, false); },
     deepUnwrap(value) { return unwrapBridge(world, value, true); },

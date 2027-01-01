@@ -270,6 +270,36 @@ test("Mac status runs a pretend osascript on a non-Mac PC", async () => {
   assert.deepEqual(result, { ready: true, display: "mac", ways: ["direct", "own", "front"], missing: [] });
 });
 
+// SW20-53: the status probe in index.mjs is osascript/JXA on a real Mac. The pretend
+// Mac runs the very script the adapter sends, with the real rule for ObjC.bindFunction:
+// it returns undefined and hangs the function on $.
+function statusScript() {
+  const file = readFileSync(new URL("../lib/skywake/mac/index.mjs", import.meta.url), "utf8");
+  const match = /const STATUS_SCRIPT = String\.raw`([\s\S]*?)`;/.exec(file);
+  assert.ok(match, "index.mjs has its STATUS_SCRIPT");
+  return match[1];
+}
+
+test("Mac status: the osascript probe reads the login session and the lock with real JXA binding rules", async () => {
+  const { createMac, runScript } = await import("./skywake-mac-pretend.mjs");
+  const script = statusScript();
+  const runIn = (options) => {
+    const world = createMac(options);
+    runScript(world, script, []);
+    return world.state.stdout;
+  };
+  const statusFor = (options) => mac.status({ run: async () => ({ code: 0, stdout: runIn(options), stderr: "" }) });
+  const unlocked = await statusFor({ trusted: true, locked: false });
+  assert.deepEqual(unlocked, { ready: true, display: "mac", ways: ["direct", "own", "front"], missing: [] });
+  const untrusted = await statusFor({ trusted: false, locked: false });
+  assert.equal(untrusted.ready, false);
+  assert.equal(untrusted.display, "mac");
+  assert.equal(untrusted.missing[0].id, "accessibility");
+  const locked = await statusFor({ trusted: true, locked: true });
+  assert.equal(locked.ready, false);
+  assert.equal(locked.missing[0].id, "screen_locked");
+});
+
 // Two programs with one window each: SkyWake lists only ordinary programs (policy 0), and behind
 // another window of its own program a window gets no keys. The cover sticks out on the right.
 const LIVE_FIXTURE = String.raw`
@@ -498,7 +528,30 @@ test("answerLines: a helper that closes before answering names its exit code, it
   }
 });
 
-// The first live test there is: the helper alone, without any test program. It says
+// SW20-53: the first live test. The helper tries every system call it relies on, on
+// its own, and prints one line for each: name, what came back, right or wrong. A
+// failure on one call does not stop the others, so one run names every wrong call.
+// "compare: " lines measure the alternatives (both spellings of a binding, other Ref
+// types, the bridge's own typing) and never fail the test; the helper's own lines do.
+test("live Mac: every system call the helper relies on is tried once and named", { ...LIVE, timeout: 120000 }, async () => {
+  await liveDesk(async ({ helper, call }) => {
+    const status = await call({ v: 2, id: 1, mode: "status", calls: true });
+    console.log("live Mac calls: " + (Array.isArray(status.calls) ? status.calls.length : 0) + " lines; stderr: " + helper.stderr().slice(-300));
+    assert.equal(status.ok, true, "status with calls answered: " + JSON.stringify(status).slice(0, 400) + " " + helper.stderr());
+    assert.equal(status.display, "mac", "the helper sees its session: " + JSON.stringify(status).slice(0, 300));
+    const lines = Array.isArray(status.calls) ? status.calls : [];
+    assert.ok(lines.length >= 40, "the probe tried every call: " + lines.length + " " + helper.stderr());
+    for (const line of lines) {
+      console.log(`live Mac call ${line.ok ? "right" : "WRONG"} ${line.name}: ${line.say}`);
+    }
+    const needsWrong = lines.filter((line) => !line.ok && !String(line.name).startsWith("compare: "));
+    assert.deepEqual(needsWrong.map((line) => `${line.name} — ${line.say}`), [], "every call the helper needs is right");
+    const comparesWrong = lines.filter((line) => !line.ok && String(line.name).startsWith("compare: "));
+    if (comparesWrong.length) console.log("live Mac compare lines that came out wrong: " + comparesWrong.map((line) => line.name).join(" | "));
+  });
+});
+
+// The next live test is the helper alone, without any test program. It says
 // how far the helper gets (status, then the first windows job) and names the reason
 // when it closes before answering.
 test("live Mac: the helper alone answers status and then its first windows job", LIVE, async () => {
