@@ -417,6 +417,26 @@ function helperGone(child, stderr) {
   return `exit code ${child.exitCode === null ? "none" : child.exitCode}, signal ${child.signalCode ?? "none"}, last stderr: ${JSON.stringify(String(stderr()).slice(-1500))}`;
 }
 
+// SW20-62: every program a live test starts is ended with SIGKILL, also when the
+// test runs out of time: then its own finally never runs, only t.after.
+function killAll(children) {
+  for (const child of children) {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try { child.kill("SIGKILL"); } catch (_) {}
+    }
+  }
+}
+
+// Waiting for "exit" takes at most `ms`; then it fails with what the program said
+// (for the helper: its exit code, signal and the last 1500 characters of stderr).
+function endedWithin(child, stderr, ms = 5000, what = "helper") {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(child.exitCode);
+  return Promise.race([
+    once(child, "exit").then(([code]) => code),
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`the ${what} did not end within ${ms} ms; ${helperGone(child, stderr)}`)), ms)),
+  ]);
+}
+
 function answerLines(child, stderr = () => "") {
   const lines = createInterface({ input: child.stdout });
   const iterator = lines[Symbol.asyncIterator]();
@@ -456,19 +476,25 @@ const LIVE = {
 };
 
 // The two test programs and the helper. The cover comes last, so the user is there.
-async function liveDesk(job) {
+// Every program started here is ended with SIGKILL in t.after, also when the test
+// runs out of time and its finally never runs.
+async function liveDesk(t, job) {
   const directory = await mkdtemp(join(tmpdir(), "skywake-mac-"));
   const fixturePath = join(directory, "fixture.js");
   await writeFile(fixturePath, LIVE_FIXTURE);
   const fixtures = [];
+  const children = [];
   let helper = null;
+  t.after(() => killAll(children));
   try {
     for (const which of ["target", "cover"]) {
       const fixture = startJxa(fixturePath, [which, directory]);
       fixtures.push(fixture);
+      children.push(fixture.child);
       await waitForReady(fixture.child).catch((error) => { throw new Error(`${which}: ${error.message} ${fixture.stderr()}`); });
     }
     helper = startJxa(new URL("../lib/skywake/mac/skywake.js", import.meta.url).pathname);
+    children.push(helper.child);
     const next = answerLines(helper.child, helper.stderr);
     const call = async (order) => {
       helper.child.stdin.write(JSON.stringify(order) + "\n");
@@ -481,13 +507,16 @@ async function liveDesk(job) {
       target = listed.windows?.find((item) => item.title === "SkyWake Mac test target");
       cover = listed.windows?.find((item) => item.title === "SkyWake Mac test cover");
     }
-    assert.equal(listed.ok, true, helper.stderr());
-    assert.ok(target && cover, "fixture windows were listed: " + JSON.stringify(listed.windows?.map((item) => item.title)));
-    assert.equal(cover.inFront, true);
-    await job({ directory, helper, call, target, cover });
+    // Every listed window, with what tells them apart (SW20-62):
+    const seen = JSON.stringify(listed?.windows?.map((item) => ({
+      title: item.title, program: item.program, inFront: item.inFront, onscreen: item.onscreen, place: item.place,
+    })));
+    assert.equal(listed?.ok, true, "windows: " + JSON.stringify(listed) + " helper stderr: " + helper.stderr());
+    assert.ok(target && cover, "fixture windows were listed (title, program, inFront, onscreen, place): " + seen + " helper stderr: " + helper.stderr());
+    assert.equal(cover.inFront, true, "the cover is in front (title, program, inFront, onscreen, place): " + seen + " helper stderr: " + helper.stderr());
+    await job({ directory, helper, call, target, cover, children });
   } finally {
-    if (helper && helper.child.exitCode === null) helper.child.kill();
-    for (const fixture of fixtures) if (fixture.child.exitCode === null) fixture.child.kill();
+    killAll(children);
     await rm(directory, { recursive: true, force: true });
   }
 }
@@ -548,14 +577,17 @@ test("answerLines: a helper that closes before answering names its exit code, it
 // call. Everything is printed as it comes; the checks come last. "compare: " lines
 // measure alternatives and never fail the test; the helper's own lines do. The
 // adapter's own status probe (index.mjs) is printed too.
-test("live Mac: every system call the helper relies on is tried once and named", { ...LIVE, timeout: 300000 }, async () => {
+test("live Mac: every system call the helper relies on is tried once and named", { ...LIVE, timeout: 300000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "skywake-mac-"));
   const fixturePath = join(directory, "fixture.js");
   await writeFile(fixturePath, LIVE_FIXTURE);
   const fixtures = [];
+  const children = [];
+  t.after(() => killAll(children));
   const helperPath = new URL("../lib/skywake/mac/skywake.js", import.meta.url).pathname;
   const attempt = async (calls, pid) => {
     const helper = startJxa(helperPath);
+    children.push(helper.child);
     const next = answerLines(helper.child, helper.stderr);
     try {
       helper.child.stdin.write(JSON.stringify({ v: 2, id: 1, mode: "status", calls, pid }) + "\n");
@@ -566,13 +598,14 @@ test("live Mac: every system call the helper relies on is tried once and named",
       const ended = /helper closed before answering/.test(error.message);
       return { error, ended, stderr: helper.stderr(), gone: helperGone(helper.child, helper.stderr) };
     } finally {
-      if (helper.child.exitCode === null) helper.child.kill();
+      killAll([helper.child]);
     }
   };
   try {
     for (const which of ["target", "cover"]) {
       const fixture = startJxa(fixturePath, [which, directory]);
       fixtures.push(fixture);
+      children.push(fixture.child);
       await waitForReady(fixture.child).catch((error) => { throw new Error(`${which}: ${error.message} ${fixture.stderr()}`); });
     }
     const pid = fixtures[0].child.pid;
@@ -608,7 +641,7 @@ test("live Mac: every system call the helper relies on is tried once and named",
     assert.equal(indexProbe && indexProbe.display, "mac", "index.mjs's status probe sees the Mac session: " + JSON.stringify(indexProbe));
     assert.equal(indexProbe && indexProbe.ready, true, "index.mjs's status probe says the Mac hands are ready: " + JSON.stringify(indexProbe));
   } finally {
-    for (const fixture of fixtures) if (fixture.child.exitCode === null) fixture.child.kill();
+    killAll(children);
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -616,8 +649,10 @@ test("live Mac: every system call the helper relies on is tried once and named",
 // The next live test is the helper alone, without any test program. It says
 // how far the helper gets (status, then the first windows job) and names the reason
 // when it closes before answering.
-test("live Mac: the helper alone answers status and then its first windows job", LIVE, async () => {
+test("live Mac: the helper alone answers status and then its first windows job", LIVE, async (t) => {
   const helper = startJxa(new URL("../lib/skywake/mac/skywake.js", import.meta.url).pathname);
+  const children = [helper.child];
+  t.after(() => killAll(children));
   const next = answerLines(helper.child, helper.stderr);
   try {
     helper.child.stdin.write(JSON.stringify({ v: 2, id: 1, mode: "status" }) + "\n");
@@ -631,20 +666,23 @@ test("live Mac: the helper alone answers status and then its first windows job",
     assert.equal(listed.ok, true, "the helper answered windows: " + JSON.stringify(listed) + " " + helper.stderr());
     assert.ok(Array.isArray(listed.windows), "windows is a list");
     helper.child.stdin.end();
-    const [code] = await once(helper.child, "exit");
-    assert.equal(code, 0, "the helper ended cleanly when its input closed: " + helper.stderr());
+    const code = await endedWithin(helper.child, helper.stderr);
+    assert.equal(code, 0, "the helper ended cleanly when its input closed: " + JSON.stringify(listed) + " helper stderr: " + helper.stderr());
   } finally {
-    if (helper.child.exitCode === null) helper.child.kill();
+    killAll(children);
   }
 });
 
 // The one question that no pretend Mac can answer: where do real letters land?
-test("live Mac: the user clicks into another program in the middle of a long text, and no letter of ours lands there", LIVE, async () => {
-  await liveDesk(async ({ directory, helper, call, target, cover }) => {
-    const field = async (window, name) => (await call({ v: 2, id: 2, mode: "look", window, most: 50, hidden: true }))
-      .controls?.find((item) => item.role === "field" && item.name === name);
-    const box = await field(target.window, "Ask anything");
-    assert.ok(box, "the target's field was listed");
+test("live Mac: the user clicks into another program in the middle of a long text, and no letter of ours lands there", LIVE, async (t) => {
+  await liveDesk(t, async ({ directory, helper, call, target, cover }) => {
+    const field = async (window, name) => {
+      const answer = await call({ v: 2, id: 2, mode: "look", window, most: 50, hidden: true });
+      return { answer, control: answer.controls?.find((item) => item.role === "field" && item.name === name) };
+    };
+    const looked = await field(target.window, "Ask anything");
+    const box = looked.control;
+    assert.ok(box, "the target's field was listed: look " + JSON.stringify(looked.answer) + " helper stderr: " + helper.stderr());
     await writeFile(join(directory, "mid"), "mid"); // from the 21st letter on, the click comes
     const text = "x".repeat(400);
     const step = await call({
@@ -652,28 +690,31 @@ test("live Mac: the user clicks into another program in the middle of a long tex
       text, clear: true, enter: true, ways: ["front"], quietMs: 1, waitQuietMs: 2000, seeMs: 2500, timeoutMs: 20000,
     });
     const went = await readFile(join(directory, "went"), "utf8").catch(() => "never");
-    const own = await field(target.window, "Ask anything"), other = await field(cover.window, "The user's own words");
-    console.log(`live: the user went away at ${went} letters, ${String(own?.value ?? "").length} stand in the field, in the other program: ${JSON.stringify(other?.value ?? null)}`);
-    assert.notEqual(went, "never", `the click never came: ${JSON.stringify(step).slice(0, 300)} ${helper.stderr()}`);
-    assert.deepEqual([step.ok, step.reason, step.did], [false, "user_active", false], JSON.stringify(step).slice(0, 300) + helper.stderr());
-    assert.equal(String(other?.value ?? ""), "", "no letter of ours in the other program");
-    assert.ok(String(own?.value ?? "").length < text.length, "the text ended there");
-    const front = (await call({ v: 2, id: 4, mode: "windows" })).windows.find((item) => item.inFront);
-    assert.equal(front?.window, cover.window, "the user stays where they went");
+    const own = await field(target.window, "Ask anything");
+    const other = await field(cover.window, "The user's own words");
+    const why = "step " + JSON.stringify(step) + " own look " + JSON.stringify(own.answer) + " other look " + JSON.stringify(other.answer) + " helper stderr: " + helper.stderr();
+    console.log(`live: the user went away at ${went} letters, ${String(own.control?.value ?? "").length} stand in the field, in the other program: ${JSON.stringify(other.control?.value ?? null)}`);
+    assert.notEqual(went, "never", "the click never came: " + why);
+    assert.deepEqual([step.ok, step.reason, step.did], [false, "user_active", false], why);
+    assert.equal(String(other.control?.value ?? ""), "", "no letter of ours in the other program: " + why);
+    assert.ok(String(own.control?.value ?? "").length < text.length, "the text ended there: " + why);
+    const frontAnswer = await call({ v: 2, id: 4, mode: "windows" });
+    const front = frontAnswer.windows?.find((item) => item.inFront);
+    assert.equal(front?.window, cover.window, "the user stays where they went: windows " + JSON.stringify(frontAnswer) + " helper stderr: " + helper.stderr());
   });
 });
 
-test("live Mac fixture types and clicks behind a cover, hides secrets, detects change and Stop", LIVE, async () => {
-  await liveDesk(async ({ directory, helper, call, target, cover }) => {
+test("live Mac fixture types and clicks behind a cover, hides secrets, detects change and Stop", LIVE, async (t) => {
+  await liveDesk(t, async ({ directory, helper, call, target, cover, children }) => {
     const [output, move, moved, stop, picture] = ["sent.txt", "move", "moved", "stop", "pointer.png"].map((name) => join(directory, name));
 
     const looked = await call({ v: 2, id: 2, mode: "look", window: target.window, most: 50, hidden: true });
-    assert.equal(looked.ok, true, looked.detail + helper.stderr());
+    assert.equal(looked.ok, true, "look " + JSON.stringify(looked) + " helper stderr: " + helper.stderr());
     const field = looked.controls.find((item) => item.role === "field" && item.name === "Ask anything");
     const password = looked.controls.find((item) => item.secret);
     const button = looked.controls.find((item) => item.role === "button" && item.name === "Send");
-    assert.ok(field && password && button, JSON.stringify(looked.controls));
-    assert.equal(password.value, null);
+    assert.ok(field && password && button, "controls " + JSON.stringify(looked) + " helper stderr: " + helper.stderr());
+    assert.equal(password.value, null, "look " + JSON.stringify(looked) + " helper stderr: " + helper.stderr());
     // SW20-25: what does an EMPTY field of this real test window answer for AXValue? "" is a real
     // empty string (the look gives ""); null is "no value / kCFNull / an error" (the look gives
     // null, an unread box, and no chat box on a Mac could ever be typed into).
@@ -683,7 +724,7 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
       : emptyAnswer === null
         ? "NO VALUE (kCFNull or an error): an empty chat box would look unreadable on this Mac!"
         : JSON.stringify(emptyAnswer)));
-    assert.equal(emptyAnswer === "" || emptyAnswer === null, true, "an empty field answers \"\" or nothing: " + JSON.stringify(emptyAnswer));
+    assert.equal(emptyAnswer === "" || emptyAnswer === null, true, "an empty field answers \"\" or nothing: look " + JSON.stringify(looked) + " helper stderr: " + helper.stderr());
 
     const text = "SkyWake live ✅";
     const typed = await call({
@@ -691,30 +732,34 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
       text, clear: true, enter: false, ways: ["direct", "own"], quietMs: 2000,
       waitQuietMs: 0, pointer: LIVE_POINTER, stop, timeoutMs: 10000,
     });
-    assert.equal(typed.ok, true, typed.detail + helper.stderr());
-    assert.equal(typed.did, true);
-    assert.equal(typed.value, text);
-    assert.equal(typed.frontStayed, true);
+    assert.equal(typed.ok, true, "step " + JSON.stringify(typed) + " helper stderr: " + helper.stderr());
+    assert.equal(typed.did, true, "step " + JSON.stringify(typed) + " helper stderr: " + helper.stderr());
+    assert.equal(typed.value, text, "step " + JSON.stringify(typed) + " helper stderr: " + helper.stderr());
+    assert.equal(typed.frontStayed, true, "step " + JSON.stringify(typed) + " helper stderr: " + helper.stderr());
 
     const clicked = await call({
       v: 2, id: 4, mode: "step", window: target.window, do: "click", control: button,
       times: 1, ways: ["direct", "own"], quietMs: 2000, waitQuietMs: 0, stop, timeoutMs: 10000,
     });
-    assert.equal(clicked.ok, true, clicked.detail + helper.stderr());
-    assert.equal(await readFile(output, "utf8"), text);
+    assert.equal(clicked.ok, true, "step " + JSON.stringify(clicked) + " helper stderr: " + helper.stderr());
+    const sent = await readFile(output, "utf8").catch((error) => {
+      throw new Error("sent.txt: " + error.message + " step " + JSON.stringify(clicked) + " helper stderr: " + helper.stderr());
+    });
+    assert.equal(sent, text, "step " + JSON.stringify(clicked) + " helper stderr: " + helper.stderr());
     const afterClick = await call({ v: 2, id: 5, mode: "windows" });
-    assert.equal(afterClick.windows.find((item) => item.window === cover.window).inFront, true);
+    assert.equal(afterClick.windows.find((item) => item.window === cover.window).inFront, true, "windows " + JSON.stringify(afterClick) + " helper stderr: " + helper.stderr());
 
     await writeFile(move, "move");
     const moveDeadline = Date.now() + 5000;
+    let movedSeen = false;
     while (Date.now() < moveDeadline) {
-      try { await readFile(moved); break; } catch { await new Promise((resolve) => setTimeout(resolve, 50)); }
+      try { await readFile(moved); movedSeen = true; break; } catch { await new Promise((resolve) => setTimeout(resolve, 50)); }
     }
     const changed = await call({
       v: 2, id: 6, mode: "step", window: target.window, do: "type", control: field,
       text: "must not land", clear: true, ways: ["direct"], quietMs: 2000, waitQuietMs: 0, stop,
     });
-    assert.equal(changed.reason, "changed");
+    assert.equal(changed.reason, "changed", "step " + JSON.stringify(changed) + " moved seen: " + movedSeen + " helper stderr: " + helper.stderr());
 
     const stopStarted = Date.now();
     const stopping = call({
@@ -723,8 +768,9 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
     });
     setTimeout(() => writeFile(stop, "stop").catch(() => {}), 50);
     const stopped = await stopping;
-    assert.equal(stopped.reason, "stopped");
-    assert.ok(Date.now() - stopStarted < 500, "Stop took half a second or more");
+    const stopMs = Date.now() - stopStarted;
+    assert.equal(stopped.reason, "stopped", "step " + JSON.stringify(stopped) + " helper stderr: " + helper.stderr());
+    assert.ok(stopMs < 500, "Stop took half a second or more: " + stopMs + " ms; step " + JSON.stringify(stopped) + " helper stderr: " + helper.stderr());
 
     const flying = call({
       v: 2, id: 8, mode: "step", window: target.window, do: "fly", control: button,
@@ -732,17 +778,19 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
     });
     await new Promise((resolve) => setTimeout(resolve, 80));
     const capture = spawn("/usr/sbin/screencapture", ["-x", "-o", `-l${plain.parseWindowId(target.window).window}`, picture]);
-    const [captureCode] = await once(capture, "exit");
+    children.push(capture); // ended with SIGKILL in t.after too, if it never finishes
+    const captureCode = await endedWithin(capture, () => "", 10000, "screencapture"); // at most 10 s: a permission prompt may stop it
     const flew = await flying;
-    assert.equal(flew.ok, true, flew.detail);
-    assert.equal(captureCode, 0);
-    const png = await readFile(picture);
-    assert.equal(png.subarray(1, 4).toString(), "PNG");
-    assert.ok(png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0);
+    const why = "fly step " + JSON.stringify(flew) + " capture exit " + captureCode + " helper stderr: " + helper.stderr();
+    assert.equal(flew.ok, true, why);
+    assert.equal(captureCode, 0, why);
+    const png = await readFile(picture).catch((error) => { throw new Error("pointer.png: " + error.message + " " + why); });
+    assert.equal(png.subarray(1, 4).toString(), "PNG", why);
+    assert.ok(png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0, why);
 
     helper.child.stdin.end();
-    const [helperCode] = await once(helper.child, "exit");
-    assert.equal(helperCode, 0, helper.stderr());
+    const helperCode = await endedWithin(helper.child, helper.stderr);
+    assert.equal(helperCode, 0, "the helper ended cleanly when its input closed: helper stderr: " + helper.stderr());
   });
 });
 

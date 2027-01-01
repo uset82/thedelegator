@@ -2001,6 +2001,7 @@ const REQUIRED_LINES = [
   "CGEventSetFlags",
   "CGEventKeyboardSetUnicodeString (NSData UTF-16)",
   "CGEventPostToPid (unused pid)",
+  "keyboard layout: key code 0 and 12 (helper layoutCharacter)",
   "frontmostPid (helper)",
   "$.malloc bytes + poll",
   "rawWindows + readSession 200 times in a row",
@@ -2019,7 +2020,6 @@ const COMPARE_LINES = [
   "compare: AXValue description",
   "compare: AXValueCreate + AXValueGetValue (CFRange)",
   "compare: CFRelease on an id object",
-  "compare: keyboard layout (helper layoutCharacter)",
 ];
 
 test("status with calls: true tries every system call on its own; the helper's own calls are all right in the pretend Mac", () => {
@@ -2148,6 +2148,78 @@ test("null is no id: a bound function given null/undefined in an id slot ends th
   assert.equal(typed.ok, true, JSON.stringify(typed) + " " + world.stderr);
   assert.ok(world.state.keyEventSources.length >= 4, "key events were made: " + world.state.keyEventSources.join(", "));
   assert.deepEqual([...new Set(world.state.keyEventSources)], ["Nil"], "every key event source is $(), never a plain null: " + world.state.keyEventSources.join(", "));
+});
+
+test('SW20-62: AXValueGetValue answers true and leaves Ref("CGPoint") empty; the description holds the numbers', () => {
+  const world = createMac();
+  world.addApp({ name: "Code", pid: CODE });
+  world.window({ app: "Code", title: "Notes", at: [100, 80], size: [1200, 800], children: [] });
+  assert.doesNotThrow(() => runScript(world, [
+    "ObjC.bindFunction('AXUIElementCreateApplication', ['id', ['unsigned int']]);",
+    "ObjC.bindFunction('AXUIElementCopyAttributeValue', ['int', ['id', 'id', 'id*']]);",
+    "ObjC.bindFunction('AXValueGetValue', ['bool', ['id', 'unsigned int', 'void*']]);",
+    "const app = $.AXUIElementCreateApplication(4412);",
+    "const wins = Ref(); $.AXUIElementCopyAttributeValue(app, 'AXWindows', wins);",
+    "const win = wins[0].js[0];",
+    "const pos = Ref(); $.AXUIElementCopyAttributeValue(win, 'AXPosition', pos);",
+    "const point = Ref('CGPoint');",
+    "const read = $.AXValueGetValue(pos[0], 1, point);",
+    "if (read !== true) throw new Error('AXValueGetValue said ' + read);",
+    "if (point[0] !== null) throw new Error('ref[0] was filled: ' + JSON.stringify(point[0]));",
+    "const text = ObjC.unwrap(pos[0].description);",
+    "if (!/x:100\\.000000 y:80\\.000000/.test(text)) throw new Error('description: ' + text);",
+  ].join("\n"), []));
+  assert.equal(world.state.crash, null);
+});
+
+test("SW20-62: longs of bridged objects are strings, and the end of input ends the helper", () => {
+  const world = createMac();
+  assert.doesNotThrow(() => runScript(world, [
+    "ObjC.import('Foundation');",
+    "const s = $.NSString.stringWithString('abc');",
+    "if (typeof s.length !== 'string' || s.length !== '3') throw new Error('NSString.length: ' + typeof s.length + ' ' + s.length);",
+    "const d = s.dataUsingEncoding($.NSUTF8StringEncoding);",
+    "if (typeof d.length !== 'string' || d.length !== '3') throw new Error('NSData.length: ' + typeof d.length + ' ' + d.length);",
+    "const a = $.NSMutableArray.array;",
+    "a.addObject(s);",
+    "if (typeof a.count !== 'string' || a.count !== '1') throw new Error('NSArray.count: ' + typeof a.count + ' ' + a.count);",
+  ].join("\n"), []));
+  assert.equal(world.state.crash, null);
+  // At the end of input poll says ready and availableData is empty: the helper ends.
+  const { world: deskWorld } = desk();
+  const res = run(deskWorld, [{ mode: "status" }]);
+  assert.equal(res.answers[0].ok, true, res.stderr);
+  assert.equal(res.ended, true, "the helper read the end of input and ended");
+});
+
+test("SW20-62: kCGWindowIsOnscreen is missing for a window not ordered on screen, each program has an invisible layer-0 window before its real one, and windows still names the real front window", () => {
+  const { world, win, cover } = desk();
+  assert.doesNotThrow(() => runScript(world, [
+    "ObjC.bindFunction('CGWindowListCopyWindowInfo', ['id', ['unsigned int', 'unsigned int']]);",
+    "const all = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(0, 0));",
+    "const shown = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1, 0));",
+    "const hidden = all.filter((w) => w.kCGWindowIsOnscreen === undefined);",
+    "if (hidden.length < 2) throw new Error('expected an invisible window per program, got ' + hidden.length);",
+    "if (hidden.some((w) => w.kCGWindowLayer !== 0)) throw new Error('invisible window not on layer 0');",
+    "if (shown.some((w) => w.kCGWindowIsOnscreen !== true)) throw new Error('on-screen list misses kCGWindowIsOnscreen');",
+    "if (all.some((w) => w.kCGWindowIsOnscreen === false)) throw new Error('kCGWindowIsOnscreen false must not be there');",
+    "const realNumber = " + win.number + ";",
+    "const real = all.find((w) => w.kCGWindowNumber === realNumber);",
+    "if (!real || real.kCGWindowIsOnscreen !== true) throw new Error('real window flag: ' + JSON.stringify(real));",
+    "const realIndex = all.findIndex((w) => w.kCGWindowNumber === realNumber);",
+    "const hiddenBefore = all.slice(0, realIndex).some((w) => w.kCGWindowIsOnscreen === undefined && w.kCGWindowOwnerPID === real.kCGWindowOwnerPID);",
+    "if (!hiddenBefore) throw new Error('no invisible window before the real one: ' + JSON.stringify(all.map((w) => [w.kCGWindowNumber, w.kCGWindowIsOnscreen])));",
+  ].join("\n"), []));
+  assert.equal(world.state.crash, null);
+  const listed = run(world, [{ mode: "windows" }]).answers[0];
+  assert.equal(listed.ok, true, JSON.stringify(listed));
+  assert.equal(listed.windows.length, 2, "the invisible windows are not listed: " + JSON.stringify(listed.windows));
+  const coverRow = listed.windows.find((item) => item.window === "w:" + cover.number + ":" + cover.pid);
+  const codeRow = listed.windows.find((item) => item.window === "w:" + win.number + ":" + win.pid);
+  assert.equal(coverRow.inFront, true, "the cover is in front: " + JSON.stringify(coverRow));
+  assert.equal(coverRow.onscreen, true, JSON.stringify(coverRow));
+  assert.equal(codeRow.inFront, false, JSON.stringify(codeRow));
+  assert.equal(codeRow.onscreen, true, JSON.stringify(codeRow));
 });
 
 test("calls: 0 answers only of; calls: n tries only line n and writes 'trying <name>' to stderr", () => {

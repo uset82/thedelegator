@@ -1814,11 +1814,10 @@ const C_FUNCTIONS = {
   CGWindowListCopyWindowInfo(world, args) {
     const s = world.state;
     const option = Number(args[0]) || 0;
-    const list = option & 1
-      ? world._internal.onscreenWindows()
-      : [...world._internal.onscreenWindows(), ...world._internal.offscreenWindows()];
-    return arrTarget(list.map((w) => {
-      const onscreen = w.desktop === 0 && !w.minimised && !w.closed;
+    const onscreenOnly = Boolean(option & 1);
+    const onscreen = world._internal.onscreenWindows();
+    const real = onscreenOnly ? onscreen : [...onscreen, ...world._internal.offscreenWindows()];
+    const entriesFor = (w, isOnscreen) => {
       const entries = {
         kCGWindowNumber: numTarget(w.number),
         kCGWindowOwnerPID: numTarget(w.pid),
@@ -1829,15 +1828,41 @@ const C_FUNCTIONS = {
           Width: numTarget(w.points[2]), Height: numTarget(w.points[3]),
         }),
         kCGWindowAlpha: numTarget(1),
-        kCGWindowIsOnscreen: boolTarget(onscreen),
         kCGWindowSharingState: numTarget(1),
         kCGWindowStoreType: numTarget(1),
         kCGWindowMemoryUsage: numTarget(1),
       };
+      // SW20-62: Apple's CGWindow.h: "If the key is not present, then the window is
+      // not ordered on screen." It is there, as true, only for an on-screen window.
+      if (isOnscreen) entries.kCGWindowIsOnscreen = boolTarget(true);
       // Apple: without Screen Recording permission, kCGWindowName is simply not there.
       if (s.screenRecording) entries.kCGWindowName = strTarget(w.title);
       return dictTarget(entries);
-    }));
+    };
+    if (onscreenOnly) return arrTarget(real.map((w) => entriesFor(w, true)));
+    // SW20-62: every program has one invisible layer-0 window before its real one.
+    // It is not ordered on screen (no kCGWindowIsOnscreen), so it used to steal
+    // inFront from the real window; its bounds are empty so windows never lists it.
+    const out = [];
+    const seenPids = new Set();
+    let hidden = 0;
+    for (const w of real) {
+      if (!seenPids.has(w.pid)) {
+        seenPids.add(w.pid);
+        hidden += 1;
+        out.push(dictTarget({
+          kCGWindowNumber: numTarget(900000 + hidden),
+          kCGWindowOwnerPID: numTarget(w.pid),
+          kCGWindowOwnerName: strTarget(w.app.name),
+          kCGWindowLayer: numTarget(0),
+          kCGWindowBounds: dictTarget({ X: numTarget(0), Y: numTarget(0), Width: numTarget(0), Height: numTarget(0) }),
+          kCGWindowAlpha: numTarget(0),
+          kCGWindowSharingState: numTarget(0),
+        }));
+      }
+      out.push(entriesFor(w, w.desktop === 0 && !w.minimised && !w.closed));
+    }
+    return arrTarget(out);
   },
   IsSecureEventInputEnabled(world) { return world.state.secureInput; },
   // Apple: seconds since the last event of that type, or a large value if none ever came.
@@ -2019,10 +2044,12 @@ const C_FUNCTIONS = {
     const type = Number(args[1]);
     const ref = args[2];
     if (!value || value.t !== "AXValue" || !ref || typeof ref !== "object") return false;
-    if (type === 1 && value.kind === "CGPoint") { ref[0] = { x: value.value.x, y: value.value.y }; return true; }
-    if (type === 2 && value.kind === "CGSize") { ref[0] = { width: value.value.width, height: value.value.height }; return true; }
-    if (type === 4 && value.kind === "CFRange") { ref[0] = { location: value.value.location, length: value.value.length }; return true; }
-    if (type === 3 && value.kind === "CGRect") { ref[0] = value.value; return true; }
+    // SW20-62: on a real Mac the call answers true but leaves Ref("CGPoint") (and
+    // CGSize, CFRange) empty. The helper reads the value's description instead.
+    if (type === 1 && value.kind === "CGPoint") return true;
+    if (type === 2 && value.kind === "CGSize") return true;
+    if (type === 4 && value.kind === "CFRange") return true;
+    if (type === 3 && value.kind === "CGRect") return true;
     return false;
   },
   AXValueCreate(world, args) {
@@ -2140,6 +2167,7 @@ const METHOD_NAMES = {
   NSURL: [],
   NSNumber: [],
   NSData: [],
+  NSEvent: ["charactersByApplyingModifiers"],
   CGImageSource: [],
   NSButton: [],
   NSScreen: [],
@@ -2248,19 +2276,22 @@ function memberGet(world, target, prop) {
   if (prop === "js") return plainJsOf(world, target);
   if (prop === "description") return makeHandle(world, strTarget(describeTarget(world, target)), true);
   switch (target.t) {
-    case "NSString": if (prop === "length") return target.value.length; break;
+    // SW20-62: Apple's JXA notes: longs of a bridged object come to JavaScript as
+    // strings ("0", not 0). length and count are NSUInteger; the helper makes
+    // numbers of them.
+    case "NSString": if (prop === "length") return String(target.value.length); break;
     case "NSNumber": {
       if (prop === "intValue" || prop === "integerValue" || prop === "doubleValue" || prop === "floatValue") return Number(target.value);
       if (prop === "boolValue") return Boolean(target.value);
       break;
     }
     case "NSData": {
-      if (prop === "length") return target.bytes.length;
+      if (prop === "length") return String(target.bytes.length);
       if (prop === "bytes") return makeHandle(world, { t: "Malloc", bytes: target.bytes }, false);
       break;
     }
     case "NSArray": case "NSMutableArray": {
-      if (prop === "count") return target.items.length;
+      if (prop === "count") return String(target.items.length);
       // guess: JXA's bridged NSArray accepts index access as well as objectAtIndex:
       if (/^\d+$/.test(String(prop))) {
         const item = target.items[Number(prop)];
@@ -2269,7 +2300,7 @@ function memberGet(world, target, prop) {
       if (target.t === "NSMutableArray" && prop === "removeAllObjects") { target.items = []; return undefined; }
       break;
     }
-    case "NSDictionary": case "NSMutableDictionary": if (prop === "count") return target.map ? target.map.size : Object.keys(target.entries ?? {}).length; break;
+    case "NSDictionary": case "NSMutableDictionary": if (prop === "count") return String(target.map ? target.map.size : Object.keys(target.entries ?? {}).length); break;
     case "NSDate": {
       if (prop === "timeIntervalSince1970") return target.ms / 1000;
       if (prop === "timeIntervalSinceNow") return (target.ms - s.now) / 1000;
@@ -2728,6 +2759,16 @@ function memberCall(world, target, prop, args) {
       if (prop === "finishLaunching" || prop === "run" || prop === "stop" || prop === "activateIgnoringOtherApps") return undefined;
       break;
     }
+    // SW20-62: the keyboard layout without a pointer: an NSEvent for the key code,
+    // then charactersByApplyingModifiers (US layout here; Shift upper-cases).
+    case "NSEvent": {
+      if (prop === "charactersByApplyingModifiers") {
+        const base = US_KEY_CHARS[target.keyCode] ?? "";
+        const flags = Number(args[0]) || 0;
+        return H(strTarget(flags & (1 << 17) ? base.toUpperCase() : base));
+      }
+      break;
+    }
     case "NSURL": break;
     case "NSNumber": break;
     case "NSData": break;
@@ -2812,11 +2853,9 @@ function nativeMacFunction(world, name) {
 function makeRef(world) {
   return function Ref(type) {
     if (world && world.state.refFails.has(type)) throw new PretendError(`Ref has incompatible type (pretend): ${String(type)}`);
-    const cell = type === "CGPoint" ? [{ x: 0, y: 0 }]
-      : type === "CGSize" ? [{ width: 0, height: 0 }]
-        : type === "CFRange" ? [{ location: 0, length: 0 }]
-          : type === "CGRect" ? [{ origin: { x: 0, y: 0 }, size: { width: 0, height: 0 } }]
-            : [0];
+    // SW20-62: a typed Ref for a struct starts empty (ref[0] is null), as on a real
+    // Mac: what the call says and what it leaves in ref[0] are two different things.
+    const cell = type === "CGPoint" || type === "CGSize" || type === "CFRange" || type === "CGRect" ? [null] : [0];
     cell.__ref = true;
     cell.__type = type ?? "id";
     return cell;
@@ -2836,6 +2875,7 @@ function makeDollar(world) {
     NSUTF16StringEncoding: 10,
     NSUTF16LittleEndianStringEncoding: 0x94000100,
     NSASCIIStringEncoding: 1,
+    NSEventTypeKeyDown: 10,
     NSFontAttributeName: STR("NSFont"),
     NSForegroundColorAttributeName: STR("NSForegroundColor"),
     kTISPropertyUnicodeKeyLayoutData: STR("kTISPropertyUnicodeKeyLayoutData"),
@@ -3058,6 +3098,11 @@ function makeDollar(world) {
       (s.fills ??= []).push({ at: s.now, rect, operation: 2, color: s.fillColor ?? null });
     },
     NSMakePoint(x, y) { return { x: Number(x), y: Number(y) }; },
+    NSEvent: {
+      keyEventWithTypeLocationModifierFlagsTimestampWindowNumberContextCharactersCharactersIgnoringModifiersIsARepeatKeyCode(type, location, flags, time, windowNumber, context, characters, charactersIgnoringModifiers, isARepeat, keyCode) {
+        return H({ t: "NSEvent", keyCode: Number(keyCode) || 0 });
+      },
+    },
     NSMakeSize(width, height) { return { width: Number(width), height: Number(height) }; },
     NSMakeRect(x, y, width, height) { return RECT(x, y, width, height); },
     CGPointMake(x, y) { return { x: Number(x), y: Number(y) }; },
