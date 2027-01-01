@@ -9,7 +9,7 @@ import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignment
 import { postMessage } from "../lib/chat.mjs";
 import { allow } from "../lib/guidance.mjs";
 import { mailMarks, readUnreadForAgent, waitForNewMessages } from "../lib/mail-state.mjs";
-import { closeoutFor, continuePhaseFor, newsFor, plansFor, requestStates, situation, waitsFor } from "../lib/obligations.mjs";
+import { closeoutFor, continuePhaseFor, newsFor, plansFor, requestStates, situation, stepsFor, stepText, waitsFor } from "../lib/obligations.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { loadPlans, markPhase, writePlan } from "../lib/plans.mjs";
 import { recordReceipt } from "../lib/receipts.mjs";
@@ -32,6 +32,37 @@ function setup(t, { mode = "guide", lead = "linus", supervision = {} } = {}) {
   const one = server();
   return { ...project, ctx, server, call: one.callTool, handler: one, say: (from, text, more = {}) => postMessage({ ...ctx, manifest: project.manifest(), bus: project.bus() }, { from, text, ...more }) };
 }
+
+test("CM-02: propose before editing, keep peer questions, and wait on the latest plan", (t) => {
+  const p = setup(t);
+  const ctx = { ...p.ctx, manifest: p.manifest() };
+  const look = () => situation({ ...ctx, bus: p.bus() });
+  const { assignmentId } = assignTask({ ...ctx, sender: "human", receiver: "ada", taskId: "T9", content: "Write the page", askFirst: true,
+    attachments: [{ kind: "folder", path: "docs", fileCount: 2, files: ["hidden.md"] }, { kind: "file", path: "a.md", content: "private" }] });
+  const peer = p.say("grace", "@ada which page?");
+  const before = look();
+  const [proposal, ...rest] = stepsFor(before, "ada");
+  assert.equal(proposal.kind, "propose");
+  assert.deepEqual(proposal.ids, [`propose:${assignmentId}`, assignmentId]);
+  assert.match(stepText(before, proposal), /docs\/ \(2 files\), a\.md/);
+  assert.doesNotMatch(stepText(before, proposal), /hidden.md|private/);
+  assert.ok(rest.some(x => x.kind === "answer" && x.messageId === peer.id));
+  const blocked = x => ["start", "work", "rework", "fix", "continue", "propose"].includes(x.kind);
+  assert.ok(!rest.some(blocked));
+  const plan = p.say("ada", "I'll start with the heading.", { replyTo: assignmentId });
+  const after = look();
+  assert.ok(!stepsFor(after, "ada").some(blocked));
+  const approval = after.duties.find(d => d.kind === "ask-first");
+  assert.equal(approval.id, `ask-first:${plan.id}`);
+  assert.equal(approval.who, "human");
+  assert.equal(approval.askFirstId, assignmentId);
+  assert.equal(approval.taskId, "T9");
+  assert.equal(approval.text, "I'll start with the heading.");
+  recordReceipt({ ...p.ctx, assignmentId, kind: "cancelled", by: "human" });
+  const stopped = look();
+  assert.ok(!stopped.duties.some(d => d.kind === "ask-first"));
+  assert.ok(!stepsFor(stopped, "ada").some(x => x.kind === "propose"));
+});
 
 test("one next step at a time, whole, and a reply with its id closes it", async (t) => {
   const p = setup(t);

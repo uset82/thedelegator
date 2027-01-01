@@ -345,6 +345,41 @@ const door = (project, manifest = project.manifest()) => {
 };
 const LED = { leadership: { lead: "linus" } };
 
+test("CM-02: Ask me first needs one explicit IDE or a private chat", (t) => {
+  const { post } = door(makeProject(t, { manifest: led(LED) }));
+  const ask = (extra) => post({ from: "human", text: "Plan this", askFirst: true, ...extra });
+  for (const extra of [{}, { chat: "human" }, { to: "all" }, { text: "@all plan" }, { to: "ada", text: "@linus plan" }]) {
+    assert.throws(() => ask(extra), { message: "Ask me first works with one IDE. Name one." });
+  }
+  for (const extra of [{ chat: "ada" }, { to: "ada" }, { text: "@ada plan" }, { text: "@lead plan" }]) {
+    assert.equal(ask(extra).metadata.askFirst, true);
+  }
+  assert.throws(() => post({ from: "human", text: "Plan", metadata: { askFirst: true } }), /one IDE/);
+});
+
+test("CM-02: only human posts can carry trusted approval and attachment metadata", (t) => {
+  const { post, route } = door(makeProject(t, { manifest: led(LED) }));
+  const attachments = [{ kind: "folder", path: "src", fileCount: 2 }];
+  const metadata = { askFirst: true, approvedAskFirst: "ask", attachments };
+  const input = { from: "ada", text: "Plan", ...metadata, metadata };
+  for (const msg of [post(input), route(input).message, route(input, "terminal").message]) {
+    for (const key of Object.keys(metadata)) assert.equal(Object.hasOwn(msg.metadata, key), false);
+  }
+  const msg = post({ from: "human", text: "Plan", chat: "ada", attachments, files: ["src"] });
+  assert.deepEqual(msg.metadata.attachments, attachments);
+  const approval = post({ from: "human", text: "Yes", metadata: { approvedAskFirst: "ask", attachments } });
+  assert.equal(approval.metadata.approvedAskFirst, "ask");
+  assert.deepEqual(approval.metadata.attachments, attachments);
+});
+
+test("CM-02: page task assignments preserve the gate and prepared attachments", (t) => {
+  const { route } = door(makeProject(t, { manifest: led(LED), repo: true }));
+  const attachments = [{ kind: "file", path: "package.json", sha: "prepared" }];
+  const { message } = route({ type: "task_assign", to: "ada", text: "Plan the change", askFirst: true, attachments }, "page");
+  assert.equal(message.metadata.askFirst, true);
+  assert.deepEqual(message.metadata.attachments, attachments);
+});
+
 test("UE-01: an unaddressed human line in Everyone is readable by every IDE, and the delegator owes the answer", (t) => {
   const project = makeProject(t, { manifest: led(LED) });
   const { post } = door(project);

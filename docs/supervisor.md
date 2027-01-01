@@ -172,12 +172,30 @@ Update 19 puts the human in the chat.
 - **Under each request** you see one line per IDE: not seen yet, working, done,
   needs you, or stopped.
 - **What an IDE asks you** waits above the box. What you write there answers it.
-- **The +** makes your message a task for one IDE, or names a project file.
 - **From any connected IDE** you can write to the team too: start the line with
   `team:`, for example `team: @cursor use the blue logo`.
 
 A delivery shows the files that changed, its tests, and the buttons to approve
 it or ask for changes.
+
+### The + menu
+
+Open **+** beside the message box to make a task for one IDE or choose an option.
+
+- **Project files & folders** uses exact paths from Git. Attachments share
+  metadata only and grant no edit rights.
+- **Project images** previews raster images up to 5 MB. The same-origin
+  preview loads from the project page's own server.
+- **Connected plugins** shows a read-only list of connections.
+- **Ask me first** works with one IDE at a time. Open its private chat or
+  name it in Everyone. The IDE sends a plan card before editing. Choose
+  **Yes, go ahead** on the card or reply directly to it with a plain
+  `yes` to approve. Give feedback to request a revised plan. **Stop here**
+  withdraws a task or cancels a chat request.
+
+Connected hooks can block edits and commits until you approve. For IDEs
+without hooks or with checks paused, the chat instruction alone cannot
+prevent local changes.
 
 ## What an IDE notices
 
