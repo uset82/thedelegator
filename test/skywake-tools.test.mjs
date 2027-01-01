@@ -424,7 +424,7 @@ describe("working in a window", { concurrency: true }, () => {
       [[], {}, /one to 5 steps/],
       [Array(6).fill({ do: "click", on: SAVE }), {}, /one to 5 steps/],
       ["click 3", {}, /one to 5 steps/],
-      [[{ do: "drag", on: 1 }], {}, /“drag” isn't a step/],
+      [[{ do: "hover", on: 1 }], {}, /“hover” isn't a step/],
       [[{ do: "look" }], {}, /Looking is a call of its own/],
       [[{ do: "click" }], {}, /needs `on`/],
       [[{ do: "press", key: "enter", on: "Save" }], {}, /needs `on`/],
@@ -773,7 +773,7 @@ describe("Stop, and the command", { concurrency: true }, () => {
     const world = desktop([form()], {
       answer: async (job) => {
         if (job.mode !== "step" || !stops) return null;
-        assert.deepEqual(stopFlight(ctx, { all: true }), { stopped: 1 });
+        assert.equal(stopFlight(ctx, { all: true }).stopped, 1);
         await new Promise((r) => setTimeout(r, 700));
         return null;
       },
@@ -841,7 +841,7 @@ describe("Stop, and the command", { concurrency: true }, () => {
     assert.match((await run("act scroll sideways", { why: "read on" })).lines[0], /scroll takes “up” or “down” and a number of lines, not “sideways”/);
     assert.equal(world.steps().length, before);
 
-    for (const [words, flags, why] of [["act", { why: "x", steps: "[{" }, /can't be read/], ["act click 3", {}, /what this is for/], ["fly", {}, /isn't one of look, act, stop and status/]]) {
+    for (const [words, flags, why] of [["act", { why: "x", steps: "[{" }, /can't be read/], ["act click 3", {}, /what this is for/], ["fly", {}, /isn't one of look, act, stop, status, views, allow and forbid/]]) {
       r = await run(words, flags);
       assert.equal(r.result.ok, false);
       assert.match(r.lines.join("\n"), why);

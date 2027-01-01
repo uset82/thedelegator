@@ -19,6 +19,7 @@ This page is the agreement between the parts. Every part is built against it, so
 | `lib/skywake/flights.mjs` | Claude Code | Who is in the air, one IDE per window, Stop, the record, the reasons |
 | `lib/skywake/tools.mjs` | Claude Code | The two tools and the command |
 | `lib/skywake/rules.mjs` | Claude Code | Go, ask, never |
+| `lib/skywake/surfaces.mjs` | Claude Code | The views that the user approved, and what the hands have to prove about one |
 | `lib/skywake/LICENSES.txt` | Claude Code | Whose code was adapted |
 | `lib/skywake/windows/` | OpenCode | PowerShell and C# |
 | `lib/skywake/linux/` | DeepSeek | Python 3 |
@@ -151,6 +152,26 @@ export function helper({ env = process.env } = {}) {}
 - **On Linux two jobs never talk to the same program at the same time.** The accessibility library can't do that, and a job that was given up may still sit in it. So the next job for that program waits until the old one has left. Whether a program answers at all is asked over a connection of its own.
 - `picture`: a path. Then a PNG of this window alone is written there, also when it is covered, and the answer has `{ "path", "width", "height" }`. If the system can't: `null` and the reason in `detail`. An old picture is worse than none. On Windows the page of a covered web window is old, WorkBuddy's too, so the helper lifts that window for about a second, almost invisible and without the focus, and takes the picture then. Afterwards the window stands exactly where it stood, and a window that wasn't always on top isn't one now. A page that can be seen beside the user's window paints by itself: nobody touches its window. While the monitor is off there is no picture.
 
+#### A view: one page in a window, or the inside of a whole window
+
+An IDE may practise in a page that stands inside another IDE's window, or in a program that paints everything itself. Such a place is a **view**. Only the user approves one (see "Views that the user approved"). The core sends it along, and the hands have to prove it.
+
+```json
+{ "v": 2, "id": 6, "mode": "look", "window": "w:132456:4412", "most": 200, "hidden": false, "picture": null,
+  "surface": { "id": "balloons", "document": "http://127.0.0.1:4181/balloons.html" } }
+```
+```json
+{ "v": 2, "id": 6, "ok": true, "reason": null, "detail": "", "window": { "...": "as above" }, "more": 0, "picture": null,
+  "surface": { "document": "http://127.0.0.1:4181/balloons.html", "place": [300, 100, 800, 600], "dpi": 96 },
+  "controls": [ { "...": "as above, and only what lies in that page" } ] }
+```
+
+- `document` is the address of the page, or null for the inside of the whole window (its client area). In the answer it is what the page itself says. A title is no proof, and neither is the address from the job.
+- `place` is the part of the view that can be seen, relative to the window, like the place of a control. `dpi` is the one of that window.
+- **Only what is inside that page goes into `controls`**, each with a place that touches it. Around it stand the IDE's chat, its files and its Allow buttons. Nothing of that goes into an answer, also not into `detail`.
+- **No proof is an answer, too:** the page isn't there, it is there twice, or nobody can say where it ends. Then `no_way`, and `detail` names nothing that stands around it.
+- The core throws an answer about a page away unread when `surface` is missing or wrong, or when a control lies outside. So hands that don't know views yet do no harm. A whole window stays an ordinary window then, without `hold` and `drag`.
+
 ### `step`: do one thing
 
 ```json
@@ -172,6 +193,8 @@ export function helper({ env = process.env } = {}) {}
 | `type` | Write into a field | `control`, `text`, `clear` (replace what is in it), `enter` (press Enter afterwards) |
 | `press` | One key | `key`, and `control` to say where |
 | `scroll` | Show more | `control` or none for the window: then the biggest thing in it that can scroll. `amount` in lines, down is positive |
+| `hold` | Press a mouse button, keep it down, let it go. Only in a view | `control`, `surface`, `gesture` |
+| `drag` | The same, and move in between. Only in a view | `control`, `surface`, `gesture` |
 
 - Keys: `enter`, `escape`, `tab`, `shift+tab`, `up`, `down`, `left`, `right`, `pageup`, `pagedown`, `home`, `end`, `backspace`, `delete`, `space`, `mod+a`, `mod+l`. `mod` is Ctrl, on Mac Cmd.
 - **Order of a step:** find the window, find the control and compare `id`, `role`, `name` and `place` (8 pixels are allowed), look whether the user is in this window, fly, act, check, answer.
@@ -201,6 +224,33 @@ export function helper({ env = process.env } = {}) {}
 - **The user is in this window** when it is the front window and the last real key or mouse input is younger than `quietMs`. Then wait at most `waitQuietMs`, else `user_active`. If the user is in another window, just go on.
 - With the way `front`: wait for the user's pause anywhere, bring the window to the front and check that it is there (up to three rounds, else `not_in_front`), do the step, give the front back. `frontStayed` is false then, and `gaveBack` says whether a window of the user is in front again: the old one, or the one they went to meanwhile. If they went to another window, the step is over: `user_active`, no key, and the front isn't taken a second time.
 - `type` with `control: null` and `text: ""`, only with `front`: the window comes to the front, stays there for `seeMs` and goes back. No key and no click. `did` is true when it stood there that long. The core uses it to let a window draw.
+
+#### `hold` and `drag`, and every step in a view
+
+```json
+{ "v": 2, "id": 7, "mode": "step", "window": "w:132456:4412", "do": "drag",
+  "control": { "id": "view", "role": "view", "name": "balloons", "hint": "", "place": [300, 100, 800, 600] },
+  "surface": { "id": "balloons", "document": "http://127.0.0.1:4181/balloons.html", "place": [300, 100, 800, 600], "dpi": 96 },
+  "gesture": { "button": "left", "from": [0.25, 0.5], "to": [0.7, 0.55], "durationMs": 600 },
+  "ways": ["direct", "own"], "seeMs": 6000, "quietMs": 2000, "waitQuietMs": 5000,
+  "from": null, "pointer": { "...": "from pointer.mjs" }, "stop": "C:/.../stop", "timeoutMs": 19100 }
+```
+```json
+{ "v": 2, "id": 7, "ok": true, "reason": null, "detail": "", "way": "own", "flew": true, "dispatched": true, "released": true, "did": true,
+  "at": [960, 510], "frontStayed": true, "ms": 1240 }
+```
+
+- Every step in a view has `surface`, `click` and `scroll` too: the same as in the last look, with `place` and `dpi`.
+- The control with the id `view` and the role `view` is the whole view. The core adds it, so no program has to have it.
+- `gesture`: `button` is `left`, `middle` or `right`. `from` and `to` are parts of the width and the height of what can be seen of the control in that view: `[0, 0]` is its upper left corner, `[1, 1]` the lower right one. `hold` has no `to`. `durationMs` is the time between the press and the letting go, 1 to 5000.
+- The `from` of the job itself stays what it was: the place where the pointer starts to fly.
+- **Right before the press everything is looked at once more**, and again and again while the button is down: the same `document`, size and `dpi` as in `surface`, the pointer can be seen, nothing covers that place, the user isn't in the window, nobody pressed Stop. Something is wrong before the press: no press at all. Something is wrong later: let go at once.
+- **Who presses lets go**, in every case: after Stop, after an error, and when the time is over. Only that button, only in that window.
+- The answer says each thing by itself. `flew`: the pointer could be seen. `dispatched`: a press went out. `released`: the button is up again, for sure. `did`: something in the view changed, or null when nobody measured it. A press that went out proves nothing about `did`, and `did: false` is no fault.
+- **Every answer to `hold` and `drag` says `dispatched`, a refusal too.** Without it nobody knows whether a button is down.
+- **When nobody knows whether the button is up, that window is closed to SkyWake**, for every IDE and for waking. It stays closed after the flight and after a restart. Only the user opens it again, with `delegator skywake stop` in a terminal of their own, or by closing it.
+- After Stop the core waits for the helper's answer, 2.5 seconds longer than `timeoutMs`. A helper that is ended can't let go of anything.
+- There is no field that switches the look at the pointer off.
 
 ### `open`: start a program or a page
 
@@ -332,6 +382,7 @@ export function skywakeFlights(ctx) {}
 // → { now: [{ flight, agent, label, colour, program, title, why, steps, startedAt, pc, system }],
 //     last: { opencode: { program, why, ok, reason, reasonSay, steps, at, pc, system } } }
 export function stopFlight(ctx, { flight = null, all = false, by = "human" } = {}) {}  // → { stopped: 1 }
+// With by: "human" it also opens the windows again where a button may have stayed down. Then also freed: how many.
 export const REASONS = {};      // { no_chat_box: { say: "Its chat box wasn't found", help: "Open its chat ...", counts: true }, ... }
 export function buildSafeWakeText(who, duty) {}   // one line, ASCII, at most 260 characters, never a secret; a long task is cut, never the end of the line
 
@@ -374,6 +425,16 @@ One IDE per window and one flight per IDE, also between the hub, the tools and t
 - `open` is a call of its own: what comes up has to be looked at first. A browser opens a page in a window of its own, and the answer comes when the page is there, a few seconds later at most.
 - The answer has `ok`, `reason`, `detail`, the result of each step in `steps`, then in `news` what wasn't in the window at the last look, a fresh look at all of it, and `newWindows` when something new came up. "Done" means that the press arrived. What it led to stands in `news` and in the fresh look. An empty `news` doesn't prove that nothing happened: a page can need a moment.
 - Only the fields of a step go on to the helper, whatever else a call brings along.
+- **In a view that the user approved** `window` is its name, like `view:balloons`. Number 1 is the view itself, then come the buttons in it. `hold` and `drag` work there and nowhere else:
+
+```json
+{ "agent": "opencode", "why": "practise with the balloons", "look": "7c1e",
+  "steps": [ { "do": "click", "on": 2, "times": 2 },
+             { "do": "drag", "on": 1, "button": "left", "from": [0.25, 0.5], "to": [0.7, 0.55], "durationMs": 600 } ] }
+```
+
+- Nothing is filled in or guessed for `hold` and `drag`. Without a button, a point or a time, or with a wrong one, nothing is pressed.
+- The result of such a step says by itself: `flew`, `dispatched`, `released` and `changed` (true, false, or null when nobody measured it).
 
 The same as a command, for an IDE without tools:
 
@@ -383,6 +444,8 @@ delegator skywake act click 3 --why="save the form"
 delegator skywake act type 1 "a@example.com" --why="..." [--clear] [--enter]
 delegator skywake act press tab --why="..."      act scroll down --why="..."      act scroll up 20 --why="..."
 delegator skywake act open msedge https://example.com/form --why="..."
+delegator skywake act hold 1 0.5,0.9 --button=left --ms=400 --why="..."
+delegator skywake act drag 1 0.25,0.5 0.7,0.55 --button=left --ms=600 --why="..."
 delegator skywake act --steps='[{"do":"click","on":3}]' --why="..."      or --steps=@file.json
 delegator skywake stop
 delegator skywake status
@@ -394,10 +457,12 @@ delegator skywake status
 
 - **Go:** everything that isn't in the next two lists.
 - **Ask:** delete, send, publish, buy, install, sign in, and every control without a name. Also "OK" in a window that is about one of these, fields for money or identity, the settings of the computer, files outside the project and files that run.
-- **Never:** the Delegator's own page, permission prompts and every "Allow" button, windows of IDEs (except waking), terminals and every other place where commands are typed, password managers, password fields, a text with a password or key in it.
+- **Never:** the Delegator's own page, permission prompts and every "Allow" button, windows of IDEs (except waking, and a page in one that the user approved), terminals and every other place where commands are typed, password managers, password fields, a text with a password or key in it.
 - **The own page** is known by its title and by its address, in every spelling of this computer: `localhost`, `127.0.0.1`, `[::1]`, its name, its number in the network. That holds for opening a page, for an address field and for a link. The ports 4141 to 4160 are closed as a whole, because every project's hub takes the next free one.
 - **A long name is no way around it.** A button asks as soon as a risky word is in its name. A link or an item asks when its name is short or begins with that word, so a link to the article "How to delete a branch in git" goes.
 - **Enter** is judged by what it could press or send: it asks in a message field, and when the window shows a risky button. A line break in a text is an Enter, too. In a search or address field and in an editor it goes. In a small window of its own, such as a question, Enter presses the main button wherever the cursor is. There it asks beside a risky button, and beside an "Allow" it is never pressed.
+- **In a view the place under the pointer decides**, not the name of the view: what lies under `from` and under `to`, or under the middle for a click. An Allow button there is never pressed, a Delete button asks. When not everything in the view could be read, a gesture on free space asks, too.
+- **In a page inside an IDE's window nothing is typed**, and no key is pressed: it could land in the chat beside it.
 - In doubt it asks. The words are in `rules.mjs`, in 11 languages.
 
 **The question card** in the chat has Allow once, Allow for this task and Deny (`lib/permissions.mjs`). It shows the button, the window, the reason and the text that would be written, because the user has to know what is sent.
@@ -407,12 +472,30 @@ delegator skywake status
 - The IDE goes on with something else, and makes the same call again after the yes, with the numbers of its last look. When the call looked again by itself, its answer has the new ones.
 - Is the IDE's SkyWake switched off on the Team page, the answer is `denied`.
 
+### Views that the user approved
+
+```text
+delegator skywake views
+delegator skywake allow balloons --program=ChatGPT --page=http://127.0.0.1:4181/balloons.html
+delegator skywake allow cube --program=blender
+delegator skywake forbid balloons
+```
+
+- With `--page` it is one page of this computer in that program. What stands behind `?` and `#` in its address may change. Without `--page` it is the inside of every window of that program.
+- A browser isn't approved as a whole, because it shows any page. IDEs, terminals, password managers and the Delegator's own page aren't either.
+- **Only the user changes the list**, in a terminal of their own. An IDE may read it. What somebody wrote into the file by hand has to pass the same rules.
+- It holds for this project only and stands in `.delegator/skywake-views.json`.
+- The page has to be open once, in a window that isn't minimised. Open twice, nobody knows which one is meant: `no_way`.
+- An IDE gets no title, no picture and no button of what stands around an approved page.
+- `forbid` counts at once, also while a button is held down.
+- SkyWake can't read the buttons that a program like Blender paints itself, so it can't ask before a risky one. The command says so when it approves a whole window.
+
 What an IDE sees through SkyWake goes to that IDE's AI provider. The Team page says so, and the user can switch it off for each IDE.
 
 ## What is written down
 
 - **A wake:** `recordWakeEvent` in `lib/receipts.mjs` gets the new fields `ide`, `pc`, `system`, `way`, `reason` and `nextTryAt`. Old entries, also those of Opensky, stay readable.
-- **A flight:** the core keeps who, where, why, how many steps, result, PC and system. Never the typed text, never a picture.
+- **A flight:** the core keeps who, where, why, how many steps, result, PC and system, and each by itself whether a press went out, the pointer could be seen, something changed, and every button was let go. Never the typed text, never a picture.
 
 ## The switch for each IDE
 
