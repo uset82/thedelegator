@@ -273,6 +273,10 @@ test("UE-01: an unaddressed human line in Everyone is readable by every IDE, and
   assert.equal(back.receiver, "ada", "an explicit replyTo on a progress report goes back to the IDE");
   const yes = post({ from: "human", text: "@ada yes", replyTo: asked.id });
   assert.deepEqual(yes.metadata.to, [], "answering ada's question with @ada opens no new duty");
+  const askedAgain = post({ from: "ada", text: "@human Which login?", type: "question" });
+  const tagged = post({ from: "human", text: "@grace please check too", replyTo: askedAgain.id });
+  assert.equal(tagged.receiver, "all", "answering ada while tagging grace is readable by every IDE");
+  assert.deepEqual(tagged.metadata.to, ["grace"], "asks grace without re-asking ada");
   const named = post({ from: "human", text: "@ada look at this" });
   assert.deepEqual(named.metadata.to, ["ada"]);
   const ideHuman = post({ from: "ada", chat: "human", text: "Need a decision?", type: "question" });
