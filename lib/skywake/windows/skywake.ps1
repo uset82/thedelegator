@@ -7,8 +7,7 @@ $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $csPath = Join-Path $scriptDir 'skywake.cs'
 $embPath = Join-Path $scriptDir 'embedded.cs'
-$sourcePath = if ($Embedded) { $embPath } else { $csPath }
-$typeName = if ($Embedded) { 'SkyWake.Embedded' } else { 'SkyWake.Helper' }
+$typeName = 'SkyWake.Helper'
 $document = $Document
 $loaded = $false
 try {
@@ -16,7 +15,7 @@ try {
   Add-Type -AssemblyName UIAutomationClient
   Add-Type -AssemblyName UIAutomationTypes
   $refs = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','Accessibility','UIAutomationClient','UIAutomationTypes','WindowsBase')
-  $source = [System.IO.File]::ReadAllText($sourcePath, [System.Text.Encoding]::UTF8)
+  $source = [System.IO.File]::ReadAllText($csPath, [System.Text.Encoding]::UTF8) + "`n" + [System.IO.File]::ReadAllText($embPath, [System.Text.Encoding]::UTF8)
   if ([string]::IsNullOrWhiteSpace($CacheDir)) {
     $CacheDir = Join-Path ([System.IO.Path]::GetTempPath()) 'thedelegator-skywake'
   }
@@ -102,13 +101,7 @@ try {
 }
 $helper = $null
 try {
-  if ($Embedded) {
-    $hwnd = [IntPtr]::Zero
-    if ([string]::IsNullOrWhiteSpace($document) -eq $false) { try { $hwnd = [IntPtr]::Parse($document) } catch {} }
-    $helper = New-Object $typeName $hwnd ""
-  } else {
-    $helper = New-Object $typeName
-  }
+  $helper = New-Object SkyWake.Helper
   $reader = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), (New-Object System.Text.UTF8Encoding($false)))
   $writer = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), [System.Text.Encoding]::ASCII)
   $writer.AutoFlush = $true
