@@ -1656,7 +1656,7 @@ test("CM-03: the ask-first card hangs on the plan, stops with withdraw for tasks
     { label: "Yes, go ahead", act: "approve-ask-first" },
     { label: "Stop here", act: "cancel-ask-first" },
   ], "a message ask stops with cancel");
-  assert.equal(card.more, "Edits and commits are stopped by its connected hook until you say yes.", "a connected unpaused hook really stops edits and commits");
+  assert.equal(card.more, "It can't edit or commit anything before your yes.", "a connected unpaused hook really stops edits and commits");
 
   const taskDuty = { ...duty, taskId: "CM-09" };
   const taskCard = askFirstCardOf(s, teamWithHook, taskDuty);
@@ -1664,9 +1664,9 @@ test("CM-03: the ask-first card hangs on the plan, stops with withdraw for tasks
   assert.equal(taskCard.taskId, "CM-09");
 
   const hookless = askFirstCardOf(s, { paused: false, members: [{ name: "ada", connected: false, paused: false }] }, duty);
-  assert.equal(hookless.more, "No edit hook is active here: it is told to wait and blocked at check, delivery, and wake.", "hookless IDEs are told the truth");
+  assert.equal(hookless.more, "It was told to wait, but it can't be stopped from editing here. Its work can't be handed in before your yes.", "hookless IDEs are told the truth");
   const paused = askFirstCardOf(s, { paused: true, members: teamWithHook.members }, duty);
-  assert.match(paused.more, /No edit hook is active here/, "paused control does not claim a live hook stop");
+  assert.equal(paused.more, "It was told to wait, but it can't be stopped from editing here. Its work can't be handed in before your yes.", "paused control does not claim a live hook stop");
 
   const nodes = walk(askCard({ task: null }, view(), [card], 0));
   assert.ok(nodes.some((n) => n.dataset?.act === "choose" && n.dataset?.ask === plan.id && n.dataset?.option === 0), "Yes acts on the plan id");
