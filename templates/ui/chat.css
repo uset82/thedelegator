@@ -1307,6 +1307,13 @@ small {
 .over-box .row > .icon {
   color: var(--muted);
 }
+.over-box .row > .thumb {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  object-fit: cover;
+  border-radius: var(--r-chip);
+}
 .over-box .search {
   position: sticky;
   top: 0;

@@ -385,7 +385,7 @@ function drawOver() {
     fill(el, [
       task,
       option(1, "toggle-ask-first", null, icon("player-pause"), h("span", { class: "row-name" }, "Ask me first", h("small", null, ui.askFirst ? "On: the IDE plans, then waits for your yes" : "The IDE plans first and waits for your yes"))),
-      option(2, "pick-files", null, icon("folder"), h("span", { class: "row-name" }, "Files & folders", h("small", null, "Pick paths from this project"))),
+      option(2, "pick-files", null, icon("folder"), h("span", { class: "row-name" }, "Files & folders", h("small", null, "Pick files or folders from this project"))),
       option(3, "pick-images", null, icon("photo"), h("span", { class: "row-name" }, "Project images", h("small", null, "Attach a picture from this project"))),
       option(4, "show-plugins", null, icon("tool"), h("span", { class: "row-name" }, "Plugins & tools", h("small", null, "What is connected on this project"))),
     ]);
@@ -410,7 +410,7 @@ function drawOver() {
   if (over.kind === "plugins") {
     const list = Array.isArray(v?.plugins) ? v.plugins : Object.entries(v?.plugins ?? {}).map(([name, caps]) => ({ name, caps }));
     fill(el, [
-      h("p", { class: "hint", key: "plugins-note" }, "Connected on this project (read-only). External plugins require your approval in a future update."),
+      h("p", { class: "hint", key: "plugins-note" }, "What your IDEs can use here. You can only look at this list."),
       ...list.map((p) => h("div", { class: "row plugin-row", key: `plugin-${p.name}` }, faceOf(p.name), h("span", { class: "row-name" }, p.show ?? v.people[p.name]?.show ?? p.name), h("small", null, (p.caps ?? []).join(", ")))),
     ]);
   }

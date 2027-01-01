@@ -299,3 +299,16 @@ test("CM-03: the + menu guards on v.can, sends paths only, and never previews SV
   assert.match(src, /previewUrl/, "safe previews come from the hub's own previewUrl");
   assert.doesNotMatch(src, /blob:|data:image/, "no blob or data URLs");
 });
+
+test("CM-10: project image thumbnails are fixed 40x40 and the + menu speaks plain words", () => {
+  const rule = /\.over-box \.row > \.thumb \{([^}]*)\}/.exec(css("chat.css"))?.[1];
+  assert.ok(rule, "the dropdown image thumbnail has its own rule");
+  assert.match(rule, /width:\s*40px;/);
+  assert.match(rule, /height:\s*40px;/);
+  assert.match(rule, /flex:\s*none;/);
+  assert.match(rule, /object-fit:\s*cover;/);
+  assert.match(rule, /border-radius:\s*var\(--r-chip\);/);
+  const src = text("chat.js");
+  assert.ok(src.includes("Pick files or folders from this project"), "Files & folders subtitle is plain words");
+  assert.ok(src.includes("What your IDEs can use here. You can only look at this list."), "Plugins subtitle is plain words");
+});
