@@ -8,6 +8,7 @@
 import { face, h, icon, keep } from "./chat-dom.js";
 import { draw, read, shorten } from "./chat-text.js";
 
+const HUMAN = "human";
 const STATE = { waiting: "circle-dashed", working: "progress", done: "circle-check", "needs-you": "alert-circle", stopped: "ban" };
 export const state = (name, cls = "") => icon(STATE[name] ?? STATE.waiting, `is-${name} ${cls}`);
 
@@ -106,7 +107,7 @@ function chatRow(ui, v, c) {
   const awake = AWAKE[member?.state] ? member.state : null;
   return h(
     "a",
-    { class: c.unread > 0 ? "row fresh" : "row", key: c.id, href: `#chat/${c.id}`, "aria-current": ui.section === "chats" && ui.chat === c.id ? "true" : null, title: member ? `${c.show}: ${member.say}` : null },
+    { class: c.unread > 0 ? "row fresh" : "row", key: c.id, href: `#chat/${c.id}`, "aria-current": ui.section === "chats" && ui.chat === c.id ? "true" : null, title: c.isHuman ? `${c.show}: your chat with the team` : member ? `${c.show}: ${member.say}` : null },
     h("span", { class: `who ${awake ? `is-${awake}` : ""}`.trim() }, face(c.id === "everyone" ? { ide: "all" } : c)),
     h("span", { class: "row-name" }, c.show, c.needs && h("small", { class: "waits" }, c.needs.say), awake && h("b", { class: "unseen" }, `, ${AWAKE[awake].toLowerCase()}`)),
     c.role && h("small", null, c.role),
@@ -117,12 +118,13 @@ function chatRow(ui, v, c) {
 export function chatList(ui, v) {
   if (ui.found) return found(ui, v);
   const waiting = v.chats.filter((c) => c.needs);
-  const [everyone, ...ides] = v.chats;
+  const [everyone, human, ...ides] = v.chats;
   const rest = ides.filter((c) => !c.needs);
   return [
     waiting.length > 0 && h("p", { class: "group", key: "g-you" }, "Needs you"),
     waiting.map((c) => chatRow(ui, v, c)),
     !everyone.needs && chatRow(ui, v, everyone),
+    !human.needs && chatRow(ui, v, human),
     rest.length > 0 && h("p", { class: "group", key: "g-ides" }, "IDEs"),
     rest.map((c) => chatRow(ui, v, c)),
   ];
@@ -634,11 +636,13 @@ const quote = (q) => q && h("a", { class: "quote", href: "#", act: "show", data:
 
 function yours(ui, v, item) {
   const { verdict } = item;
+  const person = { ide: "human", ...(v.people?.human ?? v.human ?? { show: "You" }) };
   return h(
     "article",
     { class: "you", key: item.id, id: item.id },
     item.label && h("p", { class: "over" }, `${item.label}${item.to.length ? ` for ${item.to.join(" and ")}` : ""}`),
     quote(item.quote),
+    h("div", { class: "you-head" }, face(person, "small"), h("b", null, person.show), h("small", null, clock(item.at))),
     h("div", { class: "bubble", title: full.format(new Date(item.at)) }, item.text ? words(ui, item.id, item.text) : verdict?.say, files(item.files)),
     verdict && item.text && h("p", { class: "under" }, state(verdict.accepted ? "done" : "needs-you"), verdict.say),
     states(ui, v, item),
@@ -732,9 +736,11 @@ function nothing(ui, v) {
       ? ["Nothing was said about this task yet", ""]
       : v.items.length
         ? ["Only results are shown", "Nothing here is a result yet. Settings shows all activity again."]
-        : ui.chat !== "everyone"
-          ? [`Write to ${v.chat.show}`, "Only this IDE answers here. What the whole team should know goes in Everyone."]
-          : !v.team.members.length
+        : ui.chat === "human"
+          ? ["Your chat with the team", "IDEs write to you here. Name an IDE with @ to answer, or with no name your delegator answers."]
+          : ui.chat !== "everyone"
+            ? [`Write to ${v.chat.show}`, "Only this IDE answers here. What the whole team should know goes in Everyone."]
+            : !v.team.members.length
             ? ["Add your IDEs first", "Then you write here, and they answer."]
             : ["Write to your team", `Name an IDE with @ and it has to answer. @all asks each one. ${lead ? `With no name, ${lead.show} answers.` : "You have no delegator yet, so with no name each one answers."}`];
   return h("div", { class: "nothing", key: "nothing" }, h("h2", null, say[0]), say[1] && h("p", null, say[1]), !v.team.members.length && h("a", { class: "button strong", href: "#team" }, "Open the team"), v.team.members.length > 0 && !v.team.lead && ui.chat === "everyone" && !v.items.length && h("a", { class: "button", href: "#team" }, "Choose a delegator"));
@@ -760,7 +766,7 @@ export function head(ui, v) {
   const member = v.team.members.find((m) => m.name === chat.id);
   return [
     menuButton(),
-    face(member ?? { ide: "all" }),
+    face(chat.id === "human" ? (v.people?.human ?? v.human ?? { ide: "human" }) : member ?? { ide: "all" }),
     h("h1", null, chat.show),
     h("span", { class: "sub", title: chat.sub }, chat.sub),
     member?.held && quiet("go-on", "Let it go on", { agent: member.name }),
@@ -952,6 +958,31 @@ function flightRow(f) {
 
 export const segments = (name, value, options, change, label) => h("div", { class: "segments", role: "radiogroup", "aria-label": label }, options.map(([id, say]) => h("label", null, h("input", { type: "radio", name, value: id, checked: id === value, "data-change": change }), h("span", null, say))));
 
+/** The human's own card on Team: page-only, never a member of manifest.agents. */
+function humanProfile(ui, v) {
+  const human = v.human ?? v.team.human ?? { show: "You", name: "", role: "", logoSource: "", logo: null };
+  const open = ui.editing === HUMAN;
+  return h(
+    "div",
+    { class: "card human-card" },
+    h("button", { type: "button", class: "member", act: "edit-member", data: { name: HUMAN }, "aria-expanded": String(open) },
+      face({ ide: HUMAN, show: human.show, logo: human.logo, logoSource: human.logoSource }, "big"),
+      h("span", { class: "member-name" }, h("b", null, human.show), h("small", null, human.role || "You talk and decide right here in the chat")),
+      badge("You"),
+      icon("chevron-down", "turns")),
+    open &&
+      h(
+        "form",
+        { class: "member-form", "data-submit": "save-human" },
+        field("Display name", input("name", human.name, { maxlength: "40", placeholder: "Your name in chat, or leave empty for You" }), "This is the name IDEs see and @ in the chat."),
+        field("Role (optional)", input("role", human.role, { maxlength: "40", placeholder: "For example: owner" })),
+        field("Avatar URL (optional)", input("logoSource", human.logoSource, { placeholder: "https://… or a local /ui/ image", maxlength: "300" }), "An https:// link or a local /ui/ asset path. Leave empty for the user icon."),
+        ui.wrong?.at === HUMAN && h("p", { class: "wrong", role: "alert" }, ui.wrong.say),
+        h("div", { class: "acts" }, h("button", { type: "submit", class: "button strong" }, "Save"), quiet("edit-member", "Cancel", { name: HUMAN })),
+      ),
+  );
+}
+
 function memberRow(ui, v, extra, m) {
   const open = ui.editing === m.name;
   const tools = extra?.tools?.[m.name];
@@ -1100,6 +1131,9 @@ export function teamPage(ui, v, extra) {
       setting("Reviewer", pick("reviewer", team.reviewer ?? "", [nobody("Whoever gave the task"), ...names], "reviewer"), "Nobody reviews its own work."),
       setting("Shared files", pick("sharedOwner", team.shared.owner ?? "", [nobody("Nobody"), ...names], "sharedOwner"), team.shared.files.length ? `Who edits ${team.shared.files.join(", ")}.` : "Who edits files that belong to everybody."),
     ),
+
+    h("h2", null, "You"),
+    humanProfile(ui, v),
 
     h("h2", null, "IDEs"),
     h(

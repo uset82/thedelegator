@@ -728,6 +728,19 @@ small {
   align-items: flex-end;
   gap: 5px;
 }
+.you-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 4px;
+  font: var(--note);
+}
+.you-head b {
+  font-weight: var(--bold);
+}
+.you-head small {
+  color: var(--muted);
+}
 .bubble {
   max-width: 84%;
   padding: 8px 13px;

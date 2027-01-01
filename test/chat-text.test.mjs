@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mentionsIn, partName, whoGets } from "../lib/mentions.mjs";
-import { read, readLine, shorten, wakeSaid } from "../templates/ui/chat-text.js";
+import { draw, read, readLine, shorten, wakeSaid } from "../templates/ui/chat-text.js";
 import { WAKE_HELP, WAKE_MARK_SRC, WAKE_TIER_SAY, lastFlightLine, lastWakeLine } from "../templates/ui/chat-screens.js";
 
 const kinds = (text) => read(text).map((b) => b.kind);
@@ -241,4 +241,31 @@ test("the wake toast words live in chat-text.js, not in the page script", () => 
   assert.match(chat, /wakeSaid\(wakeShow\(agent\), said, \{ dryRun: Boolean\(body\.dryRun\), demo: Boolean\(body\.demo\) \}\)/, "Show me and Wake now both ask the pure function");
   assert.doesNotMatch(chat, /\bwakeHelp\b/, "the page keeps no second copy of the help sentences");
   assert.doesNotMatch(chat, /function wakeSaid|function wakeVia|\bis flying its pointer\b|Show me didn't finish|got there, but no pointer was drawn/);
+});
+
+test("@<HumanName> and @human are named and highlighted in the conversation", () => {
+  const human = { show: "Carlos", name: "Carlos" };
+  const line = "Ask @Carlos or @human, then @ada.";
+  const spots = mentionsIn(line, people, human).spots;
+  assert.deepEqual(spots.map((s) => line.slice(s.start, s.end)), ["@Carlos", "@human", "@ada"]);
+  assert.deepEqual(spots.map((s) => s.name), ["human", "human", "ada"]);
+  assert.equal(partName("@Car", people, human)?.hits.some((h) => h.name === "human" && h.show === "Carlos"), true);
+
+  const node = (tag) => ({
+    nodeType: 1, nodeName: String(tag).toUpperCase(), attributes: {}, children: [],
+    setAttribute(k, v) { this.attributes[k] = v; },
+    append(...items) { this.children.push(...items); },
+    get textContent() { return this.children.map((c) => (typeof c === "string" ? c : c.textContent ?? "")).join(""); },
+  });
+  globalThis.document = { createElement: node, createElementNS: (_ns, tag) => node(tag) };
+  const walk = (n, out = []) => {
+    if (Array.isArray(n)) for (const c of n) walk(c, out);
+    else if (n && typeof n === "object" && n.nodeType === 1) {
+      out.push(n);
+      for (const c of n.children) walk(c, out);
+    }
+    return out;
+  };
+  const drawn = walk(draw(read(line), (words) => mentionsIn(words, people, human).spots));
+  assert.deepEqual(drawn.filter((n) => n.attributes?.class === "named").map((n) => n.textContent), ["@Carlos", "@human", "@ada"]);
 });

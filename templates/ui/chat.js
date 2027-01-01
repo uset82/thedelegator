@@ -79,7 +79,7 @@ async function load() {
     if (goTo || older) ui.from = v.from;
     if (more) extra = more;
     const people = v.team.members.map(({ name, show }) => ({ name, show }));
-    ui.find = (words) => mentionsIn(words, people).spots;
+    ui.find = (words) => mentionsIn(words, people, v.human).spots;
     $("offline").hidden = true;
     $("start").textContent = `${v.command} open`;
     render();
@@ -152,7 +152,7 @@ function askNow() {
 function planFor(words) {
   const people = v.team.members.map(({ name, show }) => ({ name, show }));
   if (!people.length) return { how: "say", names: [], problem: "Nobody is in the team yet" };
-  const said = mentionsIn(words, people);
+  const said = mentionsIn(words, people, v.human);
   const named = said.names.filter((n) => n !== YOU);
   // Not while you are still typing the name.
   const unknown = over.kind === "names" ? null : (said.unknown[0] ?? null);
@@ -166,7 +166,7 @@ function planFor(words) {
   if (ask?.kind === "case" && ask.about.length && !named.length && !said.all) return { how: "case", names: ask.about, ask };
   const task = ui.section === "tasks" ? v.tasks.find((t) => t.id === ui.task) : null;
   const asker = ["question", "permission", "files"].includes(ask?.kind) ? ask.from : null;
-  const who = whoGets({ text: words, people, lead: task && !asker ? task.who : v.team.leads, chat: ui.section === "chats" ? ui.chat : "everyone", asker });
+  const who = whoGets({ text: words, people, lead: task && !asker ? task.who : v.team.leads, chat: ui.section === "chats" ? ui.chat : "everyone", asker, human: v.human });
   return { ...who, how: who.answers ? "answer" : "say", ask, unknown, task };
 }
 
@@ -179,7 +179,7 @@ function drawBox() {
     ui.mode?.how === "changes" ? "Write what should change"
     : ui.mode?.how === "task" ? "Describe the task: what should be true when it's done"
     : ui.replyTo ? "Write your reply"
-    : (ask?.hint ?? (ui.section === "tasks" && plan.task ? `Write to ${plan.task.show} about ${plan.task.id}` : ui.section === "chats" && ui.chat !== "everyone" ? `Write to ${v.chat.show}` : lead ? "Write to the team, or @ to pick one" : "Write to the team, or @ to pick one of them"));
+    : (ask?.hint ?? (ui.section === "tasks" && plan.task ? `Write to ${plan.task.show} about ${plan.task.id}` : ui.section === "chats" && ui.chat !== "everyone" && ui.chat !== "human" ? `Write to ${v.chat.show}` : lead ? "Write to the team, or @ to pick one" : "Write to the team, or @ to pick one of them"));
   fill($("to"), [toLine(v, plan)].flat());
   fill($("chips"), chips(ui, v));
   $("send").disabled = !text.value.trim() || Boolean(plan.problem);
@@ -363,7 +363,7 @@ function drawOver() {
   const option = (n, act, data, ...inside) => h("button", { type: "button", class: "row", id: `over-${n}`, role: over.kind === "plus" ? "menuitem" : "option", "aria-selected": over.kind === "plus" ? null : String(n === over.at), tabindex: over.kind === "plus" ? null : "-1", act, data, key: `${over.kind}-${data?.name ?? data?.file ?? n}` }, inside);
   el.setAttribute("role", over.kind === "plus" ? "menu" : "listbox");
   el.setAttribute("aria-label", { plus: "Add to the message", names: "Who", files: "Files" }[over.kind]);
-  if (over.kind === "names") fill(el, over.hits.map((p, n) => option(n, "take-name", { name: p.show }, faceOf(p.name), h("span", { class: "row-name" }, p.name === "all" ? "Everyone" : p.show), h("small", null, p.name === "all" ? "each one answers" : (v.team.members.find((m) => m.name === p.name)?.role ?? "")))));
+  if (over.kind === "names") fill(el, over.hits.map((p, n) => option(n, "take-name", { name: p.show }, faceOf(p.name), h("span", { class: "row-name" }, p.name === "all" ? "Everyone" : p.show), h("small", null, p.name === "all" ? "each one answers" : p.name === "human" ? (v.human?.role ?? "You") : (v.team.members.find((m) => m.name === p.name)?.role ?? "")))));
   if (over.kind === "plus") fill(el, [option(0, "make-task", null, icon("list-check"), h("span", { class: "row-name" }, "Make it a task", h("small", null, "One IDE gets it, with a review at the end"))), option(1, "name-file", null, icon("file"), h("span", { class: "row-name" }, "Name a file", h("small", null, "The IDE sees which one you mean")))]);
   if (over.kind === "files") fill(el, [h("label", { class: "search", key: "file-search" }, icon("search"), h("input", { type: "search", id: "file-words", placeholder: "Search a project file", "aria-label": "Search a project file", autocomplete: "off", spellcheck: "false" })), ...over.hits.map((f, n) => option(n, "take-file", { file: f }, icon("file"), h("span", { class: "row-name" }, f))), over.asked && !over.hits.length && h("p", { class: "hint", key: "no-file" }, "No file is called that.")]);
   if (over.kind === "names") text.setAttribute("aria-activedescendant", `over-${over.at}`);
@@ -375,7 +375,7 @@ const faceOf = (name) => {
 };
 
 function lookForName() {
-  const part = v ? partName(text.value.slice(0, text.selectionStart), v.team.members) : null;
+  const part = v ? partName(text.value.slice(0, text.selectionStart), v.team.members, v.human) : null;
   if (!part) {
     if (over.kind === "names") closeOver();
     return;
@@ -633,6 +633,12 @@ const CHANGES = {
 };
 
 const SUBMITS = {
+  async "save-human"(form) {
+    const said = Object.fromEntries(new FormData(form));
+    const change = { human: { name: said.name.trim(), role: said.role.trim(), logoSource: said.logoSource.trim() } };
+    if (await act("/api/team", { change }, { at: "human", done: ({ changed }) => (changed.length ? changed.join(" ") : "Nothing changed") })) ui.editing = null;
+    again();
+  },
   async "save-member"(form) {
     const { name } = form.dataset;
     const said = Object.fromEntries(new FormData(form));

@@ -17,7 +17,8 @@ import { ANSWERS, openPermission } from "../lib/permissions.mjs";
 import { markSeen, noteWindow } from "../lib/presence.mjs";
 import { recordReceipt } from "../lib/receipts.mjs";
 import { writeJson, writeText } from "../lib/store.mjs";
-import { askCard, head, planTalk, taskList, teamPage } from "../templates/ui/chat-screens.js";
+import { askCard, chatList, head, planTalk, talk, taskList, teamPage } from "../templates/ui/chat-screens.js";
+import { homePage } from "../templates/ui/home.js";
 import { writeWakeRecord } from "../lib/wake.mjs";
 import { TEAM, fakeClock, git, makeProject, startHub } from "./team-helpers.mjs";
 
@@ -165,9 +166,9 @@ test("each chat knows what waits for you and what is new since you were there", 
   say("human", "Good.");
   say("grace", "Only for you: the text has a mistake.", { chat: "grace" });
   const { chats } = view();
-  assert.deepEqual(chats.map((c) => c.id), ["everyone", "linus", "ada", "grace"], "your delegator is the first IDE");
-  assert.deepEqual(chats.map((c) => c.unread), [1, 0, 0, 1], "your own words are never new, and what comes in a chat you never opened is");
-  assert.deepEqual(chats.map((c) => c.role), ["", "Delegator", "", "Backup"]);
+  assert.deepEqual(chats.map((c) => c.id), ["everyone", "human", "linus", "ada", "grace"], "your own row stands beside the IDEs, and your delegator is the first IDE");
+  assert.deepEqual(chats.map((c) => c.unread), [1, 0, 0, 0, 1], "your own words are never new, and what comes in a chat you never opened is");
+  assert.deepEqual(chats.map((c) => c.role), ["", "You", "Delegator", "", "Backup"]);
   assert.equal(view({ chat: "grace" }).items.length, 1);
   assert.equal(view({ chat: "nobody" }).chat.id, "everyone", "a chat that isn't there shows the shared one");
 });
@@ -686,7 +687,7 @@ function domStub() {
     append(...items) { this.children.push(...items); },
     get textContent() { return this.children.map((c) => (typeof c === "string" ? c : c.textContent ?? "")).join(""); },
   });
-  globalThis.document = { createElement: node, createElementNS: (_ns, tag) => node(tag), body: { classList: { contains: () => false } } };
+  globalThis.document = { createElement: node, createElementNS: (_ns, tag) => node(tag), getElementById: () => null, body: { classList: { contains: () => false } } };
 }
 
 function walk(node, out = []) {
@@ -1509,4 +1510,61 @@ test("the Team card uses the member's sign of life against its last try", async 
   const res = await hub.call("GET", "/api/chat");
   const ada = res.json.team.members.find((m) => m.name === "ada");
   assert.deepEqual(ada.wakeAnswer, { state: "ready", say: "Listening. It reads its messages by itself", help: null });
+});
+
+test("UP19-03: the human is a named person in the chat, with a face, a room, and a page-only profile", (t) => {
+  domStub();
+  const named = { ...structuredClone(led), human: { name: "Carlos", role: "Owner" } };
+  const { view, say } = start(t, { manifest: named });
+  const v = view();
+
+  assert.deepEqual(v.human, { id: "human", name: "Carlos", show: "Carlos", role: "Owner", logoSource: "", configured: true, logo: null });
+  assert.deepEqual(v.team.human, v.human);
+  assert.deepEqual(v.people.human, { show: "Carlos", name: "Carlos", role: "Owner", ide: "human", logo: null, logoSource: "", isHuman: true });
+  assert.equal(v.team.members.some((m) => m.name === "human"), false, "the human is never an IDE member");
+  assert.equal(v.chats[0].show, "Everyone");
+  assert.equal(v.chat.sub, "Carlos and 3 IDEs", "the Everyone header names the human");
+  const row = v.chats.find((c) => c.isHuman);
+  assert.deepEqual([row.id, row.show, row.role, row.ide, row.isHuman], ["human", "Carlos", "Owner", "human", true]);
+  assert.equal(view({ chat: "human" }).chat.sub, "Owner", "the human room names the role");
+
+  const ui = { section: "chats", chat: "everyone", task: null, dark: false, found: null, open: new Set(), shut: new Set() };
+  const rows = walk(chatList(ui, v));
+  const humanRow = rows.find((n) => n.dataset?.key === "human");
+  assert.ok(humanRow, "the human has a row in the chat list");
+  assert.equal(humanRow.attributes.href, "#chat/human");
+  assert.ok(walk(humanRow).some((n) => n.attributes?.href === "/ui/icons.svg#user"), "the face uses the Tabler user icon");
+  assert.ok(humanRow.textContent.includes("Carlos"));
+  const ideGroup = rows.find((n) => n.attributes?.class === "group" && n.textContent === "IDEs");
+  assert.ok(ideGroup && rows.indexOf(ideGroup) > rows.indexOf(humanRow), "the human is not listed under IDEs");
+
+  const told = say("ada", "Can you decide this in the chat?", { chat: "human", to: "human" });
+  const humanRoom = view({ chat: "human" });
+  assert.equal(humanRoom.items.some((i) => i.id === told.id), true, "messages in chat:human show in the human room");
+  const humanHead = walk(head({ ...ui, chat: "human" }, humanRoom));
+  assert.ok(humanHead.some((n) => n.attributes?.href === "/ui/icons.svg#user"), "the #chat/human header shows the human face");
+  assert.ok(humanHead.some((n) => n.nodeName === "H1" && n.textContent === "Carlos"), "and the human name");
+
+  const mine = say("human", "Yes, keep it.", { chat: "human", to: "ada" });
+  const talkNodes = walk(talk({ ...ui, activity: "all", find: () => [], newFrom: null }, view({ chat: "human" })));
+  const yours = talkNodes.find((n) => n.attributes?.id === mine.id);
+  assert.ok(yours, "your message is drawn");
+  assert.ok(walk(yours).some((n) => n.attributes?.href === "/ui/icons.svg#user"), "your face stands beside your words");
+  assert.ok(walk(yours).some((n) => n.nodeName === "B" && n.textContent === "Carlos"), "your name stands beside your words");
+
+  const teamNodes = walk(teamPage({ ...ui, editing: "human" }, v, { ides: [], tools: {} }));
+  const card = teamNodes.find((n) => n.attributes?.class === "card human-card");
+  assert.ok(card, "Team has a page-only Human profile card");
+  assert.ok(walk(card).some((n) => n.attributes?.href === "/ui/icons.svg#user"));
+  const form = walk(card).find((n) => n.nodeName === "FORM" && n.attributes?.["data-submit"] === "save-human");
+  assert.ok(form, "the Human profile card has its own save form");
+  assert.deepEqual(walk(form).filter((n) => n.nodeName === "INPUT").map((n) => [n.attributes.name, n.attributes.value]), [["name", "Carlos"], ["role", "Owner"], ["logoSource", ""]]);
+
+  const homeNodes = walk(homePage(ui, v));
+  assert.ok(homeNodes.some((n) => n.nodeName === "B" && n.textContent === "Carlos"), "#home flow names the human");
+  assert.ok(homeNodes.some((n) => n.attributes?.href === "/ui/icons.svg#user"), "#home flow shows the human face");
+
+  const plain = view({ chat: "everyone" });
+  const unnamed = { ...plain.people.human };
+  assert.equal(unnamed.show, "Carlos");
 });

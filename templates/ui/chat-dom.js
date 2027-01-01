@@ -7,6 +7,7 @@
 
 const SVG = "http://www.w3.org/2000/svg";
 const DRAWN = new Set(["svg", "use", "rect", "line", "polyline", "polygon"]);
+const HUMAN = "human";
 
 /**
  * h("button", { class: "row", act: "open", id: "x" }, "Open")
@@ -28,8 +29,13 @@ export function h(tag, props, ...children) {
 export const icon = (name, cls = "") => h("svg", { class: `icon ${cls}`.trim(), "aria-hidden": "true", viewBox: "0 0 24 24" }, h("use", { href: `/ui/icons.svg#${name}` }));
 
 /** The logo of an IDE in a white round frame; a letter for one we have no logo of. */
-export function face({ ide = null, show = "", logo = null, logoSource = null } = {}, cls = "") {
+export function face({ ide = null, show = "", logo = null, logoSource = null, isHuman = false } = {}, cls = "") {
   if (ide === "all") return h("span", { class: `face plain ${cls}`.trim(), "aria-hidden": "true" }, icon("users"));
+  if (ide === HUMAN || isHuman) {
+    const avatar = [logo, logoSource].find((src) => typeof src === "string" && src.startsWith("/"));
+    if (avatar) return h("span", { class: `face ${cls}`.trim(), "aria-hidden": "true" }, h("img", { src: avatar, alt: "" }));
+    return h("span", { class: `face plain ${cls}`.trim(), "aria-hidden": "true" }, icon("user"));
+  }
   const local = [logo, logoSource].find((src) => typeof src === "string" && src.startsWith("/"));
   const src = local || (ide ? `/ui/logos/${ide}.svg` : null);
   if (!src) return h("span", { class: `face plain ${cls}`.trim(), "aria-hidden": "true" }, show.trim()[0]?.toUpperCase() ?? "?");

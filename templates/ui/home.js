@@ -24,7 +24,7 @@ const STEPS = [
     n: "1",
     pic: "users",
     title: "Add any IDE and choose who leads",
-    body: "Type any IDE or agent name on Team, such as OpenCode, Grok, or Cursor. TheDelegator keeps your name as written, finds its real logo online, and lets you pick the delegator, backup, and reviewer.",
+    body: "Type any IDE or agent name on Team, such as OpenCode, Grok, or Cursor. TheDelegator finds its real logo online, lets you pick the delegator, backup, and reviewer, and keeps the conversation in one chat for you and them.",
   },
   {
     n: "2",
@@ -71,7 +71,7 @@ function workspaceSummary(v) {
   const members = v.team?.members ?? [];
   if (!members.length) return "No IDEs added yet";
   const lead = members.find((m) => m.name === v.team.leads);
-  const parts = [many(members.length, "IDE"), lead ? `Delegator: ${lead.show}` : "You decide"];
+  const parts = [`${v.human?.show ?? "You"} and ${many(members.length, "IDE")}`, lead ? `Delegator: ${lead.show}` : "You decide"];
   if (v.plans?.main?.total) parts.push(`${v.plans.main.done}/${v.plans.main.total} main phases`);
   const forecast = v.plans?.forecast;
   if (forecast && Number(forecast.mercuryTotal ?? 0) > 0) parts.push(`Execution: ${forecast.mercuryPercent}%`);
@@ -136,11 +136,11 @@ export function homePage(ui, v) {
           ),
         ),
       ),
-      h("h1", { class: "home-title" }, "One chat for every AI IDE on your repository"),
+      h("h1", { class: "home-title" }, "One chat for you and every AI IDE on your repository"),
       h(
         "p",
         { class: "home-intro" },
-        "Run Claude Code, Cursor, Codex, Antigravity, Grok, and any custom IDE side by side without them destroying each other's work. You choose which one leads, each IDE stays inside its own files, and nothing from TheDelegator is ever pushed to the project you are building.",
+        "Talk in one chat with Claude Code, Cursor, Codex, Antigravity, Grok, and any custom IDE, without them destroying each other's work. You choose which one leads, each IDE stays inside its own files, and nothing from TheDelegator is ever pushed to the project you are building.",
       ),
       h(
         "div",
@@ -161,8 +161,8 @@ export function homePage(ui, v) {
         h(
           "div",
           { class: "home-node" },
-          h("span", { class: "face plain", "aria-hidden": "true" }, icon("users")),
-          h("div", null, h("b", null, "You"), h("small", null, "Set the goal, pick the delegator, approve key calls.")),
+          face({ ide: "human", ...(v?.human ?? v?.people?.human ?? { show: "You" }) }),
+          h("div", null, h("b", null, v?.human?.show ?? "You"), h("small", null, "Talk in the chat, pick the delegator, approve key calls.")),
         ),
         icon("chevron-right", "home-arrow"),
         h(

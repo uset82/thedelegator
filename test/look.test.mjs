@@ -236,6 +236,14 @@ test("the wake line wraps in a narrow window, while the job line stays as it is"
   assert.match(job, /white-space: nowrap;/, "the job line above stays as it is");
 });
 
+test("the human has the Tabler user icon and a named face in the chat", () => {
+  assert.match(text("icons.svg"), /<symbol id="user" viewBox="0 0 24 24">/, "the user icon is shipped");
+  assert.match(text("chat-dom.js"), /icon\("user"\)/, "the human face uses it");
+  assert.match(text("chat-screens.js"), /class: "you-head"/, "your own words show your face and name");
+  assert.match(text("chat-screens.js"), /data-submit": "save-human"/, "Team has a page-only Human profile form");
+  assert.match(text("home.js"), /face\(\{ ide: "human"/, "Home flow shows the human face");
+});
+
 test("on a narrow window the role badge and the availability badge do not overlap", () => {
   const src = css("chat.css");
   const media = /@media \(max-width: 560px\) \{([\s\S]*?)\n\}/.exec(src)?.[1] ?? "";
