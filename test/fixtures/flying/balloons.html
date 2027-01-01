@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkyWake · Globos FS-04A</title>
+<style>
+  :root {
+    --bg: #f7f7f8;
+    --ink: #1c1d21;
+    --line: #d8dade;
+    --red: #c83737;
+    --yellow: #c99612;
+    --blue: #2b6cb0;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px;
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px/1.5 system-ui, sans-serif;
+  }
+  h1 { margin: 0 0 4px; font-size: 20px; }
+  p { margin: 0 0 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+  button {
+    min-width: 170px;
+    min-height: 56px;
+    padding: 12px 18px;
+    border: 2px solid var(--line);
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--ink);
+    font: inherit;
+    cursor: pointer;
+  }
+  button[data-button="1"] { border-color: var(--red); }
+  button[data-button="2"] { border-color: var(--yellow); }
+  button[data-button="3"] { border-color: var(--blue); }
+  button:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+  .count { font-weight: 600; }
+  .order { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+  <h1>SkyWake · Globos FS-04A</h1>
+  <p>Wait for the flying pointer. Click yellow 2, red 1, blue 3 in that order.</p>
+  <div class="row">
+    <button type="button" data-button="1">Globo rojo 1</button>
+    <button type="button" data-button="2">Globo amarillo 2</button>
+    <button type="button" data-button="3">Globo azul 3</button>
+  </div>
+  <p class="count" id="count">0/3</p>
+  <p class="order" id="order">Order: none</p>
+  <p id="status" aria-live="polite"></p>
+<script>
+  const ORDER = [2, 1, 3];
+  const buttons = [...document.querySelectorAll("button[data-button]")];
+  const count = document.getElementById("count");
+  const order = document.getElementById("order");
+  const status = document.getElementById("status");
+  let round = 1;
+
+  async function refresh() {
+    const res = await fetch("/api/state", { cache: "no-store" });
+    if (!res.ok) return;
+    const state = await res.json();
+    round = state.round;
+    count.textContent = state.count + "/3";
+    order.textContent = "Order: " + (state.order.length ? state.order.join(" ") : "none");
+    status.textContent = state.done ? "2 1 3 recorded" : "";
+  }
+
+  for (const b of buttons) {
+    b.addEventListener("click", async () => {
+      const res = await fetch("/api/event", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ button: Number(b.dataset.button), name: b.textContent.trim(), round }),
+      });
+      if (res.ok) await refresh();
+    });
+  }
+  refresh();
+</script>
+</body>
+</html>
