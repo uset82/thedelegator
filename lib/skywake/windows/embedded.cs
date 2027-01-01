@@ -11,6 +11,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Windows.Automation;
@@ -215,7 +216,7 @@ namespace SkyWake
       IntPtr root = RootOwner(child);
       if (root != container) return false;
       Native.RECT cr; if (!GetWindowRect(container, out cr)) return false;
-      Native.RECT r; if (!GetWindowRect(h, out r)) return false;
+      Native.RECT r; if (!GetWindowRect(child, out r)) return false;
       int cx = (r.Left + r.Right) / 2, cy = (r.Top + r.Bottom) / 2;
       return cx >= cr.Left && cx <= cr.Right && cy >= cr.Top && cy <= cr.Bottom;
     }
@@ -224,27 +225,12 @@ namespace SkyWake
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
   }
 
-  static readonly Guid IID_IAccessible = new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");
-  const uint ObjIDClient = 0xFFFFFFFC;
-
-  static IAccessible RootAccessible(IntPtr hwnd)
-  {
-    try
-    {
-      object got = null;
-      if (Native.AccessibleObjectFromWindow(hwnd, ObjIDClient, ref IID_IAccessible, out got) != 0) return null;
-      return got as IAccessible;
-    }
-    catch { return null; }
-  }
-
   public class Embedded : IDisposable
   {
     readonly IntPtr document;
     readonly string name;
     readonly Native.RECT rect;
     readonly uint selfPid;
-    bool disposed;
 
     public Embedded(IntPtr document, string name)
     {
@@ -355,7 +341,7 @@ namespace SkyWake
             {
               AutomationElement.AutomationElementInformation info = el.Cached;
               if (info.ProcessId == (int)selfPid) continue;
-              Rect br = info.BoundingRectangle;
+              var br = info.BoundingRectangle;
               if (double.IsNaN(br.Width) || double.IsNaN(br.Height) || br.Width < 1 || br.Height < 1) continue;
               Native.RECT wr = rect;
               int cx = (int)Math.Round(br.Left + br.Width / 2.0);
@@ -421,8 +407,8 @@ namespace SkyWake
       AutomationElement el = ControlElement(on);
       if (el == null) return Fail(id, "failed", "There is no control " + on + " in this document.");
       string role = RoleOf(el.Current.ControlType, false);
-      if (!["button", "check", "radio", "link", "tab", "menu", "item"].Contains(role)) return Fail(id, "no_way", "That control cannot be pressed.");
-      Rect br = el.Current.BoundingRectangle;
+      if (!new string[] { "button", "check", "radio", "link", "tab", "menu", "item" }.Contains(role)) return Fail(id, "no_way", "That control cannot be pressed.");
+      var br = el.Current.BoundingRectangle;
       if (double.IsNaN(br.Width) || double.IsNaN(br.Height) || br.Width < 1 || br.Height < 1) return Fail(id, "failed", "The control has no place.");
       Native.RECT wr = rect;
       int cx = (int)Math.Round(br.Left + br.Width / 2.0);
@@ -476,7 +462,7 @@ namespace SkyWake
             {
               AutomationElement.AutomationElementInformation info = el.Cached;
               if (info.ProcessId == (int)selfPid) continue;
-              Rect br = info.BoundingRectangle;
+              var br = info.BoundingRectangle;
               if (double.IsNaN(br.Width) || double.IsNaN(br.Height) || br.Width < 1 || br.Height < 1) continue;
               Native.RECT wr = rect;
               int cx = (int)Math.Round(br.Left + br.Width / 2.0);
@@ -495,61 +481,10 @@ namespace SkyWake
       return null;
     }
 
-    static Dictionary<string, object> ControlByNumber(int on)
-    {
-      if (on < 1) return null;
-      // Re-run the look to get current numbered controls over the document.
-      List<object> ctrls = new List<object>();
-      try
-      {
-        AutomationElement root = AutomationElement.FromHandle(document);
-        if (root == null) return null;
-        CacheRequest cr = new CacheRequest();
-        cr.Add(AutomationElement.NameProperty);
-        cr.Add(AutomationElement.ControlTypeProperty);
-        cr.Add(AutomationElement.BoundingRectangleProperty);
-        cr.Add(AutomationElement.IsOffscreenProperty);
-        cr.Add(AutomationElement.ProcessIdProperty);
-        using (cr.Activate())
-        {
-          AutomationElementCollection found = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
-          int idx = 0;
-          foreach (AutomationElement el in found)
-          {
-            try
-            {
-              AutomationElement.AutomationElementInformation info = el.Cached;
-              if (info.ProcessId == (int)selfPid) continue;
-              Rect br = info.BoundingRectangle;
-              if (double.IsNaN(br.Width) || double.IsNaN(br.Height) || br.Width < 1 || br.Height < 1) continue;
-              Native.RECT wr = rect;
-              int cx = (int)Math.Round(br.Left + br.Width / 2.0);
-              int cy = (int)Math.Round(br.Top + br.Height / 2.0);
-              if (cx < wr.Left || cx > wr.Right || cy < wr.Top || cy > wr.Bottom) continue;
-              string role = RoleOf(info.ControlType, false);
-              if (role == null) continue;
-              idx++;
-              if (idx == on)
-              {
-                Dictionary<string, object> c = new Dictionary<string, object>();
-                c["role"] = role; c["name"] = (info.Name ?? "").Trim();
-                c["place"] = new List<object> { (int)Math.Round(br.Left - wr.Left), (int)Math.Round(br.Top - wr.Top), (int)Math.Round(br.Width), (int)Math.Round(br.Height) };
-                return c;
-              }
-            }
-            catch { }
-          }
-        }
-      }
-      catch { return null; }
-      return null;
-    }
-
     static List<object> Arr(object v) { return v as List<object> ?? new List<object>(); }
 
     public void Dispose()
     {
-      disposed = true;
     }
   }
 }
