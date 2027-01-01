@@ -27,6 +27,7 @@ import {
   isHumanAlias,
   isLeader,
   isYourTerminal,
+  keepApprovedTeam,
   leadershipOf,
   loadTeam,
   memberNames,
@@ -34,14 +35,17 @@ import {
   openProposals,
   parseHumanLeadershipDirective,
   proposeTeamChange,
+  readApproved,
   rememberTeam,
   secondLeadOf,
   setStandIn,
   settleProposal,
   supervisionOf,
+  teamDir,
   teamFileNotice,
   undoTeamChange,
 } from "../lib/team.mjs";
+import { writeJson } from "../lib/store.mjs";
 import { createTeamCommands, parseTeamWords } from "../lib/team-cli.mjs";
 import { logoFile, logoUrl } from "../lib/logos.mjs";
 import { buildPrompt } from "../lib/prompts.mjs";
@@ -615,4 +619,67 @@ test("UP19-01 consistency: final team rejects ide/undo collisions with human nam
   assert.equal(humanOf(loadTeam(ctx3)).logoSource, "");
   assert.equal(logoUrl(ctx3, HUMAN), null, "team undo clears cached /logo/human when logoSource becomes empty");
   assert.equal(logoFile(ctx3, HUMAN), null);
+});
+
+test("UP19-01 approval pinning: rememberTeam, approveAndSave empty baseline, and legacy approval records pin human against disk tampering", (t) => {
+  // (1) Initial empty baseline via rememberTeam writes explicit human: null and blocks disk injection.
+  const pEmpty = makeProject(t);
+  const ctxEmpty = ctxOf(pEmpty);
+  assert.equal(rememberTeam(ctxEmpty), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(readApproved(ctxEmpty), "human"), true, "rememberTeam persists explicit human key");
+  assert.equal(readApproved(ctxEmpty).human, null);
+  editFile(pEmpty, (m) => (m.human = { name: "Injected" }));
+  assert.equal(humanOf(loadTeam(ctxEmpty)).configured, false, "disk injection is ignored after empty rememberTeam");
+  assert.equal(teamFileNotice(loadTeam(ctxEmpty)).says.human.name, "Injected");
+  assert.equal(teamFileNotice(loadTeam(ctxEmpty)).approved.human, null);
+  keepApprovedTeam(ctxEmpty);
+  assert.equal(pEmpty.manifest().human, undefined, "keepApprovedTeam strips unapproved human from disk");
+  assert.equal(teamFileNotice(loadTeam(ctxEmpty)), null);
+
+  // (2) Initial configured profile via rememberTeam writes that profile and pins edits or deletions.
+  const pNamed = makeProject(t, { manifest: { ...structuredClone(TEAM), human: { name: "Jordan", role: "Owner" } } });
+  const ctxNamed = ctxOf(pNamed);
+  assert.equal(rememberTeam(ctxNamed), true);
+  assert.deepEqual(readApproved(ctxNamed).human, { name: "Jordan", role: "Owner" });
+  editFile(pNamed, (m) => (m.human = { name: "Spoof" }));
+  assert.equal(humanOf(loadTeam(ctxNamed)).name, "Jordan", "tampered human edit is pinned back to remembered profile");
+  assert.equal(teamFileNotice(loadTeam(ctxNamed)).says.human.name, "Spoof");
+  editFile(pNamed, (m) => delete m.human);
+  assert.equal(humanOf(loadTeam(ctxNamed)).name, "Jordan", "unapproved human deletion is pinned back to remembered profile");
+
+  // (3) approveAndSave (non-human changeTeam on empty baseline) persists explicit human: null and pins disk injection.
+  const pSave = makeProject(t);
+  const ctxSave = ctxOf(pSave);
+  changeTeam({ ...ctxSave, change: { lead: "ada" } });
+  assert.equal(Object.prototype.hasOwnProperty.call(readApproved(ctxSave), "human"), true, "approveAndSave persists explicit human: null on empty baseline");
+  assert.equal(readApproved(ctxSave).human, null);
+  editFile(pSave, (m) => (m.human = { name: "Sneaky" }));
+  assert.equal(humanOf(loadTeam(ctxSave)).configured, false, "disk injection is ignored after non-human changeTeam");
+  assert.equal(teamFileNotice(loadTeam(ctxSave)).says.human.name, "Sneaky");
+
+  // (4) Legacy pre-Update 19 approval record (omits human key) produces no false notice when clean, and pins disk injection to null.
+  const pLegacy = makeProject(t);
+  const ctxLegacy = ctxOf(pLegacy);
+  writeJson(join(teamDir(ctxLegacy), "current.json"), {
+    version: 1,
+    lead: "ada",
+    secondLead: null,
+    backup: null,
+    reviewer: null,
+    chosen: true,
+    control: supervisionOf(pLegacy.manifest()),
+    controlSince: "2026-01-01T00:00:00.000Z",
+    at: "2026-01-01T00:00:00.000Z",
+    by: HUMAN,
+    via: "page",
+  });
+  editFile(pLegacy, (m) => (m.leadership = { lead: "ada", backup: "" }));
+  assert.equal(teamFileNotice(loadTeam(ctxLegacy)), null, "clean legacy approval record triggers no false notice");
+  editFile(pLegacy, (m) => (m.human = { name: "LegacyHijack" }));
+  assert.equal(humanOf(loadTeam(ctxLegacy)).configured, false, "legacy approval record without human key still pins disk injection to null");
+  assert.equal(teamFileNotice(loadTeam(ctxLegacy)).says.human.name, "LegacyHijack");
+  assert.equal(teamFileNotice(loadTeam(ctxLegacy)).approved.human, null);
+  acceptTeamFile(ctxLegacy);
+  assert.equal(humanOf(loadTeam(ctxLegacy)).name, "LegacyHijack", "acceptTeamFile explicitly approves the edited human profile");
+  assert.deepEqual(readApproved(ctxLegacy).human, { name: "LegacyHijack" });
 });
