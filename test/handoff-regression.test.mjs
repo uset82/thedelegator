@@ -448,9 +448,9 @@ test("a configured human name opens a duty for the human, and chat:human stays w
   const asked = post({ from: "ada", text: "@Alex Rivera which login?", type: "question" });
   assert.deepEqual(asked.metadata.to, [HUMAN]);
   const chat = post({ from: "linus", chat: "Alex Rivera", text: "Need a decision?", type: "question" });
-  assert.deepEqual([chat.receiver, chat.metadata.chat, chat.metadata.to], [HUMAN, HUMAN, [HUMAN]]);
+  assert.deepEqual([chat.receiver, chat.metadata.chat, chat.metadata.to], [HUMAN, "everyone", [HUMAN]]);
   const back = post({ from: HUMAN, chat: "human", replyTo: chat.id, text: "The first one." });
-  assert.deepEqual([back.receiver, back.metadata.chat], ["linus", HUMAN]);
+  assert.deepEqual([back.receiver, back.metadata.chat], ["linus", "everyone"]);
   const open = requestsIn(world.bus().messages, { lead: "boss", members: Object.keys(manifest.agents) });
   assert.equal(open.find((r) => r.msg.id === asked.id)?.waiting.includes(HUMAN), true);
 });

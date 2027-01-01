@@ -4,7 +4,9 @@ TheDelegator keeps this work on its own page. Plans, prompts and phases live in
 `.delegator/`, not in the project being built.
 
 Update 19 puts the human in the chat: `@human` and the configured human name
-reach you, `#chat/human` is your chat, and an idle IDE reads the Delegator chat.
+reach you, `#chat/human` opens Everyone, and an idle IDE reads the Delegator chat.
+An unaddressed human line in Everyone is readable by every IDE, and the delegator
+owes the answer.
 
 ## Main Task
 

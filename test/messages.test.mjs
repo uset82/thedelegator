@@ -13,8 +13,8 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assignTask, buildAttention, decideDelivery, deliverAssignment } from "../lib/assignments.mjs";
 import { deriveAgentLifecycle, extractTaskId } from "../lib/board.mjs";
-import { cancelRequest, postMessage, routeMessage } from "../lib/chat.mjs";
-import { mentionsIn, partName } from "../lib/mentions.mjs";
+import { cancelRequest, chatOf, postMessage, routeMessage } from "../lib/chat.mjs";
+import { mentionsIn, partName, whoGets } from "../lib/mentions.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { extractTaskIdFromMessage, loadPersistedTasks, upsertTask } from "../lib/tasks.mjs";
 import { situation, stillOwed } from "../lib/obligations.mjs";
@@ -252,6 +252,35 @@ const door = (project, manifest = project.manifest()) => {
 };
 const LED = { leadership: { lead: "linus" } };
 
+test("UE-01: an unaddressed human line in Everyone is readable by every IDE, and the delegator owes the answer", (t) => {
+  const project = makeProject(t, { manifest: led(LED) });
+  const { post } = door(project);
+  const open = post({ from: "human", text: "Please look at the login page." });
+  assert.equal(open.receiver, "all", "every IDE can read an unaddressed human line");
+  assert.deepEqual(open.metadata.to, ["linus"]);
+  assert.equal(open.metadata.toLead, true);
+  assert.equal(open.metadata.chat, "everyone");
+  assert.equal(chatOf({ metadata: { chat: "human" } }, project.manifest()), "everyone");
+  assert.equal(chatOf({ metadata: { chat: "Alex Rivera" } }, { ...project.manifest(), human: { name: "Alex Rivera" } }), "everyone");
+  const asked = post({ from: "ada", text: "Which login?", type: "question" });
+  const plain = post({ from: "human", text: "Also check the docs.", replyTo: asked.id });
+  assert.equal(plain.receiver, "all", "an open question does not steal a plain Everyone line");
+  assert.deepEqual(plain.metadata.to, ["linus"]);
+  const named = post({ from: "human", text: "@ada look at this" });
+  assert.deepEqual(named.metadata.to, ["ada"]);
+  const ideHuman = post({ from: "ada", chat: "human", text: "Need a decision?", type: "question" });
+  assert.deepEqual([ideHuman.receiver, ideHuman.metadata.chat, ideHuman.metadata.to], ["human", "everyone", ["human"]]);
+  const people = [
+    { name: "ada", show: "Ada" },
+    { name: "linus", show: "Linus" },
+    { name: "grace", show: "Grace" },
+  ];
+  assert.deepEqual(whoGets({ text: "Hi", people, lead: "linus" }), { names: ["linus"], all: false, room: true, answers: false });
+  assert.deepEqual(whoGets({ text: "Yes", people, lead: "linus", asker: "ada" }), { names: ["linus"], all: false, room: true, answers: false }, "an open question does not take a plain Everyone line");
+  assert.deepEqual(whoGets({ text: "Yes", people, lead: "linus", chat: "ada", asker: "ada" }), { names: ["ada"], all: false, answers: true }, "a private chat still answers the asker");
+  assert.deepEqual(whoGets({ text: "Hi", people }), { names: ["ada", "linus", "grace"], all: true, answers: false }, "nobody leads: everybody hears it");
+});
+
 test("naming an IDE with @ asks that one; without a name your delegator answers", (t) => {
   const project = makeProject(t, { manifest: led(LED) });
   project.manifest().agents.ada.label = "Ada Page";
@@ -449,11 +478,11 @@ test("the configured human name is a real mention, and chat:human keeps anti-for
   assert.deepEqual(post({ from: "ada", text: "for you", to: "Alex Rivera", type: "question" }).metadata.to, ["human"]);
   assert.deepEqual(post({ from: "ada", text: "@you please look", type: "question" }).metadata.to, ["human"]);
   const asked = post({ from: "ada", chat: "human", text: "Need a decision?", type: "question" });
-  assert.deepEqual([asked.receiver, asked.metadata.chat, asked.metadata.to], ["human", "human", ["human"]]);
+  assert.deepEqual([asked.receiver, asked.metadata.chat, asked.metadata.to], ["human", "everyone", ["human"]]);
   const reply = post({ from: "human", chat: "human", replyTo: asked.id, text: "Use the blue one." });
-  assert.deepEqual([reply.receiver, reply.metadata.chat, reply.metadata.to], ["ada", "human", []]);
+  assert.deepEqual([reply.receiver, reply.metadata.chat, reply.metadata.to], ["ada", "everyone", []]);
   const open = post({ from: "human", chat: "human", text: "What next?" });
-  assert.deepEqual([open.receiver, open.metadata.chat, open.metadata.to], ["linus", "human", ["linus"]]);
+  assert.deepEqual([open.receiver, open.metadata.chat, open.metadata.to], ["all", "everyone", ["linus"]]);
   const named = post({ from: "human", chat: "human", text: "@grace look at this" });
   assert.deepEqual(named.metadata.to, ["grace"]);
   assert.equal(post({ from: "grace", chat: "ada", text: "Me too" }).metadata.chat, "everyone", "private IDE chats stay closed");
@@ -461,7 +490,7 @@ test("the configured human name is a real mention, and chat:human keeps anti-for
   assert.throws(() => route({ sender: "Alex Rivera", content: "ship it" }), /Nobody here is called "Alex Rivera"/);
   assert.throws(() => route({ sender: "you", content: "ship it" }), /Nobody here is called "you"/);
   const moved = post({ from: "delegator", chat: "human", to: "linus", text: "This question moved to Linus." });
-  assert.deepEqual([moved.receiver, moved.metadata.chat, moved.metadata.to], ["linus", "human", []]);
+  assert.deepEqual([moved.receiver, moved.metadata.chat, moved.metadata.to], ["linus", "everyone", []]);
   const people = [
     { name: "ada", show: "Ada" },
     { name: "human", show: "Alex Rivera", kind: "human", aliases: ["alex rivera", "alexrivera"] },

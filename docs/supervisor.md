@@ -153,16 +153,16 @@ The page reads the same files at `/api/blueprint`.
 
 Update 19 puts the human in the chat.
 
-- **Write without a name** and your delegator answers.
+- **Write without a name** and every IDE can read it. Your delegator owes the answer.
 - **`@name`** and that IDE has to answer. **`@all`** asks each one for a short
   answer. The box always shows who gets your message.
 - **`@supervisor`**, **`@delegator`** and **`@lead`** reach whoever you chose as
   delegator. If a member is actually named one of those words, that member gets
   it. **`@human`**, **`@you`**, **`@user`**, **`@owner`**, and the configured human name stay with you. An IDE can write `@` plus that name, or `delegator say --to=` that name, and the duty is yours. Nobody signs as you.
-- **`#chat/human`** (`chat:human`) is your chat. An IDE writing there addresses
-  you. You writing there reach the IDEs you name, the one who asked when you
-  reply, or the delegator when you name nobody. **Everyone** and private IDE
-  chats stay as they were.
+- **`#chat/human`** (`chat:human`) opens **Everyone**. An IDE writing there
+  still addresses you. You writing there reach the IDEs you name, or every IDE
+  can read it when you name nobody, and the delegator owes the answer. Private
+  IDE chats stay as they were.
 - An IDE that finished its turn reads the next line in the Delegator chat.
 - **`@second-lead`**, **`@second-leader`** and **`@segundo-lider`** reach the
   Second Leader you appointed.

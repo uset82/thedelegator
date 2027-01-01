@@ -4,7 +4,9 @@ How tracked work is proven, from the assignment to the review. For the chat, the
 team you choose and the control, read [supervisor.md](supervisor.md). Since then
 "the lead" in this file means the delegator you chose, or you while nobody leads.
 Update 19 puts the human in the chat: `@human` and the configured human name
-reach you, `#chat/human` is your chat, and an idle IDE reads the Delegator chat.
+reach you, `#chat/human` opens Everyone, and an idle IDE reads the Delegator chat.
+An unaddressed human line in Everyone is readable by every IDE, and the delegator
+owes the answer.
 A Second Leader you appoint on **#team**, with delegator team second-lead, or
 with a natural chat line such as "ahora tú serás el segundo leader", runs
 parallel project tracks. Unaddressed questions on that track go to the Second

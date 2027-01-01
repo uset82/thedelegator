@@ -9,7 +9,7 @@ import { assignTask, decideDelivery, deliverAssignment } from "../lib/assignment
 import { postMessage } from "../lib/chat.mjs";
 import { allow } from "../lib/guidance.mjs";
 import { mailMarks, readUnreadForAgent, waitForNewMessages } from "../lib/mail-state.mjs";
-import { closeoutFor, continuePhaseFor, plansFor, requestStates, situation, waitsFor } from "../lib/obligations.mjs";
+import { closeoutFor, continuePhaseFor, newsFor, plansFor, requestStates, situation, waitsFor } from "../lib/obligations.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { loadPlans, markPhase, writePlan } from "../lib/plans.mjs";
 import { recordReceipt } from "../lib/receipts.mjs";
@@ -428,10 +428,26 @@ test("plansFor and closeoutFor stay on each leader's own track", (t) => {
   assert.equal(closeoutFor(look(), "ada"), null, "builders are not kept on closeout");
 });
 
+test("UE-01: an unaddressed human Everyone line reaches each IDE once as news, and wakes nobody", async (t) => {
+  const p = setup(t);
+  const line = p.say("human", "Please look at the login page.");
+  assert.equal(line.receiver, "all");
+  const view = situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() });
+  const news = newsFor(view, "ada");
+  assert.equal(news.some((m) => m.id === line.id), true, "ada reads the human line as news");
+  assert.match(news.find((m) => m.id === line.id).content, /Answer only if it is about your work/);
+  const first = await p.call("delegator_next", { agent: "ada" });
+  assert.equal((first.news ?? []).some((m) => m.id === line.id), true);
+  const again = newsFor(situation({ ...p.ctx, manifest: p.manifest(), bus: p.bus() }), "ada");
+  assert.equal(again.some((m) => m.id === line.id), false, "the same line is not handed over twice");
+  const lead = await p.call("delegator_next", { agent: "linus" });
+  assert.equal(lead.step?.kind, "answer", "the delegator still owes the answer");
+});
+
 test("chat:human reaches the IDE, and an idle IDE is told to read the Delegator chat", (t) => {
   const p = setup(t);
   const asked = p.say("human", "@ada look at the login", { chat: "human" });
-  assert.deepEqual([asked.receiver, asked.metadata.chat, asked.metadata.to], ["ada", "human", ["ada"]]);
+  assert.deepEqual([asked.receiver, asked.metadata.chat, asked.metadata.to], ["ada", "everyone", ["ada"]]);
   const unread = readUnreadForAgent(p.storageDir, p.root, "ada", { peek: true });
   assert.equal(unread.some((m) => m.id === asked.id), true, "the IDE sees the human chat");
   const clock = fakeClock(t);

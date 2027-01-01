@@ -24,7 +24,7 @@ being built. Its own files stay in `.delegator/`.
   finished. Reload keeps **Done** and does not replay the burst. Reopening a
   phase hides **Done**. Reduced motion keeps **Done** and skips the burst.
   This is plan completion, not Git integration.
-- **Chat**: Update 19 puts the human in the chat. `@human` and the configured human name reach you. `#chat/human` is your chat. An idle IDE reads the Delegator chat.
+- **Chat**: Update 19 puts the human in the chat. `@human` and the configured human name reach you. `#chat/human` opens Everyone. An unaddressed human line in Everyone is readable by every IDE, and the delegator owes the answer. An idle IDE reads the Delegator chat.
 - **Team**: type any name. Hook compatibility defaults to None / MCP only.
   A member row can edit the display name, hook compatibility and logo URL, and
   can ask to find the logo online. The page only shows logos served from this PC.
