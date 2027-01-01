@@ -424,17 +424,45 @@ test("SW20-48 windows: type reports letters even on refusal and interruption", {
     ...["own", "front", "direct"].map((method) => [method, 100, 3, "a😀b"]),
   ];
   const jobs = cases.map(([method, limit, , text = "abcdef"]) => JSON.stringify({ mode: "step", do: "type", method, limit, text }));
+  const replies = runCompiled(cs, `
+    $helper = New-Object SkyWake.Helper
+    ${jobs.map((job) => `$helper.Handle('${job}')`).join("\n")}
+  `);
+  assert.deepEqual(replies.map((r) => [r.ok, r.letters]), cases.map(([, limit, n]) => [limit === 100, n]));
+});
+
+function runCompiled(cs, script) {
   const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
     $ErrorActionPreference = 'Stop'
     Add-Type -AssemblyName Accessibility,UIAutomationClient,UIAutomationTypes
     $refs = 'System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','Accessibility','UIAutomationClient','UIAutomationTypes','WindowsBase'
     Add-Type -TypeDefinition ([Console]::In.ReadToEnd()) -ReferencedAssemblies $refs -IgnoreWarnings -WarningAction SilentlyContinue
-    $helper = New-Object SkyWake.Helper
-    ${jobs.map((job) => `$helper.Handle('${job}')`).join("\n")}
+    ${script}
   `], { input: cs, encoding: "utf8", windowsHide: true, timeout: 30000 });
   assert.equal(run.status, 0, run.stderr || String(run.error));
-  const replies = run.stdout.trim().split(/\r?\n/).map((line) => JSON.parse(line));
-  assert.deepEqual(replies.map((r) => [r.ok, r.letters]), cases.map(([, limit, n]) => [limit === 100, n]));
+  return run.stdout.trim().split(/\r?\n/).map((line) => JSON.parse(line));
+}
+
+test("SW20-52 windows: quiet focus avoids the notification and leaves covered fields alone", { skip: process.platform !== "win32" }, () => {
+  const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8");
+  const own = cs.slice(cs.indexOf("StepResult OwnStep("), cs.indexOf("int SendUnicode("));
+  assert.match(own, /QuietFieldPoint\(row, rows\);\s*if \(!spot.HasValue\)[^]*?res.reason = "busy";[^]*?res.hardStop = true;\s*return res;[^]*?OwnActivate\(hwnd\);[^]*?OwnClickAt\(hwnd, pt.X, pt.Y\)/);
+  const probe = cs.replace("class UiRow", `
+    public static string Probe(string role, int x, int y, int w, int h) {
+      UiRow box = new UiRow { role = "field", sx = 223, sy = 549, sw = 257, sh = 40 };
+      UiRow other = new UiRow { role = role, sx = x, sy = y, sw = w, sh = h, order = 1 };
+      Point? p = QuietFieldPoint(box, new List<UiRow> { box, other });
+      return p.HasValue ? Json.Stringify(new int[] { p.Value.X, p.Value.Y }) : "null";
+    }
+    class UiRow`);
+  const points = runCompiled(probe, `
+    [SkyWake.Helper]::Probe("list", 8, 532, 450, 106)
+    [SkyWake.Helper]::Probe("list", 8, 532, 500, 106)
+    [SkyWake.Helper]::Probe("button", 380, 596, 68, 28)
+    [SkyWake.Helper]::Probe("group", 202, 71, 299, 571)
+    [SkyWake.Helper]::Probe("button", 401, 542, 22, 22)
+  `);
+  assert.deepEqual(points, [[469, 569], null, [351, 569], [351, 569], [351, 569]]);
 });
 
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";

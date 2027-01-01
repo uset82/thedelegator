@@ -10,6 +10,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using Point = System.Drawing.Point;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -2865,6 +2866,35 @@ namespace SkyWake
       Native.Send(hwnd, 0x0007, IntPtr.Zero, IntPtr.Zero, 400);
     }
 
+    // UI Automation gives screen rectangles. A notification can cover the
+    // middle without covering the whole field. Never click through its list.
+    static Point? QuietFieldPoint(UiRow field, List<UiRow> rows)
+    {
+      Rectangle box = new Rectangle(field.sx, field.sy, field.sw, field.sh);
+      Point middle = new Point(box.X + box.Width / 2, box.Y + box.Height / 2);
+      using (Region free = new Region(box))
+      {
+        foreach (UiRow other in rows)
+        {
+          // The field's placeholder and the surrounding layout aren't overlays.
+          if (other == field || other.role == "text") continue;
+          Rectangle cover = new Rectangle(other.sx, other.sy, other.sw, other.sh);
+          if (!box.IntersectsWith(cover)) continue;
+          if (cover.Contains(box) && (other.role == "group" || other.role == "document" ||
+              (other.order < field.order && (other.role == "list" || other.role == "item")))) continue;
+          free.Exclude(cover);
+        }
+        if (free.IsVisible(middle)) return middle;
+        // Pick the middle of the largest remaining strip, away from its edges.
+        RectangleF best = RectangleF.Empty;
+        using (Matrix identity = new Matrix())
+          foreach (RectangleF part in free.GetRegionScans(identity))
+            if (part.Width * part.Height > best.Width * best.Height) best = part;
+        if (best.IsEmpty) return null;
+        return new Point((int)best.X + (int)best.Width / 2, (int)best.Y + (int)best.Height / 2);
+      }
+    }
+
     int[] ClientCenter(IntPtr hwnd, UiRow r)
     {
       Native.POINT p = new Native.POINT();
@@ -3021,13 +3051,22 @@ namespace SkyWake
             return res;
           }
           if (UserCame(hwnd)) return ForUser(res, UserHere);
+          Point? spot = QuietFieldPoint(row, rows);
+          if (!spot.HasValue)
+          {
+            res.reason = "busy";
+            res.detail = "Something covers the chat box, so nothing was clicked.";
+            res.hardStop = true;
+            return res;
+          }
+          Native.POINT pt = new Native.POINT { X = spot.Value.X, Y = spot.Value.Y };
+          if (!Native.ScreenToClient(hwnd, ref pt)) return ForUser(res, "The chat box moved before it could be clicked.");
           OwnActivate(hwnd);
           string val = null;
           bool seen = false;
           try
           {
-            int[] pt = ClientCenter(hwnd, row);
-            OwnClickAt(hwnd, pt[0], pt[1]);
+            OwnClickAt(hwnd, pt.X, pt.Y);
             DateTime focusUntil = Cap(DateTime.UtcNow.AddMilliseconds(seeMs));
             bool focusedNow = false;
             while (true)
