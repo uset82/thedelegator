@@ -24,6 +24,9 @@ function dice(seed) {
   };
 }
 
+/** So much of our line holds no word of theirs, whoever left it there. A shorter beginning may be the start of their own text. */
+const isNobodys = (text) => text.trim().length >= 16 && LINES.some((line) => line.startsWith(text));
+
 /** Six wakes of one IDE. Gives back what went wrong, and how much happened. */
 async function story(seed) {
   const roll = dice(seed);
@@ -39,12 +42,13 @@ async function story(seed) {
   let ours = ""; // what the last look showed of us: the very same text could be anybody's
   let looks = 1; // since the last step
   let moved = false; // they did something since the last look
+  let bitten = false; // the hands took a few letters of ours away
 
   const user = () => {
     const line = pick(LINES);
     const begun = line.slice(0, 1 + Math.floor(roll() * (line.length - 1)));
     box.value = pick(["", "my own words", "[", "[Th", "[TheD", begun, begun, `${box.value} and my own words`, box.value.slice(0, Math.floor(roll() * box.value.length))]);
-    theirs = box.value !== "";
+    theirs = box.value !== "" && !isNobodys(box.value);
     touched = moved = true;
     told.push(`the user: “${box.value}”`);
   };
@@ -63,16 +67,20 @@ async function story(seed) {
     if (chance(0.12)) user();
     if (moved) return no("user_active", { letters: 0 });
     if (job.do === "click") {
-      if (theirs && box.value) wrong.push("Send was pressed on their text");
+      if (box.value && !LINES.includes(box.value)) wrong.push(`Send was pressed on “${box.value}”`);
       return chance(0.1) ? no("no_way") : null;
     }
-    if (chance(0.25)) return no(pick(["no_way", "changed", "not_in_front", "user_active", "stopped", "failed"]), { letters: pick([0, undefined]) });
+    if (chance(0.25)) {
+      // On 1 January the hands took six letters of our line away and gave up. They never get that far with a text of the user.
+      if (!theirs && box.value && chance(0.5)) (bitten = true), (box.value = box.value.slice(0, -6)), told.push("six letters are gone");
+      return no(pick(["no_way", "changed", "not_in_front", "user_active", "stopped", "failed"]), { letters: pick([0, undefined]) });
+    }
     // Now the hands empty the box. That is the moment that counts.
     if (box.value) count.cleared++;
     if (theirs && box.value !== ours && !LINES.includes(box.value)) wrong.push(`their text is gone: “${box.value}”`);
     const letters = !job.text ? 0 : chance(0.5) ? job.text.length : 1 + Math.floor(roll() * job.text.length);
     box.value = job.text.slice(0, letters);
-    theirs = touched = false;
+    theirs = touched = bitten = false;
     told.push(job.text ? `typed ${letters} of ${job.text.length}` : "taken back");
     if (letters < job.text.length) return no(pick(["user_active", "stopped", "no_way", "failed", "window_closed"]), { letters, way: job.ways[0] });
     const left = Boolean(job.text) && chance(0.6);
@@ -91,7 +99,7 @@ async function story(seed) {
     if (works) win.controls.pop();
     told.push(`wake ${i + 1}: ${r.reason ?? "sent"}`);
     if (r.reason === "draft_waiting") count.drafts++;
-    if (r.reason === "draft_waiting" && !theirs && !touched) wrong.push("our own rest counts as a draft, so nobody can wake it any more");
+    if (r.reason === "draft_waiting" && !theirs && !touched && !(bitten && box.value.trim().length < 16)) wrong.push("our own rest counts as a draft, so nobody can wake it any more");
   }
   return { wrong: wrong.map((what) => ({ seed, what, told })), count };
 }
@@ -130,20 +138,28 @@ async function twoWakes(mess, { later = mess } = {}) {
   return { second: await skywakeFly(ctx, { agent: "opencode", ide: "opencode", text: FIRST }), world, box };
 }
 
-test("two lines of ours in each other are ours: one clean line takes their place", async () => {
-  const { second, world, box } = await twoWakes(MIXED);
-  assert.equal(second.reason ?? null, null, second.detail);
-  assert.deepEqual(world.sent, [FIRST]);
-  assert.equal(box.value, "");
-  assert.ok(MIXED.length > FIRST.length && !MIXED.includes(FIRST));
+// Codex's box on the same evening: a whole line stood there, a covered window showed it late, and the helper that emptied
+// the box only took its last six letters away. What was left counted as the user's text.
+const CUT = FIRST.slice(0, -6);
+
+test("nothing but long pieces of our own lines is ours: one clean line takes their place", async () => {
+  for (const [mess, later] of [[MIXED, MIXED], ["", CUT], [CUT, CUT], ["", FIRST.slice(0, 40)], [MIXED, `${MIXED} ${FIRST.slice(0, 40)}`]]) {
+    const { second, world, box } = await twoWakes(mess, { later });
+    assert.equal(second.reason ?? null, null, `${later}: ${second.detail}`);
+    assert.deepEqual(world.sent, [FIRST]);
+    assert.equal(box.value, "");
+    assert.ok(!later.includes(FIRST));
+  }
 });
 
-test("one word of the user beside them, or only a beginning of our line, and the box is theirs", async () => {
-  const theirs = [`${MIXED} please`, `${MIXED} ${FIRST.slice(0, 40)}`, `please ${MIXED}`, MIXED.replace("IM-02 (start", "IM-03 (start"), MIXED.replace(" and handle", " and don't handle"), `${upTo('"opencode"')}${FIRST.slice(0, 9)}`, FIRST.slice(0, 40), `${FIRST.slice(0, 40)} ${FIRST.slice(60, 70)}`, FIRST.slice(FIRST.indexOf("Call"))];
-  for (const later of theirs) {
-    const { second, world, box } = await twoWakes(MIXED, { later });
-    assert.equal(second.reason, "draft_waiting", later);
-    assert.deepEqual(world.sent, []);
-    assert.equal(box.value, later, "nobody touched it");
+test("one word of the user beside them, or only a short beginning of our line, and the box is theirs", async () => {
+  const theirs = [`${MIXED} please`, `please ${MIXED}`, MIXED.replace("IM-02 (start", "IM-03 (start"), MIXED.replace(" and handle", " and don't handle"), `${upTo('"opencode"')}${FIRST.slice(0, 9)}`, FIRST.slice(0, 15), `${CUT}?`, `${CUT} or not`, `${FIRST.slice(0, 40)} ${FIRST.slice(60, 70)}`, FIRST.slice(FIRST.indexOf("Call"))];
+  for (const mess of ["", MIXED]) {
+    for (const later of theirs) {
+      const { second, world, box } = await twoWakes(mess, { later });
+      assert.equal(second.reason, "draft_waiting", later);
+      assert.deepEqual(world.sent, []);
+      assert.equal(box.value, later, "nobody touched it");
+    }
   }
 });

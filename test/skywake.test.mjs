@@ -1045,7 +1045,7 @@ describe("waking an IDE", { concurrency: true }, () => {
       const r = await wake(ctx, { text: second });
       assert.deepEqual([r.reason, box.value], ["draft_waiting", mine]);
     }
-    for (const [late, ours] of [[`${first}${first}`, true], [`${first}\n${first.slice(0, 40)}`, false], [first.slice(0, 9), false]]) {
+    for (const [late, ours] of [[`${first}${first}`, true], [`${first}\n${first.slice(0, 40)}`, true], [`${first}\n${first.slice(0, 9)}`, false], [first.slice(0, 9), false]]) {
       box.value = "";
       covered = true;
       await wake(ctx, { text: first });
@@ -1053,10 +1053,12 @@ describe("waking an IDE", { concurrency: true }, () => {
       covered = false;
       world.sent.length = 0;
       const r = await wake(ctx, { text: second });
-      // The box was seen empty after the try. A beginning that stands there later could be anybody's.
+      // The box was seen empty after the try. A short beginning that stands there later could be anybody's.
       assert.deepEqual([r.reason, world.sent, box.value], ours ? [null, [second], ""] : ["draft_waiting", [], late], late);
     }
     // Once it is sent, nothing is left to be remembered: only a whole line is still ours.
+    box.value = "";
+    assert.equal((await wake(ctx, { text: first })).sent, true);
     box.value = first.slice(0, 40);
     assert.deepEqual([(await wake(ctx, { text: second })).reason, box.value], ["draft_waiting", first.slice(0, 40)]);
   });
@@ -1404,7 +1406,7 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
     }
     // They were cut off in the middle. On Windows fewer letters can stand there than went out.
     for (const says of [{ reason: "user_active", way: "own" }, { reason: "user_active", way: "front", gaveBack: true }, { reason: "stopped", way: "own" }]) {
-      for (const [stands, letters, ours] of [["[", 1, true], ["[Th", 3, true], ["[TheD", 5, true], [line.slice(0, 40), 40, true], [line.slice(0, 38), 40, true], [line.slice(0, 41), 40, false], ["[Th", 40, false], ["[TheD", 4, false], [`${line.slice(0, 40)} and the logo`, 40, false]]) {
+      for (const [stands, letters, ours] of [["[", 1, true], ["[Th", 3, true], ["[TheD", 5, true], [line.slice(0, 40), 40, true], [line.slice(0, 38), 40, true], [line.slice(0, 41), 40, true], ["[TheDel", 6, false], ["[Th", 40, false], ["[TheD", 4, false], [`${line.slice(0, 40)} and the logo`, 40, false]]) {
         const about = `${JSON.stringify(says)}: “${stands}” after ${letters} letters`;
         const { world, box, first, lines, next } = await tried(stands, { ...says, letters });
         assert.deepEqual([first.reason, box.value, lines], [says.reason, stands, 1], about);
@@ -1450,11 +1452,12 @@ describe("an IDE that isn't at hand", { concurrency: true }, () => {
       kept.box.value = rest;
       assert.deepEqual([(await kept.next()).sent, kept.world.sent], [true, [line]]);
     }
-    // Letters only become more by themselves. Less than before, or the like from an older line: somebody wrote it.
-    for (const less of ["[TheD", line.slice(0, 35)]) {
+    // Letters only become more by themselves. Less than before: the user may have begun like we do, but nobody writes that much of our line.
+    // On 1 January a helper that emptied Codex's box took only six letters away, and the rest kept it asleep for an hour.
+    for (const [less, ours] of [["[TheD", false], [line.slice(0, 15), false], [line.slice(0, 16), true], [line.slice(0, 35), true], [`${line.slice(0, 35)} x`, false]]) {
       const shorter = await tried(line.slice(0, 40), { reason: "user_active", way: "own", letters: 60 });
       shorter.box.value = less;
-      assert.deepEqual([(await shorter.next()).reason, shorter.box.value], ["draft_waiting", less]);
+      assert.deepEqual([(await shorter.next()).reason ?? "sent", shorter.box.value, shorter.world.sent], ours ? ["sent", "", [line]] : ["draft_waiting", less, []], less);
     }
     const more = await tried(line.slice(0, 40), { reason: "user_active", way: "own", letters: 60 });
     more.box.value = line.slice(0, 60);
