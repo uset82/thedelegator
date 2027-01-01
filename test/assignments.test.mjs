@@ -21,14 +21,18 @@ import { recordReceipt, recordWakeEvent } from "../lib/receipts.mjs";
 import {
   acknowledgeAssignment,
   assignTask,
+  assignmentStates,
   assignmentsNeedingWake,
   buildAttention,
+  cancelAssignment,
   decideDelivery,
   decidesAs,
   deliverAssignment,
   memberAvailability,
   requestAssignment,
 } from "../lib/assignments.mjs";
+import { reassignTask } from "../lib/recovery.mjs";
+import { withdraw } from "../lib/guidance.mjs";
 
 const manifest = {
   version: 1,
@@ -698,9 +702,13 @@ test("CM-05 point 7: askFirst and attachments are in the first task_assign publi
     assert.equal(raw.metadata.askFirst, true, "the stored JSON itself has askFirst");
     assert.deepEqual(raw.metadata.attachments, [CM05_ATTACHMENT], "the stored JSON itself has attachments");
 
-    // askFirst is honored only for the human/page; an IDE passing it is ignored.
+    // askFirst and attachments are honored only for the human/page; an IDE's are dropped.
     const byLead = assignTask({ ...cm05(r), sender: "claude", receiver: "deepseek", taskId: "AF2", content: "an IDE asks first", askFirst: true });
     assert.notEqual(cm05Message(r, byLead.assignmentId).metadata.askFirst, true, "an IDE's askFirst is dropped");
+    const withFiles = assignTask({ ...cm05(r), sender: "antigravity", receiver: "deepseek", taskId: "AF5", content: "an IDE attaches files", askFirst: true, attachments: [{ path: "../../secret", hash: "made up" }] });
+    const ideMsg = cm05Message(r, withFiles.assignmentId);
+    assert.equal(ideMsg.metadata.askFirst, undefined, "an IDE's askFirst is dropped, attachments and all");
+    assert.equal(ideMsg.metadata.attachments, undefined, "an IDE's attachments are dropped");
     const stringly = assignTask({ ...cm05(r), sender: "human", receiver: "deepseek", taskId: "AF3", content: "a string is not a yes", askFirst: "true" });
     assert.notEqual(cm05Message(r, stringly.assignmentId).metadata.askFirst, true, "only boolean true asks first");
     const plain = assignTask({ ...cm05(r), sender: "human", receiver: "deepseek", taskId: "AF4", content: "no flags" });
@@ -772,5 +780,88 @@ test("CM-05 point 5: delivery is refused while the agent waits for the user's ye
     assert.ok(later.deliveryId, JSON.stringify(later));
   } finally {
     r.cleanup();
+  }
+});
+
+// ── CM-05 follow-up: handover while waiting, IDE attachments, Stop here ───────
+
+test("CM-05 handover: a waiting IDE gives its other task away with reassignTask; the new owner has it as assigned", () => {
+  const r = repo();
+  try {
+    assignTask({ ...cm05(r), sender: "human", receiver: "codex", taskId: "L1", content: "plan first", askFirst: true });
+    assignTask({ ...cm05(r), sender: "human", receiver: "codex", taskId: "W1", content: "other work" });
+    assert.throws(
+      () => assignTask({ ...cm05(r), sender: "codex", receiver: "deepseek", taskId: "W2", content: "not a handover" }),
+      /You are waiting for the user's yes on Ask me first, so you cannot assign tasks yet\./,
+      "codex really waits on L1 before the hand-over",
+    );
+    const moved = reassignTask({ ...cm05(r), taskId: "W1", fromAgent: "codex", toAgent: "deepseek", by: "codex", reason: "handover" });
+    assert.equal(moved.reassigned, true, JSON.stringify(moved));
+    assert.equal(moved.toAgent, "deepseek");
+    const states = assignmentStates({ repoRoot: r.root, storageDir: r.storageDir, manifest, messages: new MessageBus({ storageDir: r.storageDir }).messages });
+    const owner = states.find((a) => a.taskId === "W1" && a.agent === "deepseek" && !["cancelled", "transferred"].includes(a.state));
+    assert.equal(owner?.state, "assigned", "deepseek has W1 as assigned: " + JSON.stringify(states.map((a) => [a.taskId, a.agent, a.state])));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("CM-05 handover: an approved takeover by a waiting lead goes through", () => {
+  const r = repo();
+  try {
+    assignTask({ ...cm05(r), sender: "human", receiver: "claude", taskId: "L1", content: "plan first", askFirst: true });
+    assignTask({ ...cm05(r), sender: "human", receiver: "claude", taskId: "T1", content: "lead work" });
+    const moved = reassignTask({ ...cm05(r), taskId: "T1", fromAgent: "claude", toAgent: "codex", by: "claude", approved: { proposal: "p1" } });
+    assert.equal(moved.reassigned, true, JSON.stringify(moved));
+    assert.equal(moved.toAgent, "codex");
+    assert.equal(moved.reconciliationMode, "owner_approved", JSON.stringify(moved));
+    const states = assignmentStates({ repoRoot: r.root, storageDir: r.storageDir, manifest, messages: new MessageBus({ storageDir: r.storageDir }).messages });
+    const owner = states.find((a) => a.taskId === "T1" && a.agent === "codex" && !["cancelled", "transferred"].includes(a.state));
+    assert.equal(owner?.state, "assigned", "codex has T1 as assigned: " + JSON.stringify(states.map((a) => [a.taskId, a.agent, a.state])));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("CM-05 stop: after the user withdraws L1 the same IDE can deliver its other task; a cancelled receipt frees it too", () => {
+  // Stop here on the task card: guidance.withdraw records the cancellation and posts the withdrawal.
+  {
+    const r = repo();
+    try {
+      const sha = r.git("rev-parse", "HEAD");
+      assignTask({ ...cm05(r), sender: "claude", receiver: "codex", taskId: "D2", content: "ordinary task" });
+      assignTask({ ...cm05(r), sender: "human", receiver: "codex", taskId: "L1", content: "plan first", askFirst: true });
+      assert.throws(
+        () => deliverAssignment({ ...cm05(r), agent: "codex", taskId: "D2", sha, tests: { command: "node --test test/assignments.test.mjs", result: "passed" } }),
+        /Ask me first is still waiting for the user's yes\./,
+        "before the withdrawal D2 cannot be delivered",
+      );
+      const ctx = { repoRoot: r.root, storageDir: r.storageDir, manifest, bus: new MessageBus({ storageDir: r.storageDir }) };
+      const left = withdraw(ctx, { by: "human", agent: "codex", taskId: "L1" });
+      assert.equal(left.taskId, "L1", JSON.stringify(left));
+      const delivered = deliverAssignment({ ...cm05(r), agent: "codex", taskId: "D2", sha, tests: { command: "node --test test/assignments.test.mjs", result: "passed" } });
+      assert.ok(delivered.deliveryId, "Stop here frees the IDE: " + JSON.stringify(delivered));
+    } finally {
+      r.cleanup();
+    }
+  }
+  // A cancelled receipt with no withdrawal message: the work states handed to askFirstFor
+  // are what settle the lock here.
+  {
+    const r = repo();
+    try {
+      const sha = r.git("rev-parse", "HEAD");
+      assignTask({ ...cm05(r), sender: "claude", receiver: "codex", taskId: "D3", content: "ordinary task" });
+      const locked = assignTask({ ...cm05(r), sender: "human", receiver: "codex", taskId: "L2", content: "plan first", askFirst: true });
+      assert.throws(
+        () => deliverAssignment({ ...cm05(r), agent: "codex", taskId: "D3", sha, tests: { command: "node --test test/assignments.test.mjs", result: "passed" } }),
+        /Ask me first is still waiting for the user's yes\./,
+      );
+      cancelAssignment({ ...cm05(r), assignmentId: locked.assignmentId, by: "human", source: "cli" });
+      const delivered = deliverAssignment({ ...cm05(r), agent: "codex", taskId: "D3", sha, tests: { command: "node --test test/assignments.test.mjs", result: "passed" } });
+      assert.ok(delivered.deliveryId, "a cancelled receipt frees the IDE: " + JSON.stringify(delivered));
+    } finally {
+      r.cleanup();
+    }
   }
 });
