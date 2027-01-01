@@ -228,5 +228,5 @@ test("IM-03: Windows lane matching ignores case in globs and paths", () => {
   assert.equal(globToRegExp("lib/ui/*.mjs", false).test("LIB/UI/CHAT.MJS"), false, "case-sensitive stays available");
   assert.equal(matches("LIB/LANES.MJS", ["lib/lanes.mjs"]), process.platform === "win32");
   const manifest = { agents: { workbuddy: { owns: ["lib/lanes.mjs"] } } };
-  assert.equal(ownerOf("LIB/LANES.MJS", manifest)?.agent, process.platform === "win32" ? "workbuddy" : null);
+  assert.deepEqual(ownerOf("LIB/LANES.MJS", manifest), process.platform === "win32" ? { agent: "workbuddy", shared: false } : null);
 });
