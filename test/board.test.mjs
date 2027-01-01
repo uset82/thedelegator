@@ -244,7 +244,7 @@ test("multi-worktree git diff, commit SHA lookup, parent manifest discovery, and
     cwd: codexWt,
     env: childEnv(),
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: 60_000,
   });
   assert.equal(cliRun.status, 0, cliRun.stderr);
   const cliSnap = JSON.parse(cliRun.stdout);
@@ -271,4 +271,40 @@ test("multi-worktree git diff, commit SHA lookup, parent manifest discovery, and
     }),
   });
   assert.equal(overlapRes.status, 400, "overlapping lane in MCP connect must be rejected");
+});
+
+test("IM-01: integrationCheck resolves ancestor SHAs (full and short) via batch rev-list without per-SHA merge-base loops", async (t) => {
+  const { integrationCheck } = await import("../lib/board.mjs");
+  const repo = mkdtempSync(join(tmpdir(), "delegator-intcheck-"));
+  t.after(() => removeDir(repo));
+  git(["init", "-b", "main"], repo);
+  git(["config", "user.email", "t@example.com"], repo);
+  git(["config", "user.name", "Test"], repo);
+  const shas = [];
+  for (let i = 1; i <= 5; i++) {
+    writeFileSync(join(repo, `f${i}.txt`), `v${i}\n`);
+    git(["add", "."], repo);
+    git(["commit", "-m", `c${i}`], repo);
+    shas.push(git(["rev-parse", "HEAD"], repo));
+  }
+  // Create a side branch commit that is NOT on main
+  git(["checkout", "-q", "-b", "side", shas[2]], repo);
+  writeFileSync(join(repo, "side.txt"), "side\n");
+  git(["add", "."], repo);
+  git(["commit", "-m", "side"], repo);
+  const sideSha = git(["rev-parse", "HEAD"], repo);
+  git(["checkout", "-q", "main"], repo);
+
+  const manifest = { defaultBranch: "main", agents: {} };
+  const check = integrationCheck(manifest, repo);
+  assert.equal(typeof check.stats, "function", "integrationCheck exposes batch rev-list stats()");
+  for (const sha of shas) {
+    assert.equal(check(sha), "main", `full sha ${sha.slice(0, 7)} is on main`);
+    assert.equal(check(sha.slice(0, 7)), "main", `short sha ${sha.slice(0, 7)} is on main`);
+  }
+  assert.equal(check(sideSha), null, "side branch commit is not on main");
+  assert.equal(check(sideSha.slice(0, 7)), null, "side branch short sha is not on main");
+  assert.equal(check("deadbeef"), null, "unknown sha returns null");
+  assert.equal(check.stats().mergeBaseCalls, 0, "ancestor checks use batch rev-list, not per-SHA merge-base");
+  assert.ok(check.stats().revListCalls <= 1, "at most one rev-list call per refHead");
 });

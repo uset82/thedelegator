@@ -8,3 +8,6 @@ lib/report.local.mjs
 
 thedelegator-*.tgz
 .delegator/
+__pycache__/
+*.pyc
+*.miora

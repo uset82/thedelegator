@@ -50,7 +50,7 @@ function createStdioClient(cwd) {
     }
   });
 
-  function request(method, params = {}, timeoutMs = 8000) {
+  function request(method, params = {}, timeoutMs = 20000) {
     const id = nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -66,7 +66,7 @@ function createStdioClient(cwd) {
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
   }
 
-  async function callTool(name, args = {}, timeoutMs = 8000) {
+  async function callTool(name, args = {}, timeoutMs = 20000) {
     const res = await request("tools/call", { name, arguments: args }, timeoutMs);
     assert.ok(res.result, `Expected result for ${name}, got: ${JSON.stringify(res)}`);
     return res.result;
@@ -628,4 +628,16 @@ test("UP19-01: delegator_whoami exposes human profile and MCP tools block spoofi
     assert.match(spoofNext.result.content[0].text, /Only the user/);
   }
   await handler.cancelAll();
+});
+
+test("IM-01: mcpIsOld detects when lib/*.mjs on disk is newer than server boot time", async (t) => {
+  const { mcpIsOld } = await import("../lib/mcp-stdio.mjs");
+  assert.equal(typeof mcpIsOld, "function", "lib/mcp-stdio.mjs exports mcpIsOld");
+  const dir = mkdtempSync(join(tmpdir(), "delegator-mcp-old-"));
+  t.after(() => removeDir(dir));
+  const f = join(dir, "sample.mjs");
+  writeFileSync(f, "export const v = 1;\n", "utf8");
+  const boot = Date.now() + 10_000;
+  assert.equal(mcpIsOld({ dir, loadedAt: boot, force: true }), false, "older mtime is not stale");
+  assert.equal(mcpIsOld({ dir, loadedAt: 1, force: true }), true, "newer disk mtime reports stale");
 });

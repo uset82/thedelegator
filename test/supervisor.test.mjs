@@ -3259,3 +3259,127 @@ test("CM-01: pulseIdleAgents treats 'propose' as actionable once to write the pl
   assert.deepEqual(whileWaiting.woken, [], "never wakes an IDE while waitingOnUser is true");
   assert.equal(wakeCalls, 1);
 });
+
+test("IM-01: wakeEvidence rejects conflicting explicit assignmentId on same taskId", async (t) => {
+  const { writeWakeRecord, verifyPendingWakes, readWakeRecord } = await import("../lib/wake.mjs");
+  const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+  const t0 = Date.now() - 10_000;
+  const sentIso = new Date(t0).toISOString();
+  writeWakeRecord(p.ctx, "ada", {
+    dutyKey: "work:msg_new_assign",
+    taskId: "T9",
+    assignmentId: "msg_new_assign",
+    state: "sent",
+    sentAt: sentIso,
+    tier: "skywake",
+    tries: 1,
+    failedTries: 0,
+  });
+
+  // Message posted after sentAt for the SAME taskId "T9", but explicitly tagged with an OLD assignmentId.
+  p.bus().publish({
+    sender: "ada",
+    receiver: "linus",
+    role: "builder",
+    type: "progress_report",
+    timestamp: new Date(t0 + 2000).toISOString(),
+    content: "Late note about superseded revision",
+    metadata: { taskId: "T9", assignmentId: "msg_old_assign" },
+  });
+
+  const verified1 = verifyPendingWakes(p.ctx, { now: t0 + 3000, messages: p.bus().messages });
+  assert.equal(verified1.length, 0, "conflicting explicit assignmentId must not verify the new wake");
+  assert.equal(readWakeRecord(p.ctx, "ada").state, "sent");
+
+  // Message with the matching assignmentId DOES verify it.
+  p.bus().publish({
+    sender: "ada",
+    receiver: "linus",
+    role: "builder",
+    type: "progress_report",
+    timestamp: new Date(t0 + 4000).toISOString(),
+    content: "Working on new revision",
+    metadata: { taskId: "T9", assignmentId: "msg_new_assign" },
+  });
+  const verified2 = verifyPendingWakes(p.ctx, { now: t0 + 5000, messages: p.bus().messages });
+  assert.equal(verified2.length, 1, "matching assignmentId verifies the wake");
+  assert.equal(readWakeRecord(p.ctx, "ada").state, "verified_awake");
+});
+
+test("IM-01: supervision-cli phase uses sign(flags), plans --track=<missing> stays honest, plans --for=main works, decide validates args, and edit-rules blocks .DELEGATOR case-insensitively", async (t) => {
+  const { createSupervisionCommands } = await import("../lib/supervision-cli.mjs");
+  const { createMcpStdioHandler } = await import("../lib/mcp-stdio.mjs");
+  const { createContractCommands } = await import("../lib/contract-cli.mjs");
+  const { judgeEdit } = await import("../lib/edit-rules.mjs");
+  const { buildCmdShellInvocation } = await import("../lib/connectors/ide-wake.mjs");
+
+  const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
+  const mcp = createMcpStdioHandler({ repoRoot: p.root, storageDir: p.ctx.storageDir, manifest: p.manifest, caller: "agent" });
+  t.after(() => mcp.cancelAll());
+  await mcp.callTool("delegator_plan", { sender: "linus", for: "main", title: "Main wave", phases: ["First main phase"] });
+  await mcp.callTool("delegator_plan", { sender: "linus", for: "ada", title: "Ada plan", phases: ["Ada p1"] });
+
+  // 1) Unknown --track must NOT silently fall back to the main track.
+  const missing = await mcp.callTool("delegator_plans", { track: "does-not-exist" });
+  assert.equal(missing.missingTrack, "does-not-exist");
+  assert.equal(missing.main.total, 0);
+  assert.deepEqual(missing.members, []);
+
+  // 2) plans --for=main must return main plan cleanly instead of throwing "Nobody here is called main".
+  const mainOnly = await mcp.callTool("delegator_plans", { agent: "main" });
+  assert.equal(mainOnly.main.title, "Main wave");
+  assert.deepEqual(mainOnly.members, []);
+
+  // 3) CLI `phase` passes the whole `flags` object to sign(flags), NOT flags.from (prevents TypeError and spoofing).
+  const logs = [];
+  const origLog = console.log;
+  const origErr = console.error;
+  const prevCode = process.exitCode;
+  try {
+    console.log = (s) => logs.push(String(s));
+    console.error = (s) => logs.push(String(s));
+    const cmds = createSupervisionCommands({
+      loadManifest: () => ({ manifest: p.manifest, root: p.root }),
+      yours: () => false,
+    });
+    // Running `phase p1 --from=ada` must mark Ada's phase (not throw TypeError or spoof HUMAN).
+    await cmds.phase(["p1", "--from=ada"]);
+    assert.notEqual(process.exitCode, 2, `phase --from=ada should succeed, got: ${logs.join("\n")}`);
+    assert.match(logs.join("\n"), /Marked p1 done: Ada p1/);
+  } finally {
+    console.log = origLog;
+    console.error = origErr;
+    process.exitCode = prevCode;
+  }
+
+  // 4) decide CLI validates missing --verdict / --agent cleanly (no literal "?").
+  const errs = [];
+  const origExit = process.exit;
+  try {
+    console.error = (s) => errs.push(String(s));
+    process.exit = (code) => { throw Object.assign(new Error(`exit:${code}`), { code }); };
+    const contractCmds = createContractCommands({ loadManifest: () => ({ manifest: p.manifest, root: p.root }), yours: () => false });
+    await assert.rejects(() => contractCmds.decide(["--from=linus", "--task=X1", "--accept"]), /exit:2/);
+    assert.match(errs.join("\n"), /--verdict=accepted/);
+    errs.length = 0;
+    await assert.rejects(() => contractCmds.decide(["--from=linus", "--task=X1", "--verdict=accepted"]), /exit:2/);
+    assert.match(errs.join("\n"), /--agent=<assignee>/);
+  } finally {
+    console.error = origErr;
+    process.exit = origExit;
+  }
+
+  // 5) edit-rules keptFile blocks uppercase .DELEGATOR/ and AGENTS.MANIFEST.JSON paths too.
+  const blockManifest = { ...p.manifest, supervision: { mode: "block" } };
+  const badDel = judgeEdit({ repoRoot: p.root, storageDir: p.ctx.storageDir, manifest: blockManifest, agent: "ada", paths: [".DELEGATOR/messages/x.json"] });
+  assert.equal(badDel.ok, false, ".DELEGATOR uppercase path must be blocked");
+  const badTeam = judgeEdit({ repoRoot: p.root, storageDir: p.ctx.storageDir, manifest: blockManifest, agent: "ada", paths: ["AGENTS.MANIFEST.JSON"] });
+  assert.equal(badTeam.ok, false, "AGENTS.MANIFEST.JSON uppercase path must be blocked");
+
+  // 6) ide-wake win32 .cmd invocation helper avoids shell:true and neutralizes cmd metacharacters.
+  assert.equal(typeof buildCmdShellInvocation, "function", "ide-wake exports buildCmdShellInvocation");
+  const inv = buildCmdShellInvocation("C:\\tools\\ide.cmd", ["--prompt", "hi & calc | %PATH% > out.txt"]);
+  assert.equal(inv.shell, false);
+  assert.match(inv.command, /cmd\.exe$/i);
+  assert.ok(inv.args.includes("/d") && inv.args.includes("/s") && inv.args.includes("/c"));
+});

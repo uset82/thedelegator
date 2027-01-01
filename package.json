@@ -20,8 +20,11 @@
   "files": [
     "bin/",
     "lib/",
-    "!lib/report.local.mjs",
     "templates/",
+    "!lib/report.local.mjs",
+    "!**/__pycache__/**",
+    "!**/*.pyc",
+    "!**/*.miora",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"

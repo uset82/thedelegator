@@ -141,7 +141,7 @@ function loadManifest({ create = false } = {}) {
     return { manifest: m, manifestPath, root, folder: root };
   }
   const { root, manifestPath, folder } = project;
-  const m = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const m = JSON.parse(readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, ""));
   validate(m, manifestPath);
   return { manifest: applyApproved(m, { repoRoot: root }), manifestPath, root, folder };
 }

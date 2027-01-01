@@ -332,3 +332,11 @@ test("TD-08: a taken-back task accepted on a side branch that does not hold the 
   assert.ok(preview.blockers.some((b) => b.includes("was taken back, and nothing later of this task is accepted")),
     `expected taken-back blocker, got: ${JSON.stringify(preview.blockers)}`);
 });
+
+test("IM-01: sameRepoPath matches Windows drive-letter case differences cleanly", async () => {
+  const { sameRepoPath } = await import("../lib/integration.mjs");
+  assert.equal(typeof sameRepoPath, "function", "lib/integration.mjs exports sameRepoPath");
+  assert.equal(sameRepoPath("C:\\Users\\demo\\repo", "c:\\Users\\demo\\repo", "win32"), true);
+  assert.equal(sameRepoPath("C:\\Users\\demo\\repo", "C:\\Users\\demo\\other", "win32"), false);
+  assert.equal(sameRepoPath("/tmp/Repo", "/tmp/repo", "linux"), false);
+});

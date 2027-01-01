@@ -1114,3 +1114,27 @@ test("CM-01 E2E walk: askFirst with a folder exposes the folder in delegator_nex
   const stepAfterYes = await ide.callTool("delegator_next", { agent: "ada" });
   assert.equal(stepAfterYes.step?.kind, "answer", "clicking Yes, go ahead wakes/prompts the IDE with an answer step instead of Nothing waits for you");
 });
+
+test("IM-01: GET /api/chat calls syncFromDisk so external cross-process messages appear immediately without waiting for poll", async (t) => {
+  const { MessageBus } = await import("../lib/bus.mjs");
+  const { you, get, where } = await open(t);
+  const sent = await you("/api/chat", { text: "@ada quick status check", chat: "everyone" });
+  assert.equal(sent.status, 200, sent.text);
+
+  // Simulate another process (e.g. MCP stdio server) writing a reply straight to disk without calling hub.bus.syncFromDisk().
+  const externalBus = new MessageBus({ storageDir: where.storageDir, persist: true, watch: false, load: false });
+  externalBus.publish({
+    sender: "ada",
+    receiver: "human",
+    role: "builder",
+    type: "progress_report",
+    content: "Immediate cross-process reply from external MCP process.",
+    metadata: { chat: "everyone", replyTo: sent.json.id },
+  });
+
+  // Without waiting for fs.watch or the 2s poll, GET /api/chat must immediately surface the disk reply.
+  const view = (await get("/api/chat")).json;
+  const item = view.items.find((i) => i.id === sent.json.id);
+  assert.equal(item?.states?.find((s) => s.who === "ada")?.state, "done", "GET /api/chat synced external disk reply immediately");
+  assert.ok(view.items.some((i) => /Immediate cross-process reply/.test(i.text)), "reply message appears immediately on GET /api/chat");
+});

@@ -683,3 +683,14 @@ test("UP19-01 approval pinning: rememberTeam, approveAndSave empty baseline, and
   assert.equal(humanOf(loadTeam(ctxLegacy)).name, "LegacyHijack", "acceptTeamFile explicitly approves the edited human profile");
   assert.deepEqual(readApproved(ctxLegacy).human, { name: "LegacyHijack" });
 });
+
+test("IM-01: readTeamFile parses UTF-8 BOM-prefixed agents.manifest.json cleanly", async (t) => {
+  const { teamFilePath } = await import("../lib/team.mjs");
+  const p = makeProject(t);
+  const expectedProject = p.manifest().project;
+  const raw = readFileSync(teamFilePath(p.root), "utf8");
+  writeFileSync(teamFilePath(p.root), `\uFEFF${raw}`, "utf8");
+  const loaded = loadTeam(ctxOf(p));
+  assert.ok(loaded, "BOM-prefixed team file must not return null");
+  assert.equal(loaded.project, expectedProject);
+});
