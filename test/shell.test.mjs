@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { postMessage } from "../lib/chat.mjs";
 import { createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { noteWindow } from "../lib/presence.mjs";
-import { memberHere } from "../lib/shell.mjs";
+import { memberHere, signer } from "../lib/shell.mjs";
 import { rememberTeam } from "../lib/team.mjs";
 import { TEAM, cli, makeProject, readyPlans } from "./team-helpers.mjs";
 
@@ -69,9 +69,11 @@ test("a command needs no name in that shell, and a tool's name works as a comman
   assert.match(run("receipt", "--task=T1", "--state=started").err, /No assignment of T1 to linus/);
   assert.match(run("delegator_next", "--agent=linus").out, /Nothing waits for you/);
 
-  // In a terminal of your own it is you.
-  cli(p.root, ["say", "ada", "--text=How is it going?"]);
-  assert.deepEqual([p.last().sender, p.last().metadata.to], ["human", ["ada"]]);
+  // A pipe has no terminal, so an unmarked shell cannot sign as human; a real terminal can.
+  const unmarked = cli(p.root, ["say", "ada", "--text=How is it going?"]);
+  assert.equal(unmarked.code, 2, `${unmarked.out}\n${unmarked.err}`);
+  assert.match(unmarked.err, /Say who you are: --from=<name>/);
+  assert.equal(signer(undefined, { manifest: p.manifest(), root: p.root, storageDir: p.ctx.storageDir }, "from", { env: {}, cwd: p.root, yours: true }), "human");
 });
 
 test("a word to one IDE alone wants something from it; said as a report it is news", async (t) => {

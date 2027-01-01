@@ -49,7 +49,7 @@ import {
   wakeRetryDelayMs,
   writeWakeRecord,
 } from "../lib/wake.mjs";
-import { activeLead, changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
+import { AGENT_ENV, activeLead, changeTeam, loadTeam, rememberTeam } from "../lib/team.mjs";
 import { childEnv } from "./helpers.mjs";
 import { TEAM, atEnd, cli, fakeClock, git, makeProject, readyPlans, removeDir } from "./team-helpers.mjs";
 
@@ -3314,8 +3314,17 @@ test("IM-01: supervision-cli phase uses sign(flags), plans --track=<missing> sta
   const { judgeEdit } = await import("../lib/edit-rules.mjs");
   const { buildCmdShellInvocation } = await import("../lib/connectors/ide-wake.mjs");
 
+  const savedAgentEnv = Object.fromEntries(AGENT_ENV.map((k) => [k, process.env[k]]));
+  for (const k of AGENT_ENV) delete process.env[k];
+  t.after(() => {
+    for (const [k, v] of Object.entries(savedAgentEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
   const p = team(t, { agents: { ada: { ide: "workbuddy" }, linus: { ide: "claude_code" } } });
-  const mcp = createMcpStdioHandler({ repoRoot: p.root, storageDir: p.ctx.storageDir, manifest: p.manifest, caller: "agent" });
+  const mcp = createMcpStdioHandler({ repoRoot: p.root, storageDir: p.ctx.storageDir, manifest: p.manifest, caller: "agent", seen: { env: {} } });
   t.after(() => mcp.cancelAll());
   await mcp.callTool("delegator_plan", { sender: "linus", for: "main", title: "Main wave", phases: ["First main phase"] });
   await mcp.callTool("delegator_plan", { sender: "linus", for: "ada", title: "Ada plan", phases: ["Ada p1"] });
