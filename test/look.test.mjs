@@ -243,6 +243,19 @@ test("Make it a task in the human room requires picking an IDE, and an empty rol
   assert.match(src, /problem: who \? null : "Pick who gets the task"/, "without a chosen IDE the task cannot be sent");
 });
 
+test("UE-02: one Everyone room, #chat/human alias, no card hijack, and explicit Reply", () => {
+  const chat = text("chat.js");
+  assert.match(chat, /what === "human" \? "everyone"/, "#chat/human redirects to Everyone");
+  assert.match(chat, /ui\.chat !== "everyone" && ui\.chat !== "human" && ui\.section === "chats"/, "auto-assigned tasks never pick the human room");
+  assert.match(chat, /"reply-ask": \(\{ ask: id \}\)/, "the explicit Reply button on an ask card is wired");
+  assert.match(chat, /ask\?\.kind === "case" && ask\.about\.length && !named\.length && !said\.all && privateChat/, "open case cards do not hijack plain Everyone lines");
+  assert.match(chat, /includes\(ask\?\.kind\) && privateChat \? ask\.from : null/, "open question cards do not hijack plain Everyone lines");
+
+  const screens = text("chat-screens.js");
+  assert.match(screens, /const \[everyone, \.\.\.ides\] = v\.chats;/, "the chat list has one Everyone room and no second You room");
+  assert.match(screens, /if \(plan\.room\) return \[face\(\{ ide: "all" \}, "small"\), h\("span", null, "Everyone"\), missing\]/, "plan.room footer says Everyone only");
+});
+
 test("the human has the Tabler user icon and a named face in the chat", () => {
   assert.match(text("icons.svg"), /<symbol id="user" viewBox="0 0 24 24">/, "the user icon is shipped");
   assert.match(text("chat-dom.js"), /icon\("user"\)/, "the human face uses it");

@@ -17,7 +17,7 @@ import { ANSWERS, openPermission } from "../lib/permissions.mjs";
 import { markSeen, noteWindow } from "../lib/presence.mjs";
 import { recordReceipt } from "../lib/receipts.mjs";
 import { writeJson, writeText } from "../lib/store.mjs";
-import { askCard, chatList, head, planTalk, talk, taskList, teamPage } from "../templates/ui/chat-screens.js";
+import { askCard, chatList, head, planTalk, talk, taskList, teamPage, toLine } from "../templates/ui/chat-screens.js";
 import { homePage } from "../templates/ui/home.js";
 import { writeWakeRecord } from "../lib/wake.mjs";
 import { TEAM, fakeClock, git, makeProject, startHub } from "./team-helpers.mjs";
@@ -166,9 +166,9 @@ test("each chat knows what waits for you and what is new since you were there", 
   say("human", "Good.");
   say("grace", "Only for you: the text has a mistake.", { chat: "grace" });
   const { chats } = view();
-  assert.deepEqual(chats.map((c) => c.id), ["everyone", "human", "linus", "ada", "grace"], "your own row stands beside the IDEs, and your delegator is the first IDE");
-  assert.deepEqual(chats.map((c) => c.unread), [1, 0, 0, 0, 1], "your own words are never new, and what comes in a chat you never opened is");
-  assert.deepEqual(chats.map((c) => c.role), ["", "You", "Delegator", "", "Backup"]);
+  assert.deepEqual(chats.map((c) => c.id), ["everyone", "linus", "ada", "grace"], "one Everyone room, and your delegator is the first IDE");
+  assert.deepEqual(chats.map((c) => c.unread), [1, 0, 0, 1], "your own words are never new, and what comes in a chat you never opened is");
+  assert.deepEqual(chats.map((c) => c.role), ["", "Delegator", "", "Backup"]);
   assert.equal(view({ chat: "grace" }).items.length, 1);
   assert.equal(view({ chat: "nobody" }).chat.id, "everyone", "a chat that isn't there shows the shared one");
 });
@@ -1512,7 +1512,7 @@ test("the Team card uses the member's sign of life against its last try", async 
   assert.deepEqual(ada.wakeAnswer, { state: "ready", say: "Listening. It reads its messages by itself", help: null });
 });
 
-test("UP19-03: the human is a named person in the chat, with a face, a room, and a page-only profile", (t) => {
+test("UP19-03 / UE-02: the human has a named identity, face, profile card, and one Everyone room", (t) => {
   domStub();
   const named = { ...structuredClone(led), human: { name: "Alex", role: "Owner" } };
   const { view, say } = start(t, { manifest: named });
@@ -1524,31 +1524,17 @@ test("UP19-03: the human is a named person in the chat, with a face, a room, and
   assert.equal(v.team.members.some((m) => m.name === "human"), false, "the human is never an IDE member");
   assert.equal(v.chats[0].show, "Everyone");
   assert.equal(v.chat.sub, "Alex and 3 IDEs", "the Everyone header names the human");
-  const row = v.chats.find((c) => c.isHuman);
-  assert.deepEqual([row.id, row.show, row.role, row.ide, row.isHuman], ["human", "Alex", "Owner", "human", true]);
-  assert.equal(view({ chat: "human" }).chat.sub, "Owner", "the human room names the role");
+  assert.deepEqual(v.chats.map((c) => c.id), ["everyone", "linus", "ada", "grace"], "one Everyone room, no second You room");
 
   const ui = { section: "chats", chat: "everyone", task: null, dark: false, found: null, open: new Set(), shut: new Set() };
   const rows = walk(chatList(ui, v));
-  const humanRow = rows.find((n) => n.dataset?.key === "human");
-  assert.ok(humanRow, "the human has a row in the chat list");
-  assert.equal(humanRow.attributes.href, "#chat/human");
-  assert.ok(walk(humanRow).some((n) => n.attributes?.href === "/ui/icons.svg#user"), "the face uses the Tabler user icon");
-  assert.ok(humanRow.textContent.includes("Alex"));
-  const ideGroup = rows.find((n) => n.attributes?.class === "group" && n.textContent === "IDEs");
-  assert.ok(ideGroup && rows.indexOf(ideGroup) > rows.indexOf(humanRow), "the human is not listed under IDEs");
-
-  const told = say("ada", "Can you decide this in the chat?", { chat: "human", to: "human" });
-  const humanRoom = view({ chat: "human" });
-  assert.equal(humanRoom.items.some((i) => i.id === told.id), true, "messages in chat:human show in the human room");
-  const humanHead = walk(head({ ...ui, chat: "human" }, humanRoom));
-  assert.ok(humanHead.some((n) => n.attributes?.href === "/ui/icons.svg#user"), "the #chat/human header shows the human face");
-  assert.ok(humanHead.some((n) => n.nodeName === "H1" && n.textContent === "Alex"), "and the human name");
+  assert.equal(rows.some((n) => n.dataset?.key === "human"), false, "no second You row in the chat list");
+  assert.ok(walk(rows.find((n) => n.dataset?.key === "everyone")).some((n) => n.attributes?.href === "/ui/icons.svg#users"), "Everyone keeps its room icon");
 
   const mine = say("human", "Yes, keep it.", { chat: "human", to: "ada" });
-  const talkNodes = walk(talk({ ...ui, activity: "all", find: () => [], newFrom: null }, view({ chat: "human" })));
+  const talkNodes = walk(talk({ ...ui, activity: "all", find: () => [], newFrom: null }, view({ chat: "everyone" })));
   const yours = talkNodes.find((n) => n.attributes?.id === mine.id);
-  assert.ok(yours, "your message is drawn");
+  assert.ok(yours, "your message is drawn in Everyone");
   assert.ok(walk(yours).some((n) => n.attributes?.href === "/ui/icons.svg#user"), "your face stands beside your words");
   assert.ok(walk(yours).some((n) => n.nodeName === "B" && n.textContent === "Alex"), "your name stands beside your words");
 
@@ -1565,6 +1551,45 @@ test("UP19-03: the human is a named person in the chat, with a face, a room, and
   assert.ok(homeNodes.some((n) => n.attributes?.href === "/ui/icons.svg#user"), "#home flow shows the human face");
 
   const plain = start(t, { manifest: led }).view();
-  assert.deepEqual([plain.human.show, plain.chats.find((c) => c.isHuman).role, plain.chat.sub], ["You", "You", "You and 3 IDEs"], "without a human profile the default name stays You");
+  assert.deepEqual([plain.human.show, plain.chat.sub], ["You", "You and 3 IDEs"], "without a human profile the default name stays You");
   assert.deepEqual(plain.people.human, { show: "You", name: "", role: "", ide: "human", logo: null, logoSource: "", isHuman: true });
+});
+
+test("UE-02: an unaddressed human Everyone line has no delegator overline", (t) => {
+  const { say, view } = start(t);
+  const plain = say("human", "Let's ship the header now.");
+  const mine = item(view(), plain.id);
+  assert.deepEqual(mine.to, [], "no 'for Linus' overline on a plain Everyone line");
+  const named = say("human", "Ada, check the header.", { to: "ada" });
+  assert.deepEqual(item(view(), named.id).to, ["Ada"], "a named line still shows who it is for");
+});
+
+test("UE-02: the Everyone footer names Everyone, and empty Everyone and Team copy stay room-first", (t) => {
+  domStub();
+  const { view } = start(t);
+  const v = view();
+  const ui = { section: "chats", chat: "everyone", task: null, dark: false, found: null, open: new Set(), shut: new Set() };
+
+  const footer = walk(toLine(v, { how: "say", names: ["linus"], all: false, room: true, answers: false }));
+  assert.ok(footer.some((n) => n.textContent === "Everyone"), "the room footer says Everyone");
+  assert.doesNotMatch(footer.map((n) => n.textContent).join(" "), /each one answers|Linus/, "never 'each one answers' and never the delegator name");
+
+  const empty = walk(talk({ ...ui, activity: "all", find: () => [], newFrom: null }, { ...v, items: [] }));
+  assert.doesNotMatch(empty.map((n) => n.textContent).join(" "), /With no name, Linus answers/, "empty Everyone copy does not name the delegator");
+  assert.ok(empty.some((n) => n.textContent === "Write to your team"), "empty Everyone still invites you to write");
+
+  const team = walk(teamPage(ui, v, { ides: [], tools: {} }));
+  assert.ok(team.some((n) => n.textContent === "Sees to it that a line without a name gets an answer."), "Delegator setting copy says what the role does");
+});
+
+test("UE-02: an open question or case card with no ready options offers an explicit Reply", (t) => {
+  domStub();
+  const { say, view } = start(t);
+  const asked = say("ada", "Can I change the header?", { to: "human", type: "question" });
+  const v = view();
+  const ask = v.asks.find((a) => a.id === asked.id);
+  assert.ok(ask && ask.options.length === 0, "an open question with no ready options");
+  const nodes = walk(askCard({ task: null }, v, [ask], 0));
+  assert.ok(nodes.some((n) => n.dataset?.act === "reply-ask" && n.dataset?.ask === asked.id), "the card has an explicit Reply button");
+  assert.equal(nodes.some((n) => n.dataset?.act === "choose"), false, "no ready option buttons to click");
 });

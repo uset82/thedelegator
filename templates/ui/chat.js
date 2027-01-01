@@ -157,15 +157,16 @@ function planFor(words) {
   // Not while you are still typing the name.
   const unknown = over.kind === "names" ? null : (said.unknown[0] ?? null);
   const { ask } = askNow();
+  const privateChat = ui.section === "chats" && ui.chat !== "everyone" && ui.chat !== "human";
   if (ui.mode?.how === "changes") return { how: "changes", names: [ui.mode.who] };
   if (ui.mode?.how === "task") {
     const who = ui.mode.who ?? (named.length === 1 ? named[0] : ui.chat !== "everyone" && ui.chat !== "human" && ui.section === "chats" ? ui.chat : null);
     return { how: "task", names: who ? [who] : [], problem: who ? null : "Pick who gets the task" };
   }
   if (ui.replyTo && !named.length && !said.all) return { how: "say", names: [ui.replyTo.by], unknown };
-  if (ask?.kind === "case" && ask.about.length && !named.length && !said.all) return { how: "case", names: ask.about, ask };
+  if (ask?.kind === "case" && ask.about.length && !named.length && !said.all && privateChat) return { how: "case", names: ask.about, ask };
   const task = ui.section === "tasks" ? v.tasks.find((t) => t.id === ui.task) : null;
-  const asker = ["question", "permission", "files"].includes(ask?.kind) ? ask.from : null;
+  const asker = ["question", "permission", "files"].includes(ask?.kind) && privateChat ? ask.from : null;
   const who = whoGets({ text: words, people, lead: task && !asker ? task.who : v.team.leads, chat: ui.section === "chats" ? ui.chat : "everyone", asker, human: v.human });
   return { ...who, how: who.answers ? "answer" : "say", ask, unknown, task };
 }
@@ -325,7 +326,7 @@ function goWhere() {
   ui.drafts.set(draftKey(), text.value);
   ui.section = ["home", "tasks", "team", "settings"].includes(section) ? section : "chats";
   ui.task = section === "tasks" ? (what === "plan" && message ? `plan:${message}` : what || null) : null;
-  if (ui.section === "chats") ui.chat = what || "everyone";
+  if (ui.section === "chats") ui.chat = what === "human" ? "everyone" : what || "everyone";
   ui.goTo = section === "chat" && message ? message : null;
   // In a narrow window the tasks are in the menu, so it stays until you pick one.
   if (ui.section !== "tasks" || ui.task) document.body.classList.remove("menu");
@@ -497,6 +498,16 @@ const ACTS = {
     const line = item.text.replace(/\s+/g, " ").trim();
     ui.replyTo = { id, by: item.by, text: line.length > 60 ? `${line.slice(0, 60)}…` : line };
     ui.mode = null;
+    again();
+    text.focus();
+  },
+  "reply-ask": ({ ask: id }) => {
+    const a = asksHere().find((x) => x.id === id);
+    if (!a) return;
+    const line = String(a.text ?? "").replace(/\s+/g, " ").trim();
+    ui.replyTo = { id: a.id, by: a.from, text: line.length > 60 ? `${line.slice(0, 60)}…` : line };
+    ui.mode = null;
+    ui.ask = 0;
     again();
     text.focus();
   },

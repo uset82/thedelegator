@@ -118,13 +118,12 @@ function chatRow(ui, v, c) {
 export function chatList(ui, v) {
   if (ui.found) return found(ui, v);
   const waiting = v.chats.filter((c) => c.needs);
-  const [everyone, human, ...ides] = v.chats;
+  const [everyone, ...ides] = v.chats;
   const rest = ides.filter((c) => !c.needs);
   return [
     waiting.length > 0 && h("p", { class: "group", key: "g-you" }, "Needs you"),
     waiting.map((c) => chatRow(ui, v, c)),
     !everyone.needs && chatRow(ui, v, everyone),
-    !human.needs && chatRow(ui, v, human),
     rest.length > 0 && h("p", { class: "group", key: "g-ides" }, "IDEs"),
     rest.map((c) => chatRow(ui, v, c)),
   ];
@@ -730,19 +729,16 @@ export function talk(ui, v) {
 }
 
 function nothing(ui, v) {
-  const lead = v.team.members.find((m) => m.name === v.team.leads);
   const say =
     ui.section === "tasks"
       ? ["Nothing was said about this task yet", ""]
       : v.items.length
         ? ["Only results are shown", "Nothing here is a result yet. Settings shows all activity again."]
-        : ui.chat === "human"
-          ? ["Your chat with the team", "IDEs write to you here. Name an IDE with @ to answer, or with no name your delegator answers."]
-          : ui.chat !== "everyone"
-            ? [`Write to ${v.chat.show}`, "Only this IDE answers here. What the whole team should know goes in Everyone."]
-            : !v.team.members.length
+        : ui.chat !== "everyone"
+          ? [`Write to ${v.chat.show}`, "Only this IDE answers here. What the whole team should know goes in Everyone."]
+          : !v.team.members.length
             ? ["Add your IDEs first", "Then you write here, and they answer."]
-            : ["Write to your team", `Name an IDE with @ and it has to answer. @all asks each one. ${lead ? `With no name, ${lead.show} answers.` : "You have no delegator yet, so with no name each one answers."}`];
+            : ["Write to your team", "Write here and everyone reads it. Name an IDE with @ to ask it directly, or @all to ask each one."];
   return h("div", { class: "nothing", key: "nothing" }, h("h2", null, say[0]), say[1] && h("p", null, say[1]), !v.team.members.length && h("a", { class: "button strong", href: "#team" }, "Open the team"), v.team.members.length > 0 && !v.team.lead && ui.chat === "everyone" && !v.items.length && h("a", { class: "button", href: "#team" }, "Choose a delegator"));
 }
 
@@ -787,7 +783,7 @@ export function askCard(ui, v, asks, n) {
   const [before, after] = at < 0 ? [a.title.slice(by.length), null] : [a.title.slice(by.length, at), a.title.slice(at + a.taskId.length)];
   const task = a.taskId && (ui.task === a.taskId ? (after === null ? null : a.taskId) : h("a", { href: `#tasks/${a.taskId}` }, a.taskId));
   const choose = (o, i) => ({ act: "choose", data: { ask: a.id, option: i }, say: o.label });
-  const extra = [a.kind === "review" && quiet("changes", "See what changed", { id: a.id }), a.long && quiet("show", "Read all of it", { id: a.id })].filter(Boolean);
+  const extra = [a.kind === "review" && quiet("changes", "See what changed", { id: a.id }), a.long && quiet("show", "Read all of it", { id: a.id }), (a.kind === "question" || a.kind === "case") && !a.options.length && button("reply-ask", "Reply", { ask: a.id })].filter(Boolean);
   return h(
     "section",
     { class: "ask", key: a.id, "aria-label": a.title, tabindex: "-1" },
@@ -819,6 +815,7 @@ export function toLine(v, plan) {
   }
   if (plan.problem) return h("span", { class: "is-needs-you" }, plan.problem);
   const missing = plan.unknown && h("small", { class: "is-needs-you" }, `nobody here is called “${plan.unknown}”`);
+  if (plan.room) return [face({ ide: "all" }, "small"), h("span", null, "Everyone"), missing];
   if (plan.all) return [face({ ide: "all" }, "small"), h("span", null, "Everyone"), missing || h("small", null, "each one answers")];
   const shows = plan.names.map((n) => v.people[n] ?? { show: n });
   const extra = { answer: "gets your answer", changes: "makes the changes", case: "hears what you decide" }[plan.how];
@@ -1125,7 +1122,7 @@ export function teamPage(ui, v, extra) {
     team.members.length > 0 && h(
       "div",
       { class: "card" },
-      setting("Delegator", pick("lead", team.lead ?? "", [nobody("Nobody, I decide"), ...names], "lead"), "Answers when you name nobody, splits the work and guides the others."),
+      setting("Delegator", pick("lead", team.lead ?? "", [nobody("Nobody, I decide"), ...names], "lead"), "Sees to it that a line without a name gets an answer."),
       setting("Second leader", pick("secondLead", team.secondLead ?? "", [nobody("Nobody"), ...names.filter(([n]) => n !== team.lead)], "secondLead"), "Runs a parallel track with idle builders while the delegator is busy."),
       setting("Backup", pick("backup", team.backup ?? "", [nobody("Nobody"), ...names.filter(([n]) => n !== team.lead)], "backup"), "Leads while the delegator is silent."),
       setting("Reviewer", pick("reviewer", team.reviewer ?? "", [nobody("Whoever gave the task"), ...names], "reviewer"), "Nobody reviews its own work."),

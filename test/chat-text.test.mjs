@@ -96,9 +96,10 @@ test("the name you are typing", () => {
 
 test("who gets it is what the box says", () => {
   const to = (what) => whoGets({ people, ...what });
-  assert.deepEqual(to({ text: "Hi", lead: "ada" }), { names: ["ada"], all: false, answers: false });
+  assert.deepEqual(to({ text: "Hi", lead: "ada" }), { names: ["ada"], all: false, room: true, answers: false });
   assert.deepEqual(to({ text: "Hi" }), { names: ["claude", "claude-2", "ada"], all: true, answers: false }, "nobody leads: each one gets it");
-  assert.deepEqual(to({ text: "Yes", asker: "claude", lead: "ada" }), { names: ["claude"], all: false, answers: true });
+  assert.deepEqual(to({ text: "Yes", asker: "claude", lead: "ada" }), { names: ["ada"], all: false, room: true, answers: false }, "an open asker does not hijack a plain Everyone line");
+  assert.deepEqual(to({ text: "Yes", asker: "claude", lead: "ada", chat: "claude" }), { names: ["claude"], all: false, answers: true }, "a private IDE chat still answers the asker");
   assert.deepEqual(to({ text: "@ada look", asker: "claude" }), { names: ["ada"], all: false, answers: false }, "another name is another message");
   assert.deepEqual(to({ text: "@all look", asker: "claude" }).answers, false);
   assert.deepEqual(to({ text: "@ada look", chat: "claude" }).names, ["claude"], "in a chat with one IDE, that one");
