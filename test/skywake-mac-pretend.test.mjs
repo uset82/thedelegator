@@ -1983,6 +1983,7 @@ function probeDesk(worldOptions = {}) {
   const made = desk({ world: worldOptions, title: PROBE_TITLE, kids: PROBE_KIDS() });
   // The probe's window is the live fixture's: field "Ask anything", a secret field, button "Send".
   made.controls.field = { id: `${made.win.number}.${made.win.pid}.0.field`, role: "field", name: "Ask anything", place: [40, 80, 320, 32] };
+  made.controls.button = { id: `${made.win.number}.${made.win.pid}.2.button`, role: "button", name: "Send", place: [380, 80, 90, 32] };
   return made;
 }
 const REQUIRED_LINES = [
@@ -2015,6 +2016,7 @@ const REQUIRED_LINES = [
   "keyboard layout: key code 0 and 12 (helper layoutCharacter)",
   "AXValueCreate with a range (NSData bytes, 2,3 comes back)",
   "picture size: a PNG the helper writes into the temporary folder and removes again",
+  "CGPreflightScreenCaptureAccess says yes or no",
   "frontmostPid (helper)",
   "$.malloc bytes + poll",
   "rawWindows + readSession 200 times in a row",
@@ -2033,7 +2035,6 @@ const COMPARE_LINES = [
   "compare: AXValue description",
   "compare: AXValueCreate + AXValueGetValue (CFRange)",
   "compare: CFRelease on an id object",
-  "compare: CGPreflightScreenCaptureAccess says yes or no",
 ];
 
 test("status with calls: true tries every system call on its own; the helper's own calls are all right in the pretend Mac", () => {
@@ -2117,6 +2118,10 @@ test("bind: the helper registers its own id/id* signatures for every call, also 
   for (const name of Object.keys(expected)) {
     assert.ok(listed.say.includes(name), "the bridge had " + name + " before binding");
   }
+  // SW20-66: the preflight call is bound too (["bool", []]), but the bridge did
+  // not offer it before binding.
+  assert.deepEqual(world.state.boundSpecs.get("CGPreflightScreenCaptureAccess"), ["bool", []], "the preflight call is bound as a bool call");
+  assert.equal(listed.say.includes("CGPreflightScreenCaptureAccess"), false, "the bridge did not have CGPreflightScreenCaptureAccess before binding");
 });
 
 test("the bridge's own typing gives raw pointers; handing one on ends the helper, as on a real Mac", () => {
@@ -2549,6 +2554,7 @@ test("SW20-64: the jobs of live test 61 in order: look, type, click, windows, mo
   const typed = run(world, [{ mode: "step", window: id, do: "type", control: field, text, clear: true, enter: false, ways: ["direct", "own"], quietMs: 2000, waitQuietMs: 0, pointer: POINTER, stop, timeoutMs: 10000 }]).answers[0];
   assert.equal(typed.ok, true, "type " + JSON.stringify(typed) + " " + world.stderr);
   assert.equal(typed.value, text, "type " + JSON.stringify(typed));
+  assert.equal(typed.flew, true, "the pointer flew to the field: " + JSON.stringify(typed));
   assert.equal(win.children[0].text, text);
 
   const clicked = run(world, [{ mode: "step", window: id, do: "click", control: button, times: 1, ways: ["direct", "own"], quietMs: 2000, waitQuietMs: 0, stop, timeoutMs: 10000 }]).answers[0];
@@ -2580,6 +2586,7 @@ test("SW20-64: the jobs of live test 61 in order: look, type, click, windows, mo
   const flying = run(world, [{ mode: "step", window: id, do: "fly", control: button, ways: ["direct"], quietMs: 2000, waitQuietMs: 0, pointer: POINTER }]).answers[0];
   assert.equal(flying.ok, true, "fly " + JSON.stringify(flying) + " " + world.stderr);
   assert.equal(flying.flew, true, JSON.stringify(flying));
+  assert.equal(flying.detail, "Pointer flown", JSON.stringify(flying));
 });
 
 // SW20-64: Stop must end a focus wait within half a second, and Enter's direct
@@ -2604,4 +2611,96 @@ test("SW20-64: Stop answers within half a second while Enter's direct way waits 
   assert.equal(answer.reason, "stopped", JSON.stringify(answer) + " " + world.stderr);
   assert.ok(answer.ms < 500, `Stop took ${answer.ms} ms`);
   assert.equal(world.state.enters.length, 0, "no Enter may be sent");
+});
+
+// SW20-66: a bridged NSArray has no [0] on a real Mac (screens[0] is undefined);
+// the helper reads screens.objectAtIndex(0), so the pointer probe and a fly step work.
+test("SW20-66: a bridged NSArray has no [0]; screens use objectAtIndex and the pointer probe and a fly step work", () => {
+  const world = createMac();
+  runScript(world, `
+    ObjC.import("AppKit");
+    const screens = $.NSScreen.screens;
+    if (screens[0] !== undefined) throw new Error("NSArray[0] gave " + String(screens[0]));
+    if (Number(screens.count) < 1) throw new Error("no screens");
+    if (Number(screens.objectAtIndex(0).frame.size.height) !== 900) throw new Error("height " + String(screens.objectAtIndex(0).frame.size.height));
+  `, []);
+  assert.equal(world.state.crash, null);
+
+  const probed = probeDesk({ calls: true });
+  const status = run(probed.world, [{ mode: "status", calls: true }]).answers[0];
+  assert.equal(status.ok, true, JSON.stringify(status));
+  const pointerLine = status.calls.find((line) => line.name === "pointer: panel, arrow, dots, ring, one move above the test window, close");
+  assert.equal(pointerLine.ok, true, JSON.stringify(pointerLine));
+  assert.match(pointerLine.say, /panel true, arrow true, dots 4, ring true/, JSON.stringify(pointerLine));
+
+  const { world: flyWorld, id, controls } = probeDesk();
+  const fly = run(flyWorld, [{ mode: "step", window: id, do: "fly", control: controls.button, pointer: POINTER, ways: ["direct"], seeMs: 2500 }]).answers[0];
+  assert.equal(fly.ok, true, JSON.stringify(fly) + " " + flyWorld.stderr);
+  assert.equal(fly.flew, true, JSON.stringify(fly));
+  assert.equal(fly.detail, "Pointer flown", JSON.stringify(fly));
+  assert.deepEqual(fly.at, [525, 176], JSON.stringify(fly));
+});
+
+// SW20-66: the preflight call is undefined on $ until the helper binds it; then
+// takePicture asks the helper's own call and a missing permission is noticed without
+// running screencapture.
+test("SW20-66: CGPreflightScreenCaptureAccess is undefined until bound; the helper binds it and notices a missing permission", () => {
+  const world = createMac();
+  runScript(world, "if ($.CGPreflightScreenCaptureAccess !== undefined) throw new Error('unbound CGPreflightScreenCaptureAccess is ' + typeof $.CGPreflightScreenCaptureAccess);", []);
+  assert.equal(world.state.crash, null);
+
+  const dir = mkdtempSync(join(tmpdir(), "sw66-preflight-"));
+  try {
+    const { world: helperWorld, id } = desk({ world: { screenRecording: false } });
+    const res = run(helperWorld, [{ mode: "look", window: id, most: 5, picture: join(dir, "none.png") }]);
+    const answer = res.answers[0];
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    assert.equal(answer.picture, null, JSON.stringify(answer));
+    assert.equal(answer.detail, "Screen Recording permission is missing; no dialog was opened.", JSON.stringify(answer));
+    assert.equal((helperWorld.state.tasks ?? []).some((task) => task.path === "/usr/sbin/screencapture"), false, "screencapture must not run when the permission is missing");
+
+    const { world: allowedWorld, id: allowedId } = desk({ world: { screenRecording: true } });
+    const allowed = run(allowedWorld, [{ mode: "look", window: allowedId, most: 5, picture: join(dir, "window.png") }]).answers[0];
+    assert.equal(allowed.ok, true, JSON.stringify(allowed));
+    assert.ok(allowed.picture, JSON.stringify(allowed) + " " + allowedWorld.stderr);
+    assert.ok(allowed.picture.width > 0 && allowed.picture.height > 0, JSON.stringify(allowed.picture));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// SW20-66: "Pointer flown" only when it flew; otherwise one plain sentence with the
+// reason. Four cases: it flew, animations are switched off, it stood there already,
+// and this Mac couldn't draw it (the error still goes to stderr).
+test("SW20-66: a fly step says Pointer flown only when it flew; otherwise it says why", () => {
+  const { world, id, controls } = desk();
+  const flown = run(world, [{ mode: "step", window: id, do: "fly", control: controls.field, pointer: POINTER, ways: ["direct"], seeMs: 2500 }]).answers[0];
+  assert.equal(flown.ok, true, JSON.stringify(flown));
+  assert.equal(flown.flew, true, JSON.stringify(flown));
+  assert.equal(flown.detail, "Pointer flown", JSON.stringify(flown));
+  assert.deepEqual(flown.at, [300, 176], JSON.stringify(flown));
+
+  const calm = desk({ world: { reduceMotion: true } });
+  const calmId = `w:${calm.win.number}:${calm.win.pid}`;
+  const still = run(calm.world, [{ mode: "step", window: calmId, do: "fly", control: calm.controls.field, pointer: POINTER, ways: ["direct"], seeMs: 2500 }]).answers[0];
+  assert.equal(still.ok, true, JSON.stringify(still));
+  assert.equal(still.flew, false, JSON.stringify(still));
+  assert.equal(still.detail, "The pointer didn't fly: animations are switched off on this Mac.", JSON.stringify(still));
+  assert.deepEqual(still.at, [300, 176], JSON.stringify(still));
+
+  const again = run(world, [{ mode: "step", window: id, do: "fly", control: controls.field, pointer: POINTER, from: flown.at, ways: ["direct"], seeMs: 2500 }]).answers[0];
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal(again.flew, false, JSON.stringify(again));
+  assert.equal(again.detail, "The pointer didn't fly: it stood there already.", JSON.stringify(again));
+  assert.deepEqual(again.at, [300, 176], JSON.stringify(again));
+
+  const broken = desk({ world: { pointerRefused: true } });
+  const brokenId = `w:${broken.win.number}:${broken.win.pid}`;
+  const refused = run(broken.world, [{ mode: "step", window: brokenId, do: "fly", control: broken.controls.field, pointer: POINTER, ways: ["direct"], seeMs: 2500 }]);
+  const answer = refused.answers[0];
+  assert.equal(answer.ok, true, JSON.stringify(answer) + " " + refused.stderr);
+  assert.equal(answer.flew, false, JSON.stringify(answer));
+  assert.equal(answer.at, null, JSON.stringify(answer));
+  assert.equal(answer.detail, "The pointer didn't fly: this Mac couldn't draw it.", JSON.stringify(answer));
+  assert.match(refused.stderr, /pointer: /, refused.stderr);
 });

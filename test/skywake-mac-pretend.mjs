@@ -263,6 +263,9 @@ export function createMac(options = {}) {
     screenRecording: options.screenRecording !== false,
     trusted: options.trusted !== false,
     reduceMotion: Boolean(options.reduceMotion),
+    // SW20-66: this Mac refuses to draw the pointer's panel (a non-SkyWakeError
+    // inside flyPointer); the step still goes on with flew false.
+    pointerRefused: Boolean(options.pointerRefused),
     files: new Map(),
     dirs: new Set(),
     screenshots: new Map(),
@@ -1809,6 +1812,9 @@ const C_FUNCTIONS = {
     }
     return ready;
   },
+  // SW20-66: on macOS, but not offered by the bridge by itself; the helper has to
+  // bind it with ObjC.bindFunction, or $.CGPreflightScreenCaptureAccess is undefined.
+  CGPreflightScreenCaptureAccess(world) { return world.state.screenRecording; },
   CGSessionCopyCurrentDictionary(world) {
     // Apple: a CFDictionary with key CGSSessionScreenIsLocked (CFBoolean) for the login session.
     return dictTarget({ CGSSessionScreenIsLocked: boolTarget(world.state.locked) });
@@ -2317,11 +2323,9 @@ function memberGet(world, target, prop) {
     }
     case "NSArray": case "NSMutableArray": {
       if (prop === "count") return String(target.items.length);
-      // guess: JXA's bridged NSArray accepts index access as well as objectAtIndex:
-      if (/^\d+$/.test(String(prop))) {
-        const item = target.items[Number(prop)];
-        return item === undefined ? undefined : makeHandle(world, item, true);
-      }
+      // SW20-66: a bridged NSArray has no [0] on a real Mac (screens[0] is
+      // undefined, so screens[0].frame throws); objectAtIndex is the way.
+      if (/^\d+$/.test(String(prop))) return undefined;
       if (target.t === "NSMutableArray" && prop === "removeAllObjects") { target.items = []; return undefined; }
       break;
     }
@@ -3097,6 +3101,7 @@ function makeDollar(world) {
     },
     NSApplication: {
       get sharedApplication() {
+        if (s.pointerRefused) throw new PretendError("the pointer's panel is refused (pretend)");
         if (!s.nsApp) s.nsApp = { t: "NSApplication", policy: 1 };
         return H(s.nsApp);
       },
@@ -3190,7 +3195,6 @@ function makeDollar(world) {
       const target = targetOf(pointer);
       if (!target || target.t !== "Malloc") throw new PretendError("free: not a buffer from malloc");
     },
-    CGPreflightScreenCaptureAccess() { return s.screenRecording; },
     CGWindowListCopyWindowInfo(option, relativeTo) { return H(C_FUNCTIONS.CGWindowListCopyWindowInfo(world, [option, relativeTo])); },
     CGSessionCopyCurrentDictionary() { return H(C_FUNCTIONS.CGSessionCopyCurrentDictionary(world)); },
     AXIsProcessTrusted() { return s.trusted; },
@@ -3239,6 +3243,10 @@ function makeDollar(world) {
       // anything is bound; a missing function is not offered.
       if (NATIVE_MAC_NAMES.has(prop) && !world.state.missing.has(prop)) return nativeMacFunction(world, prop);
       if (Object.prototype.hasOwnProperty.call(dollar, prop) || prop in dollar) return dollar[prop];
+      // SW20-66: a C function macOS has, but which the bridge does not offer by
+      // itself, is undefined until ObjC.bindFunction hangs it on $ (for example
+      // CGPreflightScreenCaptureAccess).
+      if (Object.prototype.hasOwnProperty.call(C_FUNCTIONS, prop)) return undefined;
       throw new PretendError(`Unknown pretend macOS symbol: $.${String(prop)}`);
     },
   });

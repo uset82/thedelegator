@@ -321,6 +321,9 @@ ObjC.import("CoreGraphics");
 // SW20-64: our own signature for CGEventPost: a raw CGEvent pointer handed to the
 // bridge's own typing ended the helper, and the click never came.
 ObjC.bindFunction("CGEventPost", ["void", ["unsigned int", "id"]]);
+// SW20-66: the bridge has no CGPreflightScreenCaptureAccess by itself; with this
+// binding the test program can say whether Screen Recording is allowed.
+ObjC.bindFunction("CGPreflightScreenCaptureAccess", ["bool", []]);
 function run(argv) {
   var which = argv[0], folder = argv[1], isCover = which === "cover";
   var field, started = false, moved = false;
@@ -343,6 +346,8 @@ function run(argv) {
   }
   // What this Mac allows for screencapture; test 61 checks the picture only when yes.
   try { save("screen-recording.txt", $.CGPreflightScreenCaptureAccess() ? "yes" : "no"); } catch (_) {}
+  // Whether animations are switched off here; test 61 demands flew true unless off.
+  try { save("animations.txt", $.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? "off" : "on"); } catch (_) {}
   ObjC.registerSubclass({
     name: "SkyWakeMacTestHandler",
     methods: {
@@ -782,6 +787,8 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
     assert.equal(relooked.ok, true, "look " + JSON.stringify(relooked) + " " + programsNow());
     const movedField = relooked.controls.find((item) => item.role === "field" && item.name === "Ask anything");
     assert.ok(movedField, "the field is listed at its new place: look " + JSON.stringify(relooked) + " " + programsNow());
+    const movedButton = relooked.controls.find((item) => item.role === "button" && item.name === "Send");
+    assert.ok(movedButton, "the Send button is listed: look " + JSON.stringify(relooked) + " " + programsNow());
 
     const stopStarted = Date.now();
     const stopping = call({
@@ -796,6 +803,7 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
     await rm(stop, { force: true }); // the stop file is put away before the next step
 
     const screenRecording = (await readFile(join(directory, "screen-recording.txt"), "utf8").catch(() => "unknown")).trim();
+    const animations = (await readFile(join(directory, "animations.txt"), "utf8").catch(() => "unknown")).trim();
     const flying = call({
       v: 2, id: 9, mode: "step", window: target.window, do: "fly", control: button,
       ways: ["direct"], quietMs: 2000, waitQuietMs: 0, pointer: LIVE_POINTER, stop,
@@ -805,8 +813,28 @@ test("live Mac fixture types and clicks behind a cover, hides secrets, detects c
     children.push(capture); // ended with SIGKILL in t.after too, if it never finishes
     const captureCode = await endedWithin(capture, () => "", 10000, "screencapture"); // at most 10 s: a permission prompt may stop it
     const flew = await flying;
-    const why = "fly step " + JSON.stringify(flew) + " capture exit " + captureCode + " screen recording: " + screenRecording + " " + programsNow();
+    const why = "fly step " + JSON.stringify(flew) + " capture exit " + captureCode + " screen recording: " + screenRecording +
+      " animations: " + animations + " " + programsNow();
     assert.equal(flew.ok, true, why);
+    // SW20-66: the pointer must have flown to the middle of the Send button. Only
+    // when this Mac has animations switched off may flew be false; then it says so.
+    const at = flew.at;
+    const left = relooked.window.place[0] + movedButton.place[0];
+    const top = relooked.window.place[1] + movedButton.place[1];
+    const landed = Array.isArray(at) && at[0] >= left && at[0] <= left + movedButton.place[2] &&
+      at[1] >= top && at[1] <= top + movedButton.place[3];
+    const where = "pointer at " + JSON.stringify(at) + ", the Send button is " +
+      JSON.stringify([left, top, movedButton.place[2], movedButton.place[3]]) + " (window place " +
+      JSON.stringify(relooked.window.place) + ", button place " + JSON.stringify(movedButton.place) + "); " + why;
+    assert.ok(landed, where);
+    if (animations === "off") {
+      assert.equal(flew.flew, false, "animations are switched off: " + why);
+      assert.match(String(flew.detail), /animations are switched off/i, "the detail names why it did not fly: " + why);
+      console.log("animations are switched off on this Mac (animations.txt: off): the pointer did not fly; it stands at the button; " + why);
+    } else {
+      assert.equal(flew.flew, true, "the pointer must fly (animations.txt: " + animations + "): " + where);
+      assert.equal(flew.detail, "Pointer flown", "the detail says it flew: " + why);
+    }
     if (screenRecording === "yes") {
       // CGPreflightScreenCaptureAccess says yes: screencapture has to work and the PNG is checked.
       assert.equal(captureCode, 0, "CGPreflightScreenCaptureAccess said yes: " + why);
