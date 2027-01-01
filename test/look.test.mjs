@@ -254,6 +254,7 @@ test("UE-02: one Everyone room, #chat/human alias, no card hijack, and explicit 
   const screens = text("chat-screens.js");
   assert.match(screens, /const \[everyone, \.\.\.ides\] = v\.chats;/, "the chat list has one Everyone room and no second You room");
   assert.match(screens, /if \(plan\.room\) return \[face\(\{ ide: "all" \}, "small"\), h\("span", null, "Everyone"\), missing\]/, "plan.room footer says Everyone only");
+  assert.doesNotMatch(screens, /chat\.id === "human"/, "no leftover human room header");
 });
 
 test("the human has the Tabler user icon and a named face in the chat", () => {

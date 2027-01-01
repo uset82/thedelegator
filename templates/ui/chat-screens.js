@@ -107,7 +107,7 @@ function chatRow(ui, v, c) {
   const awake = AWAKE[member?.state] ? member.state : null;
   return h(
     "a",
-    { class: c.unread > 0 ? "row fresh" : "row", key: c.id, href: `#chat/${c.id}`, "aria-current": ui.section === "chats" && ui.chat === c.id ? "true" : null, title: c.isHuman ? `${c.show}: your chat with the team` : member ? `${c.show}: ${member.say}` : null },
+    { class: c.unread > 0 ? "row fresh" : "row", key: c.id, href: `#chat/${c.id}`, "aria-current": ui.section === "chats" && ui.chat === c.id ? "true" : null, title: member ? `${c.show}: ${member.say}` : null },
     h("span", { class: `who ${awake ? `is-${awake}` : ""}`.trim() }, face(c.id === "everyone" ? { ide: "all" } : c)),
     h("span", { class: "row-name" }, c.show, c.needs && h("small", { class: "waits" }, c.needs.say), awake && h("b", { class: "unseen" }, `, ${AWAKE[awake].toLowerCase()}`)),
     c.role && h("small", null, c.role),
@@ -762,7 +762,7 @@ export function head(ui, v) {
   const member = v.team.members.find((m) => m.name === chat.id);
   return [
     menuButton(),
-    face(chat.id === "human" ? (v.people?.human ?? v.human ?? { ide: "human" }) : member ?? { ide: "all" }),
+    face(member ?? { ide: "all" }),
     h("h1", null, chat.show),
     h("span", { class: "sub", title: chat.sub }, chat.sub),
     member?.held && quiet("go-on", "Let it go on", { agent: member.name }),
