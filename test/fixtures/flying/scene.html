@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FS-05A — Flying SkyWake scene (Three.js r188)</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; }
+  canvas#fs-scene { display: block; width: 100%; height: 100%; }
+</title>
+</head>
+<body>
+<canvas id="fs-scene" width="640" height="480"></canvas>
+<!-- FS_THREE_PACKAGE is injected by the runner serving this page and points at the
+     local three.js package directory (r188). No absolute paths are stored in the repo. -->
+<script>
+  window.FS_THREE_PACKAGE = window.FS_THREE_PACKAGE || "";
+</script>
+<script type="module" src="./scene.mjs"></script>
+</body>
+</html>
