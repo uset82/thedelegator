@@ -24,7 +24,7 @@ import {
   verifyCandidateInIsolation,
 } from "../lib/integration.mjs";
 import { changeTeam, chosenLeadOf, loadTeam, setStandIn, suggestedLeadOf } from "../lib/team.mjs";
-import { TEAM, atEnd, git, makeProject, removeDir } from "./team-helpers.mjs";
+import { TEAM, atEnd, cli, git, makeProject, removeDir } from "./team-helpers.mjs";
 
 function makeRepoWithBareRemote(t, { manifest = TEAM } = {}) {
   const bare = mkdtempSync(join(tmpdir(), "delegator-bare-"));
@@ -339,4 +339,50 @@ test("IM-01: sameRepoPath matches Windows drive-letter case differences cleanly"
   assert.equal(sameRepoPath("C:\\Users\\demo\\repo", "c:\\Users\\demo\\repo", "win32"), true);
   assert.equal(sameRepoPath("C:\\Users\\demo\\repo", "C:\\Users\\demo\\other", "win32"), false);
   assert.equal(sameRepoPath("/tmp/Repo", "/tmp/repo", "linux"), false);
+});
+
+test("security: unmarked non-TTY shell cannot sign decide or integrate --push as human", (t) => {
+  const { bare, project, ctx } = makeRepoWithBareRemote(t);
+  changeTeam({ ...ctx, change: { lead: "linus", reviewer: "grace" } });
+  setIntegrationTarget(ctx, { branch: "develop", via: "page" });
+
+  project.write("pages/a.js", "export const a = 3;\n");
+  git(project.root, "add", "pages/a.js");
+  git(project.root, "commit", "-qm", "feat: guarded commit");
+  const sha = git(project.root, "rev-parse", "HEAD");
+
+  assignTask({ ...ctx, manifest: loadTeam(ctx), sender: "linus", receiver: "ada", taskId: "CH2.SIGN", reviewer: "grace", content: "Build guarded change" });
+  deliverAssignment({ ...ctx, manifest: loadTeam(ctx), agent: "ada", taskId: "CH2.SIGN", sha, cwd: project.root, tests: { command: "npm test", result: "passed" } });
+
+  // Unmarked non-TTY shell (no AGENT_ENV, stdin/stdout not TTY) without --from is refused, never HUMAN.
+  const noFromDecide = cli(project.root, ["decide", "--task=CH2.SIGN", "--agent=ada", "--verdict=accepted", "--checked=node --test"]);
+  assert.equal(noFromDecide.code, 2, `${noFromDecide.out}\n${noFromDecide.err}`);
+  assert.match(noFromDecide.err, /Say who you are: --from=<name>/);
+  assert.equal(project.messages().filter((m) => m.type === "review_decision").length, 0);
+
+  // Explicit --from=human in an unmarked non-TTY shell is also refused.
+  const humanFromDecide = cli(project.root, ["decide", "--from=human", "--task=CH2.SIGN", "--agent=ada", "--verdict=accepted"]);
+  assert.equal(humanFromDecide.code, 2, `${humanFromDecide.out}\n${humanFromDecide.err}`);
+  assert.match(humanFromDecide.err, /Only the user signs as the user/);
+  assert.equal(project.messages().filter((m) => m.type === "review_decision").length, 0);
+
+  // Independent reviewer explicitly signing --from=grace succeeds and attributes the verdict to grace.
+  const graceDecide = cli(project.root, ["decide", "--from=grace", "--task=CH2.SIGN", "--agent=ada", "--verdict=accepted", "--checked=node --test"]);
+  assert.equal(graceDecide.code, 0, `${graceDecide.out}\n${graceDecide.err}`);
+  const recorded = project.messages().filter((m) => m.type === "review_decision");
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0].sender, "grace");
+  assert.equal(recorded[0].metadata.decidedAs, "reviewer");
+
+  // Unmarked non-TTY shell running integrate --push without --agent or with --agent=human/--by=human is refused without pushing.
+  for (const args of [
+    ["integrate", "--push", `--sha=${sha}`],
+    ["integrate", "--push", `--sha=${sha}`, "--agent=human"],
+    ["integrate", "--push", `--sha=${sha}`, "--by=human"],
+  ]) {
+    const res = cli(project.root, args);
+    assert.equal(res.code, 2, `${args.join(" ")}: ${res.out}\n${res.err}`);
+    assert.match(res.err, /Say who you are: --agent=<name>|Only the user/, args.join(" "));
+  }
+  assert.throws(() => git(bare, "rev-parse", "--verify", "--quiet", "refs/heads/develop"));
 });

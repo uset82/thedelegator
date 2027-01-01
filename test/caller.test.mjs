@@ -14,6 +14,7 @@ import { createLateHandler } from "../lib/mcp-late.mjs";
 import { TOOLS, createMcpStdioHandler } from "../lib/mcp-stdio.mjs";
 import { recordReceipt, reserveStart } from "../lib/receipts.mjs";
 import { answerProposal, proposalWords } from "../lib/takeover.mjs";
+import { signer } from "../lib/shell.mjs";
 import { changeTeam, listProposals } from "../lib/team.mjs";
 import { childEnv } from "./helpers.mjs";
 import { CLIENTS, Window } from "./ide-helpers.mjs";
@@ -455,4 +456,32 @@ test("the author of the work can't review it in the name of another one", async 
   await as("ada")("delegator_deliver", { agent: "ada", taskId: "T1", sha, branch: "main", testCommand: "npm test", testResult: "passed", content: "Done" });
   await assert.rejects(as("ada")("delegator_decide", { sender: "grace", taskId: "T1", agent: "ada", verdict: "accepted" }), /You are Claude Code \(ada\), so you can't sign as Cursor \(grace\)/);
   assert.equal((await as("grace")("delegator_decide", { sender: "grace", taskId: "T1", agent: "ada", verdict: "accepted" })).verdict, "accepted");
+});
+
+test("security: signer() and CLI commands refuse unmarked non-TTY shells without an explicit name", async (t) => {
+  const { project, where } = await start(t);
+  const signCtx = { manifest: project.manifest(), root: project.root, storageDir: where.storageDir };
+
+  assert.throws(() => signer(undefined, signCtx, "from", { env: {}, cwd: project.root, yours: false }), /Say who you are: --from=<name>/);
+  assert.throws(() => signer("human", signCtx, "from", { env: {}, cwd: project.root, yours: false }), /Only the user signs as the user/);
+  assert.equal(signer(undefined, signCtx, "from", { env: {}, cwd: project.root, yours: true }), "human");
+  assert.equal(signer("human", signCtx, "from", { env: {}, cwd: project.root, yours: true }), "human");
+  assert.equal(signer("grace", signCtx, "from", { env: {}, cwd: project.root, yours: false }), "grace");
+
+  const before = records(project);
+  const unmarked = [
+    ["decide", "--task=T1", "--agent=ada", "--verdict=accepted"],
+    ["assign", "--to=ada", "--task=T3", "--text=Do something"],
+    ["allow", "linus", "pages/**"],
+    ["withdraw", "ada", "--task=T1"],
+    ["correct", "ada", "--text=Hold on"],
+    ["plan", "--for=main", "--title=Hijacked", "--phases=One|Two"],
+    ["say", "--to=ada", "--text=Hello as nobody"],
+  ];
+  for (const { args, code, out, err } of await commands(project.root, unmarked, {})) {
+    assert.equal(code, 2, `${args.join(" ")}\n${out}${err}`);
+    assert.match(err, /Say who you are: --from=<name>/, args.join(" "));
+  }
+  assert.deepEqual(records(project), before);
+  assert.equal(project.messages().filter((m) => m.sender === "human").length, 0);
 });

@@ -305,6 +305,10 @@ function cmdIntegrate(argv) {
     }
     if (kv.push) {
       const agent = whose(kv.agent ?? kv.by, m, "agent", root);
+      if (agent === HUMAN && !isYourTerminal()) {
+        console.error(C.red("Only the user integrates as the user, in their own terminal or on the Team screen."));
+        process.exit(2);
+      }
       const out = pushVerifiedCandidate(ctx, { agent, candidateRef, taskIds, testCommand });
       console.log(JSON.stringify(out, null, 2));
       return;
