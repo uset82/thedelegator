@@ -16,9 +16,11 @@ const PACKAGE = process.env.FS_THREE_PACKAGE ?? "";
 /** The local three.js package (r188), loaded only when the runner set FS_THREE_PACKAGE. */
 let sceneMod;
 let armMod;
+let THREE;
 if (PACKAGE !== "" && existsSync(join(PACKAGE, "build", "three.module.js"))) {
   sceneMod = await import("./fixtures/flying/scene.mjs");
   armMod = await import("./fixtures/flying/arm.mjs");
+  THREE = await sceneMod.loadThree(PACKAGE);
 }
 
 const { createScene, ZONES } = sceneMod ?? {};
@@ -49,20 +51,23 @@ function near(p, x, y, z, msg = "", eps = 1e-6) {
 
 test("FS-05A scene is reproducible: camera, scene and piece at zone A", (t) => {
   if (skipUnless(t)) return;
-  const first = createScene();
-  const second = createScene();
+  const first = createScene(THREE);
+  const second = createScene(THREE);
   assert.ok(first.scene instanceof first.scene.constructor, "scene exists");
   assert.ok(first.camera instanceof first.camera.constructor, "camera exists");
   assert.equal(first.camera.fov, 75);
-  assert.equal(first.scene.children.length, 1, "only the piece is in the scene");
-  assert.equal(first.scene.children[0].name, "piece");
+  const names = first.scene.children.map((c) => c.name);
+  assert.ok(names.includes("piece"), "the piece is in the scene");
+  assert.equal(names.filter((n) => n === "piece").length, 1, "exactly one piece in the scene");
+  assert.ok(first.scene.children.some((c) => c.type === "AmbientLight"), "ambient light present");
+  assert.ok(first.scene.children.some((c) => c.type === "DirectionalLight"), "directional light present");
   near(first.piece.position, ZONES.A.x, ZONES.A.y, ZONES.A.z, "piece starts at zone A");
   assert.equal(second.piece.position.x, ZONES.A.x, "rebuilding the scene reproduces the same piece position");
 });
 
 test("FS-05C transformation: the arm carries the piece from A to B", (t) => {
   if (skipUnless(t)) return;
-  const { scene, piece } = createScene();
+  const { scene, piece } = createScene(THREE);
   const arm = createArm();
   assert.equal(arm.zone, "A");
   assert.equal(arm.gripper, GRIPPER_OPEN);
@@ -79,7 +84,7 @@ test("FS-05C transformation: the arm carries the piece from A to B", (t) => {
 
 test("FS-05C open gripper at B: gripper open, piece stays at B", (t) => {
   if (skipUnless(t)) return;
-  const { piece } = createScene();
+  const { piece } = createScene(THREE);
   const arm = createArm();
   closeGripper(arm, piece);
   moveTo(arm, "B");
@@ -92,7 +97,7 @@ test("FS-05C open gripper at B: gripper open, piece stays at B", (t) => {
 
 test("FS-05C interruption: closing, moving back to A and applying returns the piece to A", (t) => {
   if (skipUnless(t)) return;
-  const { piece } = createScene();
+  const { piece } = createScene(THREE);
   const arm = createArm();
   closeGripper(arm, piece);
   moveTo(arm, "B");
@@ -106,7 +111,7 @@ test("FS-05C interruption: closing, moving back to A and applying returns the pi
 
 test("FS-05C guards: unknown zone throws and closing a closed gripper is idempotent", (t) => {
   if (skipUnless(t)) return;
-  const { piece } = createScene();
+  const { piece } = createScene(THREE);
   const arm = createArm();
   assert.throws(() => moveTo(arm, "C"), /unknown zone/);
   assert.throws(() => moveTo(arm, ""), /unknown zone/);

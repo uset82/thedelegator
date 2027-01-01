@@ -7,12 +7,15 @@
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #111; }
   canvas#fs-scene { display: block; width: 100%; height: 100%; }
-</title>
+  #fs-status { position: absolute; left: 10px; top: 10px; color: #fff; font: 14px sans-serif; background: rgba(0,0,0,0.5); padding: 6px 10px; border-radius: 4px; pointer-events: none; user-select: none; }
+</style>
 </head>
 <body>
+<div id="fs-status">Zone: A · Gripper: open</div>
 <canvas id="fs-scene" width="640" height="480"></canvas>
-<!-- FS_THREE_PACKAGE is injected by the runner serving this page and points at the
-     local three.js package directory (r188). No absolute paths are stored in the repo. -->
+<!-- FS_THREE_PACKAGE is injected by the runner serving this page: an HTTP base URL
+     pointing at the local three.js package directory (r188), served on a loopback
+     port outside 4141..4160. No absolute paths are stored in the repo. -->
 <script>
   window.FS_THREE_PACKAGE = window.FS_THREE_PACKAGE || "";
 </script>
