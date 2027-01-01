@@ -2868,23 +2868,29 @@ namespace SkyWake
 
     // UI Automation gives screen rectangles. A notification can cover the
     // middle without covering the whole field. Never click through its list.
-    static Point? QuietFieldPoint(UiRow field, List<UiRow> rows)
+    static Point? QuietPoint(UiRow field, List<UiRow> rows, bool allowStrip)
     {
       Rectangle box = new Rectangle(field.sx, field.sy, field.sw, field.sh);
       Point middle = new Point(box.X + box.Width / 2, box.Y + box.Height / 2);
       using (Region free = new Region(box))
       {
+        bool inside = false;
         foreach (UiRow other in rows)
         {
-          // The field's placeholder and the surrounding layout aren't overlays.
-          if (other == field || other.role == "text") continue;
+          // Snap is in tree order. A button's icon or an editor's lines follow
+          // their owner. A separate action (e.g. Upgrade) is never decoration.
+          if (other == field) { inside = true; continue; }
           Rectangle cover = new Rectangle(other.sx, other.sy, other.sw, other.sh);
+          if (!box.Contains(cover)) inside = false;
+          if (inside && (other.role == "picture" || other.role == "text" ||
+              other.role == "group" || other.role == "document" || other.role == "item")) continue;
           if (!box.IntersectsWith(cover)) continue;
           if (cover.Contains(box) && (other.role == "group" || other.role == "document" ||
               (other.order < field.order && (other.role == "list" || other.role == "item")))) continue;
           free.Exclude(cover);
         }
         if (free.IsVisible(middle)) return middle;
+        if (!allowStrip) return null;
         // Pick the middle of the largest remaining strip, away from its edges.
         RectangleF best = RectangleF.Empty;
         using (Matrix identity = new Matrix())
@@ -2895,13 +2901,23 @@ namespace SkyWake
       }
     }
 
-    int[] ClientCenter(IntPtr hwnd, UiRow r)
+    static bool ClickPoint(IntPtr hwnd, UiRow row, List<UiRow> rows, bool field, StepResult res, out Native.POINT pt)
     {
-      Native.POINT p = new Native.POINT();
-      p.X = r != null ? r.sx + r.sw / 2 : 0;
-      p.Y = r != null ? r.sy + r.sh / 2 : 0;
-      Native.ScreenToClient(hwnd, ref p);
-      return new int[] { p.X, p.Y };
+      pt = new Native.POINT();
+      Point? spot = QuietPoint(row, rows, field);
+      if (!spot.HasValue)
+      {
+        res.detail = field ? "Something covers the chat box, so nothing was clicked." :
+                             "Something covers the button, so nothing was clicked.";
+        return false;
+      }
+      pt.X = spot.Value.X;
+      pt.Y = spot.Value.Y;
+      if (Native.ScreenToClient(hwnd, ref pt)) return true;
+      res.reason = "window_closed";
+      res.detail = "The window disappeared before the click.";
+      res.hardStop = true;
+      return false;
     }
 
     bool OwnClickAt(IntPtr hwnd, int x, int y)
@@ -3051,16 +3067,8 @@ namespace SkyWake
             return res;
           }
           if (UserCame(hwnd)) return ForUser(res, UserHere);
-          Point? spot = QuietFieldPoint(row, rows);
-          if (!spot.HasValue)
-          {
-            res.reason = "busy";
-            res.detail = "Something covers the chat box, so nothing was clicked.";
-            res.hardStop = true;
-            return res;
-          }
-          Native.POINT pt = new Native.POINT { X = spot.Value.X, Y = spot.Value.Y };
-          if (!Native.ScreenToClient(hwnd, ref pt)) return ForUser(res, "The chat box moved before it could be clicked.");
+          Native.POINT pt;
+          if (!ClickPoint(hwnd, row, rows, true, res, out pt)) return res;
           OwnActivate(hwnd);
           string val = null;
           bool seen = false;
@@ -3213,12 +3221,13 @@ namespace SkyWake
             res.did = accepted;
             return res;
           }
+          Native.POINT pt;
+          if (!ClickPoint(hwnd, row, rows, false, res, out pt)) return res;
           OwnActivate(hwnd);
           bool delivered = false;
           try
           {
-            int[] pt = ClientCenter(hwnd, row);
-            delivered = OwnClickAt(hwnd, pt[0], pt[1]);
+            delivered = OwnClickAt(hwnd, pt.X, pt.Y);
             guard.Sent();
           }
           finally { OwnCleanup(hwnd); }
@@ -3256,8 +3265,9 @@ namespace SkyWake
             IntPtr t = (row != null && row.native != IntPtr.Zero && classic) ? row.native : hwnd;
             if (t == hwnd && row != null)
             {
-              int[] pt = ClientCenter(hwnd, row);
-              OwnClickAt(hwnd, pt[0], pt[1]);
+              Native.POINT pt;
+              if (!ClickPoint(hwnd, row, rows, row.role == "field", res, out pt)) return res;
+              OwnClickAt(hwnd, pt.X, pt.Y);
             }
             if (modA || modL)
             {
@@ -3493,11 +3503,14 @@ namespace SkyWake
           });
           if (!focused)
           {
-            UiRow row = Mta(delegate() { foreach (UiRow x in Snap(hwnd)) if (x.id == ctrlId) return x; return null; });
+            List<UiRow> fresh = Snap(hwnd);
+            UiRow row = fresh == null ? null : fresh.Find(x => x.id == ctrlId);
             if (row != null)
             {
+              Native.POINT pt;
+              if (!ClickPoint(hwnd, row, fresh, true, res, out pt)) return res;
               OwnActivate(hwnd);
-              try { int[] pt = ClientCenter(hwnd, row); OwnClickAt(hwnd, pt[0], pt[1]); Thread.Sleep(40); }
+              try { OwnClickAt(hwnd, pt.X, pt.Y); Thread.Sleep(40); }
               finally { OwnCleanup(hwnd); }
             }
           }

@@ -446,23 +446,43 @@ function runCompiled(cs, script) {
 test("SW20-52 windows: quiet focus avoids the notification and leaves covered fields alone", { skip: process.platform !== "win32" }, () => {
   const cs = readFileSync(new URL("../lib/skywake/windows/skywake.cs", import.meta.url), "utf8");
   const own = cs.slice(cs.indexOf("StepResult OwnStep("), cs.indexOf("int SendUnicode("));
-  assert.match(own, /QuietFieldPoint\(row, rows\);\s*if \(!spot.HasValue\)[^]*?res.reason = "busy";[^]*?res.hardStop = true;\s*return res;[^]*?OwnActivate\(hwnd\);[^]*?OwnClickAt\(hwnd, pt.X, pt.Y\)/);
-  const probe = cs.replace("class UiRow", `
-    public static string Probe(string role, int x, int y, int w, int h) {
-      UiRow box = new UiRow { role = "field", sx = 223, sy = 549, sw = 257, sh = 40 };
+  assert.match(own, /if \(!ClickPoint\(hwnd, row, rows, true, res, out pt\)\) return res;\s*OwnActivate\(hwnd\);/);
+  assert.match(own, /if \(!ClickPoint\(hwnd, row, rows, false, res, out pt\)\) return res;\s*OwnActivate\(hwnd\);/);
+  // Exercise the helper's own way-selection rules without sending a click.
+  const decision = cs.slice(cs.indexOf("lastAtt = att;"), cs.indexOf("guard.WatchOn(stepDeadline);", cs.indexOf("lastAtt = att;")));
+  const probe = cs.replace("if (Native.ScreenToClient(hwnd, ref pt))", "if (hwnd == IntPtr.Zero)")
+    .replace("class UiRow", `
+    public static string Probe(bool field, string role, int x, int y, int w, int h) {
+      UiRow box = field ? new UiRow { role = "field", sx = 223, sy = 549, sw = 257, sh = 40 } :
+                          new UiRow { role = "button", sx = 0, sy = 0, sw = 34, sh = 34 };
       UiRow other = new UiRow { role = role, sx = x, sy = y, sw = w, sh = h, order = 1 };
-      Point? p = QuietFieldPoint(box, new List<UiRow> { box, other });
-      return p.HasValue ? Json.Stringify(new int[] { p.Value.X, p.Value.Y }) : "null";
+      StepResult chosen = null, lastAtt = null;
+      string lastDetail = "";
+      foreach (string way in new string[] { "own", "direct" }) {
+        StepResult att = new StepResult { way = way };
+        Native.POINT p;
+        if (way == "direct") att.did = true;
+        else if (ClickPoint(IntPtr.Zero, box, new List<UiRow> { box, other }, field, att, out p))
+          return Json.Stringify(new int[] { p.X, p.Y });
+        ${decision}
+      return Json.Stringify(new string[] { chosen.way, lastDetail });
     }
     class UiRow`);
   const points = runCompiled(probe, `
-    [SkyWake.Helper]::Probe("list", 8, 532, 450, 106)
-    [SkyWake.Helper]::Probe("list", 8, 532, 500, 106)
-    [SkyWake.Helper]::Probe("button", 380, 596, 68, 28)
-    [SkyWake.Helper]::Probe("group", 202, 71, 299, 571)
-    [SkyWake.Helper]::Probe("button", 401, 542, 22, 22)
+    [SkyWake.Helper]::Probe($true, "list", 8, 532, 450, 106)
+    [SkyWake.Helper]::Probe($true, "list", 8, 532, 500, 106)
+    [SkyWake.Helper]::Probe($true, "button", 380, 596, 68, 28)
+    [SkyWake.Helper]::Probe($true, "group", 202, 71, 299, 571)
+    [SkyWake.Helper]::Probe($true, "button", 401, 542, 22, 22)
+    [SkyWake.Helper]::Probe($true, "text", 231, 559, 239, 19)
+    [SkyWake.Helper]::Probe($false, "button", 7, 7, 20, 20)
+    [SkyWake.Helper]::Probe($false, "picture", 7, 7, 20, 20)
   `);
-  assert.deepEqual(points, [[469, 569], null, [351, 569], [351, 569], [351, 569]]);
+  assert.deepEqual(points, [
+    [469, 569], ["direct", "Something covers the chat box, so nothing was clicked."],
+    [351, 569], [351, 569], [351, 569], [351, 569],
+    ["direct", "Something covers the button, so nothing was clicked."], [17, 17],
+  ]);
 });
 
 const LIVE = process.platform === "win32" && process.env.SKYWAKE_LIVE === "1";
