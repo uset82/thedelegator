@@ -31,6 +31,25 @@ test("transcript, quoted limits, drafts, unknown location and ambiguous notices 
   assert.equal(outOf([text(say)], TARGETS.dsh, now), null);
 });
 
+test("Cursor's command approval row is a question even with Stop beside Prompt", () => {
+  const transcript = { role: "group", name: "Chat transcript", place: [229, 70, 321, 394] };
+  const view = [transcript, { ...field("Prompt"), place: [256, 500, 267, 24] }, button("Stop", [503, 537, 20, 20])];
+  const mode = button("Autorun mode: Auto-review", [265, 186, 97, 20]);
+  const skip = button("Skip", [433, 186, 38, 20]);
+  const run = button("Run", [474, 186, 38, 20]);
+  const row = [mode, skip, run];
+  const ask = (items, target = TARGETS.cursor) => askingIn([...view, ...items], target);
+  assert.deepEqual(ask(row), { title: "Run a command?", buttons: ["Skip", "Run"] });
+  assert.equal(ask(row, TARGETS.zcode), null);
+  for (const trap of [
+    row.map(c => text(c.name, c.place)), [run], [skip, run], [mode, run], [mode, skip],
+    [mode, skip, { ...run, role: "menu" }], [mode, skip, { ...run, on: false }],
+    [mode, skip, button("Run", [474, 210, 38, 20])],
+    [button(mode.name, [265, 162, 97, 20]), skip, run],
+    [mode, button("Skip", [372, 186, 38, 20]), run],
+  ]) assert.equal(ask(trap), null);
+});
+
 test("ZCode exposes just the question and its three buttons, with or without the composer", () => {
   const controls = [
     { role: "group", name: "Send message?", place: [53, 301, 549, 203] },
