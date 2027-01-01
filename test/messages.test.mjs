@@ -83,10 +83,31 @@ test("CM-00: task locks survive chat cancellation and follow the replacement ass
   const plan = first("plan", "grace", { taskId: "UI-1" });
   history.push(plan);
   assert.deepEqual(askFirstFor(history, "grace"), [
-    { askFirstId: "work", agent: "grace", taskId: "ui-1", isTask: true, chat: "everyone", msg: assignment, plan, waitingOnUser: true },
+    { askFirstId: "work", agent: "grace", taskId: "UI-1", isTask: true, chat: "everyone", msg: assignment, plan, waitingOnUser: true },
   ]);
   history.push(first("withdraw", "human", { taskId: "UI-1" }, "grace", "task_cancel"));
   assert.deepEqual(askFirstWaits(history), []);
+});
+
+test("CM-00: preserve message IDs for lookup while matching references without case", () => {
+  const ask = { ...request, id: "Ask_1" };
+  assert.equal(askFirstWaits([ask])[0].askFirstId, "Ask_1");
+  const move = first("move", "delegator", { handover: { message: "ask_1", from: "ada", to: "grace" } });
+  const plan = first("plan", "grace", { replyTo: "ASK_1" });
+  assert.equal(askFirstWaits([ask, move, plan])[0].plan, plan);
+  assert.deepEqual(askFirstWaits([ask, first("yes", "human", { approvedAskFirst: "ASK_1" })]), []);
+});
+
+test("CM-00: unlinked IDE-to-IDE messages in everyone are not plans", () => {
+  const peer = first("peer", "ada", {}, "grace");
+  assert.equal(askFirstWaits([assignment, peer])[0].plan, null);
+});
+
+test("CM-00: team work cancellation follows the active assignment only", () => {
+  const work = [{ assignmentId: "work", state: "cancelled" }];
+  assert.deepEqual(askFirstWaits([assignment], { work }), []);
+  const next = first("next", "linus", { taskId: "UI-1" }, "grace", "task_assign");
+  assert.equal(askFirstWaits([assignment, next], { work })[0].agent, "grace");
 });
 
 test("CM-00: withdrawal and cancelled receipts apply only to the active assignment", () => {
