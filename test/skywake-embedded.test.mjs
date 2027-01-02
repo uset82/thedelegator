@@ -4,7 +4,8 @@
  * lib/skywake/windows/embedded.cs is no program of its own. It adds the class PageView
  * to the helper, and skywake.ps1 compiles both files into one. These tests start the real
  * helper once, take the program that it built, and hand PageView pretend pages and places.
- * They show no window and press nothing.
+ * To see that `Find` really finds something, they open a small window of their own far outside
+ * the screen. Nobody sees it, it never takes the front, and nothing is pressed.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -59,6 +60,16 @@ const PLACES = [
   { what: "a button in a page without a place", page: EMPTY, place: [500, 200, 80, 30], is: null },
 ];
 
+// What stands in a real window, each part inside the one before it, as a page lies inside an IDE. A page is a Document that says RootWebArea, like in Chrome.
+const FINDS = [
+  { what: "the approved page beside the IDE's own", parts: [["page", IDE], ["page", PAGE], ["field", "a private line"]], is: 1 },
+  { what: "the approved page with something behind its address", parts: [["page", `${PAGE}?level=2#top`]], is: 0 },
+  { what: "only another page", parts: [["page", IDE], ["page", `${PAGE}other`]], is: null },
+  { what: "the approved page twice", parts: [["page", PAGE], ["page", PAGE]], is: null },
+  { what: "its address only in a text field, like the address bar", parts: [["page", IDE], ["field", PAGE]], is: null },
+  { what: "its address only in a document that is no page of its own", parts: [["frame", PAGE]], is: null },
+];
+
 // Windows gives broken numbers at 125 and 150 %. The same ones in every run.
 let seed = 4181;
 const any = (from, to) => { seed = (seed * 1103515245 + 12345) % 2147483648; return from + (seed / 2147483648) * (to - from); };
@@ -68,6 +79,9 @@ const MANY = Array.from({ length: 600 }, () => {
   const place = [page[0] + any(-90, page[2] + 30), page[1] + any(-60, page[3] + 30), any(1, 300), any(1, 200)];
   return { window, page, place };
 });
+
+// Other programs may look into a new window, too. Only who reads at every single search is meant.
+const TIMES = 5;
 
 const ASK = String.raw`
   param([string]$Program, [string]$Cases)
@@ -80,10 +94,67 @@ const ASK = String.raw`
   function Cut($q) { @{ place = [SkyWake.PageView]::Cut([double[]]$q.window, [double[]]$q.page, [double[]]$q.place) } }
   foreach ($q in $c.places) { $say.places += Cut $q }
   foreach ($q in $c.many) { $say.many += @{ place = (Cut $q).place; page = [SkyWake.PageView]::Cut([double[]]$q.window, [double[]]$q.page, [double[]]$q.page) } }
+  Add-Type -AssemblyName PresentationCore, PresentationFramework, System.Xaml, UIAutomationProvider
+  Add-Type -ReferencedAssemblies PresentationCore, PresentationFramework, WindowsBase, System.Xaml, UIAutomationProvider, UIAutomationTypes -TypeDefinition $c.far
+  $say.found = @()
+  foreach ($f in $c.finds) {
+    $h = [FS04B.Far]::Open([string[]]@($f.parts | % { $_[0] }), [string[]]@($f.parts | % { $_[1] }))
+    try {
+      # Windows may refuse a search in a window that is just being drawn. That says nothing about PageView.
+      foreach ($n in 1..${TIMES}) { for ($t = 1; ; $t++) { try { $el = [SkyWake.PageView]::Find($h, [string]$f.approved); break } catch { if ($t -ge 5) { throw }; Start-Sleep -Milliseconds 300 } } }
+      $read = @([FS04B.Far]::Read())
+      $say.found += @{ at = $(if ($null -eq $el) { $null } else { $el.Current.ClassName }); read = $read }
+    } finally { [FS04B.Far]::Close() }
+  }
   Add-Type -Namespace FS04B -Name User -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);'
   foreach ($h in @([IntPtr]::Zero, [FS04B.User]::FindWindowW('Shell_TrayWnd', $null))) { $say.find += ($null -eq [SkyWake.PageView]::Find($h, '${PAGE}')) }
   $say | ConvertTo-Json -Depth 6 -Compress
 `;
+
+// A window of our own at -30000, -30000. A field counts how often somebody asks for its name or its text.
+const FAR = String.raw`
+using System; using System.Linq; using System.Threading; using System.Windows; using System.Windows.Automation.Peers; using System.Windows.Automation.Provider; using System.Windows.Controls; using System.Windows.Interop; using System.Windows.Threading;
+namespace FS04B {
+  public class Part : Border {
+    public string Kind, Text, Number; public int Asked;
+    protected override AutomationPeer OnCreateAutomationPeer() { return new Peer(this); }
+  }
+  public class Peer : FrameworkElementAutomationPeer, IValueProvider {
+    public Peer(Part p) : base(p) {}
+    Part P { get { return (Part)Owner; } }
+    protected override AutomationControlType GetAutomationControlTypeCore() { return P.Kind == "field" ? AutomationControlType.Edit : AutomationControlType.Document; }
+    protected override string GetAutomationIdCore() { return P.Kind == "page" ? "RootWebArea" : P.Kind; }
+    protected override string GetClassNameCore() { return P.Number; }
+    protected override string GetNameCore() { if (P.Kind == "field") P.Asked++; return "private"; }
+    protected override bool IsControlElementCore() { return true; }
+    protected override bool IsContentElementCore() { return true; }
+    public override object GetPattern(PatternInterface i) { return i == PatternInterface.Value ? this : base.GetPattern(i); }
+    public string Value { get { if (P.Kind == "field") P.Asked++; return P.Text; } }
+    public bool IsReadOnly { get { return true; } }
+    public void SetValue(string v) { throw new InvalidOperationException("nobody writes here"); }
+  }
+  public static class Far {
+    static Window window; static Part[] parts;
+    public static IntPtr Open(string[] kinds, string[] texts) {
+      var ready = new ManualResetEvent(false); IntPtr h = IntPtr.Zero; Exception wrong = null;
+      var t = new Thread(() => {
+        try {
+          parts = kinds.Select((k, i) => new Part { Kind = k, Text = texts[i], Number = "part" + i, Padding = new Thickness(10) }).ToArray();
+          for (int i = 1; i < parts.Length; i++) parts[i - 1].Child = parts[i];
+          window = new Window { Title = "FS-04B test", Content = parts[0], Left = -30000, Top = -30000, Width = 320, Height = 400, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual };
+          window.Show(); h = new WindowInteropHelper(window).Handle;
+        } catch (Exception e) { wrong = e; }
+        ready.Set(); if (wrong == null) Dispatcher.Run();
+      });
+      t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start();
+      if (!ready.WaitOne(15000) || wrong != null) throw new Exception("the test window didn't open", wrong);
+      window.Dispatcher.Invoke(new Action(() => {}), DispatcherPriority.ContextIdle);
+      return h;
+    }
+    public static int[] Read() { return (int[])window.Dispatcher.Invoke(new Func<int[]>(() => parts.Select(p => p.Asked).ToArray())); }
+    public static void Close() { window.Dispatcher.Invoke(new Action(() => { window.Close(); Dispatcher.CurrentDispatcher.BeginInvokeShutdown(DispatcherPriority.Background); })); }
+  }
+}`;
 
 let dir; let said; let status;
 before(() => {
@@ -97,7 +168,7 @@ before(() => {
   status = JSON.parse(first.stdout.trim().split("\n")[0]);
   const full = (q) => ({ window: WINDOW, page: VIEW, ...q });
   writeFileSync(join(dir, "ask.ps1"), ASK);
-  writeFileSync(join(dir, "cases.json"), JSON.stringify({ pages: PAGES.map((p) => ({ approved: PAGE, ...p })), places: PLACES.map(full), many: MANY }));
+  writeFileSync(join(dir, "cases.json"), JSON.stringify({ pages: PAGES.map((p) => ({ approved: PAGE, ...p })), places: PLACES.map(full), many: MANY, far: FAR, finds: FINDS.map((f) => ({ approved: PAGE, ...f })) }));
   const second = run(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(dir, "ask.ps1"), "-Program", join(dir, program), "-Cases", join(dir, "cases.json")]);
   assert.equal(second.status, 0, `PageView in the program of the helper: ${second.stderr.slice(0, 600)}`);
   said = JSON.parse(second.stdout);
@@ -135,6 +206,13 @@ test("FS-04B: nothing sticks out of the page, not by a pixel, at any screen size
     [c[0] - w[0], c[1] - w[1], c[2], c[3]].forEach((n, k) => assert.ok(Math.abs(place[k] - n) <= 1.01, `place ${i} is off: ${place}`));
   });
   assert.ok(seen > 100, `only ${seen} places lay well inside`);
+});
+
+test("FS-04B: in a real window the approved page is found, and no field there is read", { skip: SKIP }, () => {
+  FINDS.forEach((f, i) => {
+    assert.equal(said.found[i].at, f.is === null ? null : `part${f.is}`, f.what);
+    assert.ok(said.found[i].read.every((n) => n < TIMES), `${f.what}: a field was read (${said.found[i].read})`);
+  });
 });
 
 test("FS-04B: no window and a window without the page give nothing", { skip: SKIP }, () => {
