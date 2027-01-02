@@ -60,13 +60,19 @@ Tomado de la sección *Acceptance* del contrato:
   lectura de palabras en inglés: una frase que suene a éxito no es evidencia.
 - **flight** — la lista ordenada de eventos del vuelo que aterrizó, cada uno
   `{ type, at }` con `type` en `takeoff`, `approach`, `press`, `applied`,
-  `release`, `land` y `at` un número finito en milisegundos, no decreciente.
-  Debe empezar en `takeoff`, terminar en `land` sin repetirlos en medio, tener un
-  `press` con `dispatched: true` seguido de un `applied` con `changed: true`
-  (acción realmente ejecutada y cambio realmente observado en la aplicación) y
-  un `release` con `released: true` antes de aterrizar. Un vuelo con eventos
-  `cancelled` no es un vuelo aterrizado (`flight:malformed`): la cancelación
-  tiene su propio registro.
+  `release`, `land` y `at` un número finito en milisegundos, no decreciente. La
+  secuencia es una gramática, no un conjunto: `takeoff`, cero o más `approach`,
+  uno o más pares `press` → `applied` → `release`, y `land`. Cada `press` declara
+  `button` (`left`, `middle` o `right`) y `dispatched: true`; su `applied`
+  (`changed: true`) va antes del `release`; el `release` (`released: true`,
+  `buttons: [...]`) suelta exactamente el botón pulsado y ningún otro; al
+  aterrizar no queda ningún botón retenido. Un segundo `press` sin su `release`
+  antes de `land` (`flight:not_released`), un `release` de otro botón
+  (`flight:mismatched_release`), un `applied` y un `release` intercambiados
+  (`flight:order`), un `press` no enviado (`flight:no_action`) o un cambio no
+  observado (`flight:no_observed_change`) no cuentan. Dos clics seguidos son dos
+  pares completos y sí cuentan. Un vuelo con eventos `cancelled` no es un vuelo
+  aterrizado (`flight:malformed`): la cancelación tiene su propio registro.
 - **cancellation** — objeto validado aparte por `validateCancellation`:
   `cancelled: true`, `stopAt > 0`, `pressesBeforeStop` entero ≥ 0,
   `pressesAfterStop === 0` (ninguna entrada después de Stop),
@@ -104,8 +110,10 @@ esperado. No se guardan capturas, texto privado ni secretos.
 6. Datos mal formados o que no prueban una acción real no cuentan: el vuelo
    (`flight:malformed`, `flight:too_few`, `flight:order`), una acción no enviada
    (`flight:no_action`), un cambio no observado (`flight:no_observed_change`),
-   una entrada sin soltar (`flight:not_released`), un `outcome` sin datos o que
-   no coincide con lo esperado (`outcome:unstructured`, `outcome:empty`,
+   una entrada sin soltar o un `press` sin cerrar antes de aterrizar
+   (`flight:not_released`), un `release` de un botón que no era el pulsado o que
+   suelta de más (`flight:mismatched_release`), un `outcome` sin datos o que no
+   coincide con lo esperado (`outcome:unstructured`, `outcome:empty`,
    `outcome:mismatch`) y una cancelación sucia (`cancellation:*`).
 7. La cancelación y el resultado se validan por separado: un registro con
    `status: verified` necesita las dos cosas buenas, y una cancelación correcta

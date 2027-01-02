@@ -266,42 +266,76 @@ test("FS-06: the outcome is compared as data, so a mismatch never counts", () =>
 
 test("FS-06: the flight needs a real action, an observed change and an explicit release before land", () => {
   const base = realRecord("claude", "scene");
-  const ev = (more = {}) => ({ type: "press", at: 400, dispatched: true, ...more });
+  const press = (at, more = {}) => ({ type: "press", at, dispatched: true, button: "left", ...more });
+  const applied = (at, more = {}) => ({ type: "applied", at, changed: true, ...more });
+  const release = (at, more = {}) => ({ type: "release", at, released: true, buttons: ["left"], ...more });
+  const takeoff = { type: "takeoff", at: 0 };
+  const approach = { type: "approach", at: 10 };
+  const land = (at = 900) => ({ type: "land", at });
   const cases = [
-    [[{ type: "takeoff", at: 0 }], "flight:too_few"],
+    [[takeoff], "flight:too_few"],
     ["takeoff,press,land", "flight:malformed"],
-    [[{ type: "takeoff", at: 0 }, "press", { type: "land", at: 900 }], "flight:malformed"],
-    [[{ type: "takeoff", at: 0 }, { type: "approach", at: 10 }, { type: "press", at: 20, dispatched: true }, { type: "release", at: 30, released: true }, { type: "land", at: 40 }], "flight:no_observed_change"],
-    [[{ type: "takeoff", at: 0 }, { type: "approach", at: 10 }, { type: "press", at: 20, dispatched: false }, { type: "applied", at: 30, changed: true }, { type: "release", at: 40, released: true }, { type: "land", at: 50 }], "flight:no_action"],
-    [[{ type: "takeoff", at: 0 }, { type: "approach", at: 10 }, { type: "applied", at: 30, changed: true }, { type: "release", at: 40, released: true }, { type: "land", at: 50 }], "flight:no_action"],
-    [[{ type: "takeoff", at: 0 }, { type: "approach", at: 10 }, ev({ at: 20 }), { type: "applied", at: 30, changed: false }, { type: "release", at: 40, released: true }, { type: "land", at: 50 }], "flight:no_observed_change"],
-    [[{ type: "takeoff", at: 0 }, { type: "approach", at: 10 }, ev({ at: 20 }), { type: "applied", at: 30, changed: true }, { type: "land", at: 50 }], "flight:not_released"],
-    [[{ type: "takeoff", at: 0 }, { type: "approach", at: 10 }, ev({ at: 20 }), { type: "applied", at: 30, changed: true }, { type: "release", at: 40, released: false }, { type: "land", at: 50 }], "flight:not_released"],
+    [[takeoff, "press", land()], "flight:malformed"],
+    // No action, no change observed, or no release: none of them is a landed flight.
+    [[takeoff, approach, { type: "approach", at: 15 }, release(30), land()], "flight:order"],
+    [[takeoff, approach, press(20), release(30), land()], "flight:no_observed_change"],
+    [[takeoff, approach, press(20, { dispatched: false }), applied(30), release(40), land()], "flight:no_action"],
+    [[takeoff, approach, applied(30), release(40), land()], "flight:no_action"],
+    [[takeoff, approach, press(20), applied(30, { changed: false }), release(40), land()], "flight:no_observed_change"],
+    [[takeoff, approach, press(20), applied(30), land()], "flight:not_released"],
+    [[takeoff, approach, press(20), applied(30), release(40, { released: false }), land()], "flight:not_released"],
     // A cancelled flight is not a landed one: that belongs to the cancellation record.
-    [[{ type: "takeoff", at: 0 }, { type: "cancelled", at: 10 }, { type: "land", at: 50 }], "flight:malformed"],
+    [[takeoff, { type: "cancelled", at: 10 }, land(50)], "flight:malformed"],
     // Order and clock.
-    [[{ type: "approach", at: 0 }, { type: "press", at: 10, dispatched: true }, { type: "applied", at: 20, changed: true }, { type: "release", at: 30, released: true }, { type: "land", at: 40 }], "flight:order"],
-    [[{ type: "takeoff", at: 0 }, { type: "press", at: 10, dispatched: true }, { type: "applied", at: 20, changed: true }, { type: "release", at: 30, released: true }, { type: "approach", at: 40 }], "flight:order"],
-    [[{ type: "takeoff", at: 0 }, { type: "press", at: 10, dispatched: true }, { type: "applied", at: 20, changed: true }, { type: "release", at: 30, released: true }, { type: "takeoff", at: 35 }, { type: "land", at: 40 }], "flight:order"],
-    [[{ type: "takeoff", at: 0 }, { type: "press", at: 90, dispatched: true }, { type: "applied", at: 20, changed: true }, { type: "release", at: 30, released: true }, { type: "land", at: 95 }], "flight:order"],
-    [[{ type: "takeoff", at: "0" }, { type: "press", at: 10, dispatched: true }, { type: "applied", at: 20, changed: true }, { type: "release", at: 30, released: true }, { type: "land", at: 40 }], "flight:malformed"],
-    [[{ type: "takeoff", at: 0 }, { type: "press", at: -1, dispatched: true }, { type: "applied", at: 20, changed: true }, { type: "release", at: 30, released: true }, { type: "land", at: 40 }], "flight:malformed"],
+    [[{ type: "approach", at: 0 }, press(10), applied(20), release(30), land(40)], "flight:order"],
+    [[takeoff, press(10), applied(20), release(30), { type: "approach", at: 40 }], "flight:order"],
+    [[takeoff, press(10), applied(20), release(30), { type: "takeoff", at: 35 }, land(40)], "flight:order"],
+    [[takeoff, press(90), applied(20), release(30), land(95)], "flight:order"],
+    [[{ type: "takeoff", at: "0" }, press(10), applied(20), release(30), land(40)], "flight:malformed"],
+    [[takeoff, press(-1), applied(20), release(30), land(40)], "flight:malformed"],
+    // The documented sequence is press -> applied -> release: swapping the last two is not a landed flight,
+    // even when the clock still goes forward.
+    [[takeoff, approach, press(20), release(30), applied(40), land()], "flight:order"],
+    // A press must say which button it holds, and only a real button.
+    [[takeoff, { type: "press", at: 20, dispatched: true }, applied(30), release(40), land()], "flight:malformed"],
+    [[takeoff, press(20, { button: "pedal" }), applied(30), release(40), land()], "flight:malformed"],
+    // The release must let go exactly the button that was pressed.
+    [[takeoff, approach, press(20, { button: "left" }), applied(30), release(40, { buttons: ["right"] }), land()], "flight:mismatched_release"],
+    [[takeoff, approach, press(20, { button: "left" }), applied(30), release(40, { buttons: ["left", "right"] }), land()], "flight:mismatched_release"],
+    [[takeoff, approach, press(20, { button: "left" }), applied(30), release(40, { buttons: [] }), land()], "flight:mismatched_release"],
+    [[takeoff, approach, press(20, { button: "left" }), applied(30), { type: "release", at: 40, released: true }, land()], "flight:mismatched_release"],
+    [[takeoff, approach, press(20, { button: "right" }), applied(30), release(40), land()], "flight:mismatched_release"],
+    // Codex probe 1: a second press after the release, never released, before land.
+    [[takeoff, approach, press(400), applied(480), release(520), press(699), land(700)], "flight:not_released"],
+    // A press whose pair never closes, then another press: the order is broken.
+    [[takeoff, approach, press(20), applied(30), press(40), applied(50), release(60), land()], "flight:order"],
+    // A change announced twice for one press is not two changes.
+    [[takeoff, approach, press(20), applied(30), applied(35), release(40), land()], "flight:order"],
   ];
   for (const [flight, reason] of cases) {
     const out = validateEvidence([{ ...base, flight }]);
     assert.equal(out.counted, 0, `flight ${JSON.stringify(flight)} does not count`);
     assert.deepEqual(out.problems.map((p) => p.reason), [reason], JSON.stringify(flight));
   }
-  // A longer, well-formed flight still counts, and every event type is allowed by the record.
-  const longer = [
-    { type: "takeoff", at: 0 },
-    { type: "approach", at: 300 },
-    { type: EVENT_TYPES[2], at: 340, dispatched: true },
-    { type: "applied", at: 400, changed: true },
-    { type: "release", at: 450, released: true },
-    { type: "land", at: 600 },
-  ];
+
+  // Valid flights still count: a longer one, and repeated click pairs with their own
+  // applied and release each time (a double click is two press/release pairs).
+  const longer = [takeoff, { type: "approach", at: 300 }, { type: EVENT_TYPES[2], at: 340, dispatched: true, button: "left" }, applied(400), release(450), { type: "land", at: 600 }];
   assert.equal(validateEvidence([{ ...base, flight: longer }]).counted, 1);
+  const doubleClick = [
+    takeoff,
+    approach,
+    press(400, { button: "left" }),
+    applied(480),
+    release(520, { buttons: ["left"] }),
+    press(560, { button: "left" }),
+    applied(640),
+    release(700, { buttons: ["left"] }),
+    land(900),
+  ];
+  assert.equal(validateEvidence([{ ...base, flight: doubleClick }]).counted, 1, "a double click is two complete pairs");
+  const rightButton = [takeoff, approach, press(400, { button: "right" }), applied(480), release(520, { buttons: ["right"] }), land(900)];
+  assert.equal(validateEvidence([{ ...base, flight: rightButton }]).counted, 1, "the right button is a real button too");
 });
 
 test("FS-06: the cancellation record is validated on its own", () => {

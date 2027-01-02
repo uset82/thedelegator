@@ -24,6 +24,9 @@ export const SCENARIOS = Object.freeze(["scene", "blender", "arm", "webots"]);
 /** Every state a row may be in. Only `verified` counts toward the 44. */
 export const STATUSES = Object.freeze(["pending", "blocked", "omitted", "failed", "simulated", "verified"]);
 
+/** The mouse buttons a flight may hold; a release lets go exactly the one that was pressed. */
+export const BUTTONS = Object.freeze(["left", "middle", "right"]);
+
 /** The only kind of evidence that can count: a real run, never a mock or a simulation. */
 export const REAL_KIND = "real";
 
@@ -135,8 +138,14 @@ function outcomeProblem(outcome) {
 }
 
 /**
- * The events of the flight that landed: ordered, an action really dispatched,
- * its change really observed, the input really released, then `land`.
+ * The events of the flight that let itself land.
+ *
+ * The sequence is a grammar, not a set: `takeoff`, any number of `approach`,
+ * then one or more action pairs `press` → `applied` → `release`, then `land`.
+ * Every press declares the button it holds (`left`, `middle` or `right`) and
+ * must be dispatched; the release that follows must let that same button go and
+ * nothing else; nothing may still be held when the flight lands. A cancelled
+ * flight is not one of these: it lives in the row's `cancellation` record.
  */
 function flightProblem(flight) {
   if (!Array.isArray(flight)) return "flight:malformed";
@@ -148,15 +157,52 @@ function flightProblem(flight) {
   for (let i = 1; i < flight.length; i++) if (flight[i].at < flight[i - 1].at) return "flight:order";
   const types = flight.map((event) => event.type);
   if (types[0] !== "takeoff" || types[types.length - 1] !== "land") return "flight:order";
-  const inner = types.slice(1, -1);
-  if (inner.includes("takeoff") || inner.includes("land")) return "flight:order";
 
-  const pressed = flight.findIndex((event) => event.type === "press" && event.dispatched === true);
-  if (pressed < 0) return "flight:no_action";
-  // The action has to be observed in the application, not only returned by the API.
-  if (!flight.some((event, i) => i > pressed && event.type === "applied" && event.changed === true)) return "flight:no_observed_change";
-  // Ownership of held input ends before landing, or the flight leaves a key down.
-  if (!flight.some((event, i) => i > pressed && event.type === "release" && event.released === true)) return "flight:not_released";
+  let actions = 0;
+  let held = null; // the button this press holds until its own release lets it go
+  let awaiting = null; // "applied" or "release": what the last press still needs
+  const inner = flight.slice(1, -1);
+  for (const [i, event] of inner.entries()) {
+    if (event.type === "takeoff" || event.type === "land") return "flight:order";
+    if (event.type === "approach") {
+      if (actions > 0 || awaiting) return "flight:order";
+      continue;
+    }
+    if (event.type === "press") {
+      if (awaiting) return "flight:order"; // the previous press has not finished its pair
+      if (event.dispatched !== true) return "flight:no_action"; // a press that never went out is not an action
+      if (!BUTTONS.includes(event.button)) return "flight:malformed";
+      held = event.button;
+      awaiting = "applied";
+      actions += 1;
+      continue;
+    }
+    if (event.type === "applied") {
+      if (awaiting === "release") return "flight:order"; // applied after its release: the sequence is press, applied, release
+      if (awaiting !== "applied") return "flight:no_action"; // a change with no press to cause it
+      if (event.changed !== true) return "flight:no_observed_change";
+      awaiting = "release";
+      continue;
+    }
+    if (event.type === "release") {
+      if (awaiting === "applied") {
+        // Released before the change was ever observed.
+        const appliedLater = inner.slice(i + 1).some((later) => later.type === "applied" && later.changed === true);
+        return appliedLater ? "flight:order" : "flight:no_observed_change";
+      }
+      if (awaiting !== "release") return "flight:order"; // a release with nothing held
+      if (event.released !== true) return "flight:not_released";
+      const said = Array.isArray(event.buttons) ? [...new Set(event.buttons)].sort().join(",") : null;
+      if (said === null || said !== held) return "flight:mismatched_release"; // lets go another button, or none
+      held = null;
+      awaiting = null;
+      continue;
+    }
+  }
+
+  if (actions === 0) return "flight:no_action";
+  // Landing with a button still held, or a pair that never closed, leaves a key down.
+  if (awaiting || held) return "flight:not_released";
   return null;
 }
 
